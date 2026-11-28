@@ -19,6 +19,13 @@
 #   resize-pane -x/-y, move-pane -X/-Y 는 테두리를 포함한 바깥 크기·바깥 왼쪽 위 모서리를 받는데,
 #   #{pane_width}/#{pane_left} 는 테두리 안쪽 값이다. 테두리 두께는 -B(선 종류)에 따라 0 이나 1 이라
 #   짐작하지 않고, 최소화하면서 실제로 옮기고 줄인 결과를 읽어 차이를 잰다.
+# 맨 윗줄에서 어긋나는 높이 (tmux 3.8):
+#   패널의 위 테두리가 윈도우 0번 줄에 있으면 resize-pane -y N 이 안쪽 높이를 N-2 가 아니라 N-1 로 만든다 (바깥 N+1.
+#   -x 와 다른 자리의 -y 는 맞다). 순정 prefix * 와 이 설정의 prefix + 가 move-pane -P top-right 로 딱 그 자리에
+#   띄우므로 흔한 경우다. 그대로 두면 막대가 한 줄 높아져 아래 칸 막대의 제목 줄을 덮는다. 그래서
+#   - 최소화: 줄이고 옮긴 뒤, 칸 자리에서 한 번 더 줄인다 (칸은 BAR_Y0 아래라 어긋나지 않는다).
+#   - 복원:   최소화할 때 안쪽 높이(@fm_ih)를 적어 두고, 키운 뒤 읽은 높이가 그와 다르면 차이만큼 고쳐 다시 준다.
+#             0번 줄인지를 따지지 않고 결과를 재므로, tmux 가 이 동작을 고쳐도 그대로 맞는다.
 # 여러 개를 최소화하면: 오른쪽 위에서 아래로 칸(@fm_slot)을 채우고, 높이가 모자라면 왼쪽 열로 넘어간다.
 # 첫 칸은 윈도우 맨 위가 아니라 두 줄 아래(BAR_Y0)에서 시작한다. 맨 위 두 줄은 맨 위 패널의 테두리 제목과
 # copy-mode 위치 표시([n/m])가 쓰는 줄이라 비워 둔다.
@@ -45,8 +52,9 @@ win=$1 floating=$2 modal=$3 ww=$4 wh=$5 minimized=$6
 
 restore() {
   p=$1
-  set -- $(t display-message -p -t "$p" '#{@fm_x} #{@fm_y} #{@fm_w} #{@fm_h}')
-  x=$1 y=$2 w=$3 h=$4
+  # @fm_ih 는 이 값을 적기 전의 스크립트로 최소화한 막대에는 없다. 빈 값이면 $5 가 비고 아래 보정을 건너뛴다.
+  set -- $(t display-message -p -t "$p" '#{@fm_x} #{@fm_y} #{@fm_w} #{@fm_h} #{@fm_ih}')
+  x=$1 y=$2 w=$3 h=$4 ih=$5 h0=$4
   [ "$w" -gt "$ww" ] && w=$ww
   [ "$h" -gt "$wh" ] && h=$wh
   [ $((x + w)) -gt "$ww" ] && x=$((ww - w))
@@ -57,7 +65,14 @@ restore() {
   # 그다음 키운다. 키울 때는 왼쪽 위 모서리가 고정된다.
   t move-pane -t "$p" -X "$x" -Y "$y" \; resize-pane -t "$p" -x "$w" -y "$h" \
     \; move-pane -t "$p" -P front \; select-pane -t "$p" || return 1
-  for o in @fm_x @fm_y @fm_w @fm_h @fm_slot @fm_seq; do t set -pu -t "$p" "$o"; done
+  # 맨 윗줄로 돌아가면 높이가 한 줄 크게 잡힌다 (머리말). 바란 안쪽 높이와 견줘 차이만큼 고쳐 다시 준다.
+  # 윈도우가 작아져 h 를 깎았으면 바라는 안쪽 높이도 그만큼 줄어든다.
+  if [ -n "$ih" ]; then
+    want=$((ih - (h0 - h)))
+    got=$(t display-message -p -t "$p" '#{pane_height}')
+    [ "$got" -ne "$want" ] && t resize-pane -t "$p" -y $((h - (got - want)))
+  fi
+  for o in @fm_x @fm_y @fm_w @fm_h @fm_ih @fm_slot @fm_seq; do t set -pu -t "$p" "$o"; done
 }
 
 minimize() {
@@ -81,15 +96,18 @@ minimize() {
   [ $((by + BAR_H)) -gt "$wh" ] && by=$((wh - BAR_H))
   [ "$by" -lt 0 ] && by=0
 
-  # 줄이고 옮긴 뒤 실제 안쪽 값을 읽어 테두리 두께를 잰다
-  t resize-pane -t "$p" -x "$bw" -y "$BAR_H" \; move-pane -t "$p" -X "$bx" -Y "$by" || return 1
+  # 줄이고 옮긴 뒤 실제 안쪽 값을 읽어 테두리 두께를 잰다. 줄이기를 칸 자리에서 한 번 더 하는 것은, 패널이 윈도우
+  # 맨 윗줄에 있었으면 첫 번째가 한 줄 높게 줄여 놓기 때문이다 (머리말). 첫 번째를 빼고 옮긴 뒤에만 줄이지 않는
+  # 것은, 큰 채로 칸 자리에 가면 윈도우 오른쪽·아래로 걸치기 때문이다.
+  t resize-pane -t "$p" -x "$bw" -y "$BAR_H" \; move-pane -t "$p" -X "$bx" -Y "$by" \
+    \; resize-pane -t "$p" -x "$bw" -y "$BAR_H" || return 1
   set -- $(t display-message -p -t "$p" '#{pane_left} #{pane_top} #{pane_width} #{pane_height}')
   bl=$((bw - $3)) bt=$((BAR_H - $4))      # 좌우·위아래 테두리 합
   ol=$(($1 - bx)) ot=$(($2 - by))         # 왼쪽·위 테두리
 
   seq=$(t show -wqv -t "$win" @fm_seq_next); seq=${seq:-0}
   t set -p -t "$p" @fm_x $((il - ol)) \; set -p -t "$p" @fm_y $((it - ot)) \
-    \; set -p -t "$p" @fm_w $((iw + bl)) \; set -p -t "$p" @fm_h $((ih + bt)) \
+    \; set -p -t "$p" @fm_w $((iw + bl)) \; set -p -t "$p" @fm_h $((ih + bt)) \; set -p -t "$p" @fm_ih "$ih" \
     \; set -p -t "$p" @fm_slot "$slot" \; set -p -t "$p" @fm_seq "$seq" \
     \; set -w -t "$win" @fm_seq_next $((seq + 1)) \; move-pane -t "$p" -P front
 
