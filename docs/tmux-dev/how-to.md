@@ -85,6 +85,7 @@
 2. 브랜치 행을 찾는다. 로컬 브랜치는 `(branch)`, 원격 브랜치는 `(remote)` 가 붙어 있다.
 3. `enter` 를 누른다. 만들기 목록이 겹쳐 뜬다. 미리보기에 만들 브랜치와 워크트리 경로, 레이아웃이 나온다.
 4. `create …` 에서 `enter` 로 만든다. 레이아웃을 골라서 만들려면 `create with layout…` 을 고르거나 `alt-l` 을 누른다.
+   새 브랜치는 `create from origin/main` 으로 원격 쪽에서 가를 수도 있다 ([베이스 브랜치 바꾸기](#베이스-브랜치-바꾸기)).
    취소는 `esc` 다 (목록으로 돌아가고 검색어와 커서는 그대로다).
 
 **결과:** 워크트리와 윈도우가 생긴다. 원격 브랜치를 고르면 같은 이름의 추적 브랜치를 함께 만든다.
@@ -309,10 +310,29 @@ git config tmux-dev.worktree.setup 'cp "$TMUX_WORKTREE_MAIN/.env" . && pnpm inst
 ### 베이스 브랜치 바꾸기
 
 새 브랜치는 로컬 기본 브랜치에서 갈라진다 (`origin/HEAD` 가 가리키는 이름, 없으면 `main` → `master`).
-셸에서는 `--base` 로 바꾼다.
+
+**원격 쪽에서 가르기.** 로컬 `main` 을 pull 하지 않았거나, 로컬 `main` 에 아직 푸시하지 않은 커밋이 있을 때 쓴다.
+
+1. `prefix W` 에서 새 브랜치 이름을 치고 `alt-enter` 를 누른다.
+2. 만들기 목록에서 `create from origin/main` 을 고른다. 행 뒤에 로컬과의 차이가 붙는다.
+
+   | 표시 | 뜻 |
+   |---|---|
+   | `same commit as main` | 어느 쪽에서 갈라도 같다 |
+   | `2 ahead of main` | 원격 쪽에 로컬에 없는 커밋이 2개 있다 (로컬이 뒤처졌다) |
+   | `1 behind main` | 로컬에 푸시하지 않은 커밋이 1개 있다 |
+
+   레이아웃도 고르려면 그 행에서 `alt-l` 을 누른다.
+
+이 행은 베이스의 원격 브랜치(업스트림, 없으면 `origin/<베이스>`)가 있을 때만 나온다. 원격 쪽이 최신인지는 피커가 뜰 때
+도는 백그라운드 fetch 에 달렸다. 피커를 띄우자마자 고르면 fetch 가 끝나기 전일 수 있고, 행의 차이 표시는 만들기 목록이 뜬
+순간의 값이다 (만들 때는 그 시점의 `origin/main` 에서 가른다). 새 브랜치에 업스트림은 잡지 않는다 (첫 `git push -u` 때 잡힌다).
+
+**다른 브랜치에서 가르기.** 셸에서 `--base` 로 바꾼다.
 
 ```sh
 tmux-dev worktree --base develop feat-x
+tmux-dev worktree --base origin/main feat-y
 ```
 
 ---

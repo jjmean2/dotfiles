@@ -15,7 +15,8 @@
 #   tmux-dev worktree <브랜치>           바로 그 브랜치의 윈도우로 (브랜치·워크트리가 없으면 묻고 만든다)
 #   tmux-dev worktree <워크트리 경로>    바로 그 워크트리의 윈도우로
 #   tmux-dev worktree <디렉토리>         워크트리가 아닌 디렉토리면 그 디렉토리의 윈도우로 (tmux 안에서만)
-#   tmux-dev worktree --base <ref>       새 브랜치의 베이스 (기본: 로컬 main. origin/HEAD 가 가리키는 이름)
+#   tmux-dev worktree --base <ref>       새 브랜치의 베이스 (기본: 로컬 main. origin/HEAD 가 가리키는 이름).
+#                                        원격 브랜치(origin/main)를 주면 새 브랜치에 업스트림을 잡지 않는다 (--no-track)
 #   tmux-dev worktree --layout <이름>    새 윈도우의 레이아웃. 없으면 저장소 설정(git config tmux-dev.layout) →
 #                                        전역(@tmux-dev-layout) → plain 순 (lib/layout.sh). --layouts 로 목록
 #   tmux-dev worktree -t <세션>          윈도우를 만들 세션 (기본: 지금 클라이언트의 세션)
@@ -31,7 +32,9 @@
 #   enter             커서 항목으로. 열린 윈도우가 있으면 그리로, 없으면 만든다
 #                     worktree 모드에서 만들어야 하는 것(브랜치, 원격 브랜치, 사라진 워크트리)은 만들기 확인 목록이 겹쳐 뜬다:
 #                       create · create with layout… (미리보기에 만들 브랜치·경로·레이아웃). esc 는 메인 목록으로
-#   alt-enter         worktree: 친 이름으로 새 브랜치 + 워크트리 (베이스에서 분기, 같은 확인 목록)
+#   alt-enter         worktree: 친 이름으로 새 브랜치 + 워크트리 (베이스에서 분기, 같은 확인 목록).
+#                     어디서 가를지를 확인 목록에서 고른다: create from main(로컬 베이스, 첫 행) · create from origin/main
+#                     (베이스의 원격 쪽. 로컬이 뒤처졌거나 앞서 있을 때. 행에 로컬과의 차이가 붙는다). 원격 쪽이 없으면 한 행이다
 #                     subdirectory / directory: 친 이름으로 새 디렉토리 (prefix S 와 같은 위치 피커. 경로를 치면 그 자리에)
 #   alt-l             레이아웃을 골라서 열기 (이번만. 레이아웃 목록의 alt-enter 는 worktree 모드에서 저장소 기본으로도 저장).
 #                     만들어야 하는 행이면 확인 목록이 뜨고 커서가 create with layout… 에 놓인다
@@ -100,6 +103,7 @@ esac
 
 LAYOUT=""                                  # --layout 으로 명시한 값. 비어 있으면 resolve_layout (저장소 설정 → 전역 → plain)
 BASE=""                                    # --base. 비어 있으면 default_base
+CREATE_FROM=""                             # 만들기 확인 목록에서 고른 시작 ref (원격 쪽 베이스). 비어 있으면 base
 SESSION="${TMUX_WORKTREE_SESSION:-}"       # -t
 
 # 빠른 길: 키마다(change) · 검색마다(result) 도는 콜백과 고르기(enter)는 여기서 끝낸다. 아래의 1500줄과 layout.sh·dirs.sh 를 bash 가 읽지도
@@ -463,6 +467,8 @@ ${B}prefix W: open a window in this session${R}
 
 enter         go to the item's window (created if missing)
 alt-enter     worktree: new branch + worktree from the typed name
+                then pick where it starts: the local base branch
+                or its remote side (origin/…)
               subdirectory / directory: new directory → pick a location
 alt-l         open with a chosen layout
                 enter this time only · alt-enter also save as repo default
@@ -517,7 +523,7 @@ EOF
 
 # --- 콜백 (fzf 가 이벤트마다 부른다. 액션 한 줄을 출력한다) -----------------------------
 # 상태 키: mode, root(세션 디렉토리), target("<종류>US<경로>US<브랜치>" 지금 다룰 대상), help,
-#   create_start·create_choice(만들기 확인 목록), 그리고 lib 의 name, near, loc, pending, near_pick, layout.
+#   create_start·create_choice·create_from(만들기 확인 목록. create_from 은 새 브랜치를 가를 원격 쪽 ref), 그리고 lib 의 name, near, loc, pending, near_pick, layout.
 #   decision 은 fzf 를 끝낼 때의 결정.
 on_layout() {  # alt-l: 대상을 정하고 레이아웃 목록을 겹쳐 띄운다. 만들어야 하는 행은 확인 목록을 띄우고 커서를 with layout 에
   local k p b
@@ -768,15 +774,15 @@ pick() {
       < <(list_mode "$MODE") > /dev/null || true
   notice_open_after && exit 0                     # 결과 시트에서 고른 워크트리
   [ -f "$TMUX_DEV_STATE/decision" ] || exit 0     # 결정 없이 끝남 = 취소
-  local kind path branch layout save create parent
-  IFS=$US read -r kind path branch layout save create parent < "$TMUX_DEV_STATE/decision"
+  local kind path branch layout save create parent from
+  IFS=$US read -r kind path branch layout save create parent from < "$TMUX_DEV_STATE/decision"
   # 여기부터는 실행 화면이다: fzf 테두리가 사라진 자리에 tmux 테두리를 켠다 (frame_on, lib/picker.sh)
   case $kind in
     worktree) frame_on "open · $branch" ;;
     dir) if [ "$create" = dir ]; then frame_on "create · $(home_disp "$path")"; else frame_on "open · $(home_disp "$path")"; fi ;;
     *) frame_on "create worktree · $branch" ;;
   esac
-  apply_decision "$kind" "$path" "$branch" "$layout" "$save" "$create" "$parent"
+  apply_decision "$kind" "$path" "$branch" "$layout" "$save" "$create" "$parent" "$from"
 }
 
 # --- 실행 ---------------------------------------------------------------------------
@@ -838,6 +844,16 @@ ensure_window() {  # 워크트리 $TARGET(브랜치 $BRANCH)의 윈도우로. �
   win=$(tmux new-window -P -F '#{window_id}' -t "$SESSION:" -n "$BRANCH" -c "$TARGET")
   apply_layout "$(resolve_layout "$LAYOUT" "$MAIN")" "$win" "$TARGET"
 }
+# 새 브랜치를 가를 ref: 확인 목록에서 고른 것(CREATE_FROM), 아니면 베이스
+create_from() { echo "${CREATE_FROM:-$(base)}"; }
+# 새 브랜치 만들기. 원격 추적 브랜치에서 가르면 git 이 새 브랜치의 업스트림을 그 원격 브랜치로 잡는다
+# (branch.autoSetupMerge 기본값. feat 의 업스트림이 origin/main 이 된다). 새 브랜치는 아직 푸시하지 않은 것이므로 잡지 않는다:
+# 잡히면 미리보기가 "in sync with origin/main" 이라 하고 git status·pull 이 main 을 기준으로 삼는다
+add_new_branch() {
+  local from; from=$(create_from)
+  if git show-ref -q --verify "refs/remotes/$from"; then add_worktree --no-track -b "$BRANCH" "$from"
+  else add_worktree -b "$BRANCH" "$from"; fi
+}
 open_target() {  # KIND/BRANCH/TARGET 을 연다. 셸에서 부르면 만들기 전에 묻는다 (피커는 이미 물었다: CONFIRMED)
   if [ "$KIND" = dir ]; then
     [ -n "$SESSION" ] || die "a directory window needs tmux: $(abbrev_home "$TARGET")"
@@ -855,7 +871,7 @@ open_target() {  # KIND/BRANCH/TARGET 을 연다. 셸에서 부르면 만들기 
       KIND=branch ;;
     new)
       if [ -z "$CONFIRMED" ]; then
-        printf 'Create branch %s%s%s from %s? → %s [Y/n] ' "$B" "$BRANCH" "$R" "$(base)" "$(abbrev_home "$(wt_dir "$BRANCH")")"
+        printf 'Create branch %s%s%s from %s? → %s [Y/n] ' "$B" "$BRANCH" "$R" "$(create_from)" "$(abbrev_home "$(wt_dir "$BRANCH")")"
         IFS= read -r ans || exit 0; case $ans in n|N) exit 0 ;; esac
       fi ;;
   esac
@@ -863,14 +879,15 @@ open_target() {  # KIND/BRANCH/TARGET 을 연다. 셸에서 부르면 만들기 
     worktree) ;;
     branch)   add_worktree "$BRANCH" ;;
     remote)   add_worktree --track -b "$BRANCH" "$TARGET" ;;
-    new)      add_worktree -b "$BRANCH" "$(base)" ;;
+    new)      add_new_branch ;;
   esac
   if [ -n "$SESSION" ]; then ensure_window; else printf '%s\n' "$TARGET"; fi
 }
 # 피커의 결정을 실행한다: $1 종류 $2 경로 $3 브랜치 $4 레이아웃 $5 save $6 만들기(dir) $7 위치 피커에서 고른 부모
+# $8 새 브랜치를 가를 ref (확인 목록에서 원격 쪽을 골랐을 때만. 비어 있으면 베이스)
 apply_decision() {
   local kind=$1 path=$2 branch=$3
-  LAYOUT=$4; CONFIRMED=1
+  LAYOUT=$4; CONFIRMED=1; CREATE_FROM=${8:-}
   [ -n "$5" ] && [ -n "$LAYOUT" ] && [ -n "$IN_REPO" ] && git -C "$MAIN" config tmux-dev.layout "$LAYOUT"
   case $kind in
     dir)
@@ -891,6 +908,11 @@ apply_decision() {
 
 # --- 만들기 확인 목록 (만들어야 하는 행의 enter·alt-l, worktree 모드의 alt-enter 로 겹쳐 뜬다) ------------------
 # 행: create(기본 레이아웃) / create with layout…(레이아웃 목록을 그 위에 하나 더 띄운다). 미리보기가 만들 것을 보여 준다.
+# 새 브랜치(new)는 어디서 가를지도 여기서 고른다: create from <베이스>(로컬, 첫 행 = 기본) / create from <원격 쪽>
+# (행 id create-remote. base_remote 가 있을 때만). 고른 ref 는 상태 create_from → 결정의 여덟째 칸 → CREATE_FROM.
+# 상태 base 는 건드리지 않는다: 마커·머지 판정·"베이스 브랜치는 정리하지 않는다" 가 모두 그 값을 읽는다.
+# alt-l 은 커서 행의 시작 ref 를 가져간다 (원격 쪽 행에서 alt-l = 원격 쪽에서 + 레이아웃 고르기).
+# 원격 쪽이 최신인지는 피커가 뜰 때 도는 백그라운드 fetch 에 달렸다. 만들기 전에 따로 fetch 하지 않는다 (행·미리보기가 차이를 보인다).
 # esc 는 한 단계 뒤로: 레이아웃 목록 → 이 목록 → 메인 목록. 고르면 상태 create_choice 를 남기고 끝나며, 메인 목록의
 # after-create 가 결정한다 (만드는 것은 피커가 끝난 뒤 apply_decision). 대상은 상태 target, 처음 커서 행은 create_start.
 choose_create_step() {
@@ -903,8 +925,13 @@ choose_create_step() {
     prunable) title=" recreate worktree '$branch' "; first="recreate worktree" ;;
     *) return 0 ;;
   esac
-  local rows keys="enter choose · alt-l with layout · esc back"
-  rows=$(printf '%s\t%s\n%s\t%s' "$first" create "create with layout…" layout)
+  local rows keys="enter choose · alt-l with layout · esc back" remote
+  rows=$(printf '%s\t%s' "$first" create)
+  if [ "$kind" = new ]; then
+    remote=$(base_remote)
+    [ -n "$remote" ] && rows+=$(printf '\n%s\t%s' "create from $remote ${D}· $(base_gap "$remote")${R}" create-remote)
+  fi
+  rows+=$(printf '\n%s\t%s' "create with layout…" layout)
   st_get create_start; start=${ST:-1}
   if [ "$kind" = prunable ] && no_branch "$branch"; then   # 브랜치가 없으면 기록만 지운다 (open_target 이 prune 뒤 끝난다)
     title=" missing worktree "; rows=$(printf '%s\t%s' "prune the missing worktree ${D}· no branch to recreate${R}" create)
@@ -917,19 +944,45 @@ choose_create_step() {
       --bind "load:pos($start)" --bind 'esc:abort' \
       --bind "enter:transform($SELF --on create-pick {2})" \
       --bind "double-click:transform($SELF --on create-pick {2})" \
-      --bind "alt-l:transform($SELF --on create-pick layout)" \
+      --bind "alt-l:transform($SELF --on create-pick layout {2})" \
       --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,55%,border-left)' \
       < <(printf '%s\n' "$rows") > /dev/null || true
+}
+# 베이스의 원격 쪽: 로컬 베이스 브랜치의 업스트림, 없으면 origin/<베이스>. 머지 판정의 기준(judge_ref)과 같은 방식으로 찾는다.
+# 그런 원격 브랜치가 없거나 베이스가 로컬 브랜치가 아니면(--base origin/x, HEAD) 빈 값 = 고를 것이 없다
+base_remote() {
+  local b up; b=$(base)
+  git show-ref -q --verify "refs/heads/$b" || return 0
+  up=$(git rev-parse -q --abbrev-ref --symbolic-full-name "$b@{u}" 2>/dev/null) || up=""
+  [ -n "$up" ] || up="origin/$b"
+  git show-ref -q --verify "refs/remotes/$up" && echo "$up"
+  return 0
+}
+# 원격 쪽($1)이 로컬 베이스보다 얼마나 앞서고 뒤처졌는지 말로 (원격 쪽이 주어다: 그 행을 고르면 얻는 것)
+base_gap() {
+  local b ahead="" behind=""; b=$(base)
+  # 왼쪽 = 로컬에만 있는 커밋 수(원격 쪽이 뒤처진 만큼), 오른쪽 = 원격 쪽에만 있는 커밋 수(앞선 만큼)
+  read -r behind ahead < <(git rev-list --left-right --count "$b...$1" 2>/dev/null) || true
+  case "$ahead:$behind" in
+    :*|*:) echo "cannot compare with $b" ;;
+    0:0)   echo "same commit as $b" ;;
+    *:0)   echo "$ahead ahead of $b" ;;
+    0:*)   echo "$behind behind $b" ;;
+    *)     echo "$ahead ahead of $b, $behind behind it" ;;
+  esac
 }
 # 만들어질 워크트리 경로. 실행(add_worktree)과 같은 wt_dir 로 정한다: 사라진 워크트리도 예전에 등록된 경로가 아니라
 # 지금 규칙의 경로에 다시 만든다 (open_target 이 prune 뒤 branch 로 바꿔 add_worktree). 예전 경로는 미리보기에 따로 보인다
 create_dir() { wt_dir "$3"; }   # $1 종류 $2 경로 $3 브랜치
 no_branch() { case $1 in ""|"(detached "*) return 0 ;; esac; return 1; }   # 사라진 워크트리가 detached 였으면 다시 만들 브랜치가 없다
-create_preview() {  # $1 create | layout
-  local kind path branch setup
+create_preview() {  # $1 create | create-remote | layout
+  local kind path branch setup from remote
   st_get target; IFS=$US read -r kind path branch <<< "$ST"
   case $kind in
-    new)      echo "branch   ${B}$branch${R} ${D}new, from $(base) $(git log -1 --format='%h %s' "$(base)" 2>/dev/null)${R}" ;;
+    new)      from=$(base); remote=$(base_remote)
+              [ "$1" = create-remote ] && [ -n "$remote" ] && from=$remote
+              echo "branch   ${B}$branch${R} ${D}new, from${R} $from ${D}$(git log -1 --format='%h %s' "$from" 2>/dev/null)${R}"
+              if [ -n "$remote" ]; then echo "         ${D}$remote: $(base_gap "$remote")${R}"; fi ;;
     branch)   echo "branch   ${B}$branch${R} ${D}existing${R}" ;;
     remote)   echo "branch   ${B}$branch${R} ${D}new, tracking $path${R}" ;;
     prunable) echo "${Y}the worktree directory is gone${R} ${D}· git worktree prune first${R}"
@@ -939,7 +992,7 @@ create_preview() {  # $1 create | layout
   esac
   echo "worktree $(home_disp "$(create_dir "$kind" "$path" "$branch")")"
   if [ "$1" = layout ]; then echo "layout   ${D}choose in the next list${R}"
-  else echo "layout   $(resolve_layout "" "$MAIN") ${D}(repo or global default)${R}"; fi
+  else echo "layout   $(resolve_layout "" "$MAIN") ${D}(repo or global default · alt-l to choose)${R}"; fi
   setup=$(conf setup); [ -n "$setup" ] && echo "setup    ${D}$setup${R}"
   case $kind in
     branch|prunable) echo; merge_summary "$branch"; upstream_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
@@ -947,13 +1000,19 @@ create_preview() {  # $1 create | layout
   esac
   return 0
 }
-on_create_pick() {  # 확인 목록의 enter·alt-l. $1 create | layout
-  local k p b
+on_create_pick() {  # 확인 목록의 enter·alt-l. $1 create | create-remote | layout [$2 alt-l 을 누른 커서 행의 id]
+  local k p b r
   case ${1:-} in
-    create) st_del layout; st_set create_choice 1; printf 'accept' ;;
+    create) st_del layout create_from; st_set create_choice 1; printf 'accept' ;;
+    create-remote)
+      r=$(base_remote); [ -n "$r" ] || { printf 'bell'; return; }
+      st_del layout; st_set create_from "$r"; st_set create_choice 1; printf 'accept' ;;
     layout)
       st_get target; IFS=$US read -r k p b <<< "$ST"
       [ "$k" = prunable ] && no_branch "$b" && { printf 'bell'; return; }   # 만들 것이 없으면 레이아웃도 없다
+      # 시작 ref 는 커서 행의 것: 원격 쪽 행에서 alt-l 이면 원격 쪽, 그 밖(로컬 행, with layout 행의 enter)은 베이스
+      r=""; [ "${2:-}" = create-remote ] && r=$(base_remote)
+      if [ -n "$r" ]; then st_set create_from "$r"; else st_del create_from; fi
       st_del layout; st_set pending "none"$'\t'"$(create_dir "$k" "$p" "$b")"
       printf 'execute(%s --choose-layout)+transform(%s --on create-after-layout)' "$SELF" "$SELF" ;;
     *) printf 'bell' ;;
@@ -963,7 +1022,8 @@ on_create_after_layout() { st_get layout; [ -n "$ST" ] || return 0; st_set creat
 on_after_create() {  # 메인 목록: 확인 목록에서 골랐으면 결정, esc 면 그대로 (검색어·커서·선택이 남아 있다)
   local k p b; st_get create_choice; [ -n "$ST" ] || return 0; st_del create_choice
   st_get target; IFS=$US read -r k p b <<< "$ST"
-  decide "$k" "$p" "$b"
+  local from=""; [ "$k" = new ] && { st_get create_from; from=$ST; }
+  decide "$k" "$p" "$b" "" "" "$from"
 }
 
 # --- 정리 (ctrl-x) -------------------------------------------------------------------
@@ -1526,7 +1586,7 @@ hook_create() {
       worktree) ;;
       branch)   add_worktree "$BRANCH" ;;
       remote)   add_worktree --track -b "$BRANCH" "$TARGET" ;;
-      new)      add_worktree -b "$BRANCH" "$(base)" ;;
+      new)      add_new_branch ;;
     esac
   } >&2
   printf '%s\n' "$TARGET"
@@ -1572,7 +1632,7 @@ while [ $# -gt 0 ]; do
         after-layout) on_after_layout || true ;; create) on_create "${3:-}" || true ;; after-location) on_after_location || true ;;
         loc-enter) on_loc_enter "${3:-}" || true ;; loc-layout) on_loc_layout "${3:-}" || true ;;
         loc-after-layout) on_loc_after_layout || true ;;
-        after-create) on_after_create || true ;; create-pick) on_create_pick "${3:-}" || true ;;
+        after-create) on_after_create || true ;; create-pick) on_create_pick "${3:-}" "${4:-}" || true ;;
         create-after-layout) on_create_after_layout || true ;;
         change) on_change || true ;; result) on_result || true ;;
         mode) on_mode "${3:-next}" || true ;; tab-click) on_tab_click || true ;; marks) on_marks || true ;;

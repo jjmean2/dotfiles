@@ -149,6 +149,77 @@ run "$st" '' 3 --on enter dir "$T/home/proj" ''
 alive "enter [directory]"; no_spawn "enter [directory]"
 expect "enter [directory]: accepts" 'accept'
 
+# --- 만들기 확인 목록: 어디서 가를지 (로컬 베이스 / 원격 쪽) ----------------------------
+# 원격이 있는 저장소. 로컬 main 은 origin/main 보다 1 앞서고 2 뒤처져 있다 (어느 쪽에서 갈랐는지 커밋으로 드러난다)
+GITC() { "$REAL_GIT" -c user.name=t -c user.email=t@example.invalid "$@"; }
+GITC init -q -b main "$T/up"
+GITC -C "$T/up" commit -q --allow-empty -m init
+"$REAL_GIT" clone -q "$T/up" "$T/clone"
+GITC -C "$T/up" commit -q --allow-empty -m up1
+GITC -C "$T/up" commit -q --allow-empty -m up2
+GITC -C "$T/clone" commit -q --allow-empty -m local1
+"$REAL_GIT" -C "$T/clone" fetch -q
+LOCAL=$("$REAL_GIT" -C "$T/clone" rev-parse main); REMOTE=$("$REAL_GIT" -C "$T/clone" rev-parse origin/main)
+mkstate_clone() {  # 상태의 root = 원격이 있는 저장소, base = main, 대상 = 새 브랜치 feat-x
+  local s; s=$(mkstate worktree)
+  printf '%s\n' "$T/clone" > "$s/root"; printf '%s\n' main > "$s/base"
+  printf 'new\037\037feat-x\n' > "$s/target"
+  printf '%s\n' "$s"
+}
+st=$(mkstate_clone)
+run "$st" '' 3 --create-preview create
+alive "create preview [local row]"
+expect "create preview [local row]: starts from the local base" 'local1'
+expect "create preview [local row]: shows how the remote side differs" 'origin/main: 2 ahead of main, 1 behind it'
+run "$st" '' 3 --create-preview create-remote
+alive "create preview [remote row]"; expect "create preview [remote row]: starts from the remote side" 'origin/main'
+if has "$OUT" 'up2'; then ok "create preview [remote row]: shows the remote commit"; else no "create preview [remote row]: shows the remote commit" "$OUT"; fi
+run "$st" '' 3 --on create-pick create-remote
+alive "create-pick remote row"; expect "create-pick remote row: accepts" 'accept'
+if [ "$(cat "$st/create_from" 2>/dev/null)" = origin/main ]; then ok "create-pick remote row: remembers origin/main"; else no "create-pick remote row: remembers origin/main" "$(cat "$st/create_from" 2>&1)"; fi
+run "$st" '' 3 --on after-create
+alive "after-create [remote row]"; expect "after-create [remote row]: accepts" 'accept'
+if [ "$(cut -d $'\037' -f 8 "$st/decision" 2>/dev/null)" = origin/main ]; then ok "after-create [remote row]: the decision carries origin/main"
+else no "after-create [remote row]: the decision carries origin/main" "$(cat -v "$st/decision" 2>&1)"; fi
+# 원격 쪽을 골랐다가(alt-l → esc) 로컬 행을 고르면 로컬에서 가른다: 앞의 선택이 남지 않는다
+run "$st" '' 3 --on create-pick layout create-remote
+alive "create-pick alt-l on the remote row"; expect "create-pick alt-l on the remote row: opens the layout list" '--choose-layout'
+if [ "$(cat "$st/create_from" 2>/dev/null)" = origin/main ]; then ok "create-pick alt-l on the remote row: keeps origin/main"; else no "create-pick alt-l on the remote row: keeps origin/main"; fi
+run "$st" '' 3 --on create-pick layout layout
+if [ ! -e "$st/create_from" ]; then ok "create-pick with-layout row: back to the local base"; else no "create-pick with-layout row: back to the local base" "$(cat "$st/create_from")"; fi
+printf '%s\n' origin/main > "$st/create_from"
+run "$st" '' 3 --on create-pick create
+alive "create-pick local row"
+if [ ! -e "$st/create_from" ]; then ok "create-pick local row: forgets an earlier remote choice"; else no "create-pick local row: forgets an earlier remote choice" "$(cat "$st/create_from")"; fi
+run "$st" '' 3 --on after-create
+if [ -z "$(cut -d $'\037' -f 8 "$st/decision" 2>/dev/null)" ]; then ok "after-create [local row]: the decision names no other start"
+else no "after-create [local row]: the decision names no other start" "$(cat -v "$st/decision" 2>&1)"; fi
+# 새로 띄운 확인 목록은 앞의 선택을 지운다 (피커는 esc 뒤에도 열려 있다)
+printf '%s\n' origin/main > "$st/create_from"
+run "$st" feat-y 0 --on create ''
+alive "alt-enter after an earlier remote choice"; expect "alt-enter after an earlier remote choice: opens the create confirmation" '--choose-create'
+if [ ! -e "$st/create_from" ]; then ok "alt-enter after an earlier remote choice: starts clean"; else no "alt-enter after an earlier remote choice: starts clean"; fi
+# 원격이 없는 저장소: 원격 쪽 행이 없고, 그 id 로 불려도 만들지 않는다
+st=$(mkstate worktree); printf '%s\n' main > "$st/base"; printf 'new\037\037feat-x\n' > "$st/target"
+run "$st" '' 3 --on create-pick create-remote
+alive "create-pick remote row without a remote"; expect "create-pick remote row without a remote: refuses" 'bell'
+if [ ! -e "$st/create_choice" ]; then ok "create-pick remote row without a remote: decides nothing"; else no "create-pick remote row without a remote: decides nothing"; fi
+run "$st" '' 3 --create-preview create
+alive "create preview without a remote"
+if has "$OUT" 'origin/'; then no "create preview without a remote: says nothing about a remote" "$OUT"; else ok "create preview without a remote: says nothing about a remote"; fi
+# 실제로 만든다 (tmux 밖 = 워크트리만 만들고 경로를 출력). 원격 브랜치에서 가르면 그 커밋에서 시작하고 업스트림은 잡지 않는다
+WAS=$PWD; cd "$T/clone" || exit 1
+run '' '' 0 --base origin/main feat-remote <<< y
+if [ "$RC" = 0 ]; then ok "create from origin/main: runs"; else no "create from origin/main: runs (rc=$RC)" "$ERR"; fi
+if [ "$("$REAL_GIT" rev-parse -q --verify feat-remote 2>/dev/null)" = "$REMOTE" ]; then ok "create from origin/main: starts at the remote commit"
+else no "create from origin/main: starts at the remote commit" "$("$REAL_GIT" log --oneline -1 feat-remote 2>&1)"; fi
+if "$REAL_GIT" rev-parse -q --verify 'feat-remote@{u}' > /dev/null 2>&1; then no "create from origin/main: sets no upstream" "$("$REAL_GIT" rev-parse --abbrev-ref 'feat-remote@{u}')"
+else ok "create from origin/main: sets no upstream"; fi
+run '' '' 0 feat-local <<< y
+if [ "$("$REAL_GIT" rev-parse -q --verify feat-local 2>/dev/null)" = "$LOCAL" ]; then ok "create with no choice: starts at the local base"
+else no "create with no choice: starts at the local base" "$ERR"; fi
+cd "$WAS" || exit 1
+
 # --- prefix S (tmux-dev project): change·result·enter -----------------------------------
 # W 와 같은 빠른 길(lib/project-events.sh). 모드는 repo | dir
 BIN=$S
