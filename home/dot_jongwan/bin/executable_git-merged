@@ -7,11 +7,17 @@
 #     --explain        다섯 방법을 모두 돌려 각각의 결과와 이유를 보여 준다 (캐시를 쓰지 않는다)
 #     --no-cache       캐시를 읽지도 쓰지도 않는다
 #     --fetch          판정 전에 git fetch --prune origin 과 머지된 PR 목록 갱신(gh)
+#     --porcelain      스크립트용 탭 형식 (터미널에서도). --explain 과 함께 쓰면 방법마다 한 줄
 #     -q, --quiet      출력 없이 종료 코드만
 #     -h               이 도움말. git merged --help 는 man 페이지를 연다
 #   종료 코드: 0 모두 머지됨 · 1 머지 안 된 것이 있다 · 2 오류
-#   출력: 브랜치마다 한 줄 "<브랜치> merged <방법> <기준>" 또는 "<브랜치> unmerged +<N> <기준>" (N = 기준에 없는 커밋 수).
-#         터미널이 아니면 색 없이 탭으로 나눈다 (스크립트용)
+#   출력 (터미널): 브랜치 하나면 한 줄 "✓ <브랜치>  merged into <기준>  (<방법 설명>)" 또는 "✗ <브랜치>  +<N> commit(s) not in <기준>".
+#         여럿(--all)이면 머리줄 "base: <기준> @ <커밋>", 브랜치마다 "✓ merged <브랜치> <방법>" / "✗ +<N> <브랜치>", 끝에 개수.
+#   출력 (--porcelain, 또는 터미널이 아닐 때): 브랜치마다 한 줄, 탭으로 나눈 칸 다섯. 칸은 뒤에만 늘린다
+#         <브랜치>  merged    <방법>  <기준>  <#PR 번호 | 빈칸>
+#         <브랜치>  unmerged  +<N>    <기준>  <빈칸>
+#         --explain --porcelain: "<브랜치> <방법> <yes|no|n/a|skipped> <이유>" 다섯 줄, 끝에 "<브랜치> result <merged|unmerged> <방법|+N>"
+#   N = 기준에 없는 커밋 수
 #
 # 판정 방법 (위에서부터, 처음 맞는 것이 답이다)
 #   ancestor  고유 커밋이 없다 (fast-forward, merge commit)
@@ -246,58 +252,109 @@ gm_die() { echo "git-merged: $*" >&2; exit 2; }
 gm_usage() { sed -n '2,/^# 판정 방법/{/^# 판정 방법/d;p;}' "$0" | sed 's/^# \{0,1\}//'; }
 gm_short() { git rev-parse --short "$1" 2>/dev/null || printf '%s' "$1"; }
 gm_subject() { git log -1 --format=%s "$1" 2>/dev/null || true; }
+# 기준이 로컬 베이스가 아니면(뒤처져 업스트림으로 판정한다) 그 이유를 붙인다
+gm_behind_note() { local lb; lb=$(base); [ "$1" = "$lb" ] || printf '   %s(local %s is behind)%s' "$D" "$lb" "$R"; }
 
-# --explain: 다섯 방법을 모두 돌린다. $1 브랜치 $2 기준 ref $3 브랜치 커밋 $4 기준 커밋. 머지됐으면 0, MERGED_HOW 에 첫 방법
-gm_line() { printf '  %-9s %s%-8s%s %s\n' "$1" "$2" "$3" "$R" "$4"; }   # 방법 · 색 · 결과 · 이유
+# squash 로 맞은 베이스 커밋 (집합 파일에는 id 만 있어 다시 찾는다. 베이스 쪽 patch-id 를 한 번 더 계산하므로 한 브랜치에만 쓴다).
+# $1 브랜치 커밋 $2 기준 커밋. SQUASH_HIT 에 커밋, 못 찾으면 빈 값
+gm_squash_hit() {
+  local mb hit; SQUASH_HIT=""
+  squash_id "$1" "$2" && [ -n "$SQUASH_ID" ] || return 0
+  mb=$(git merge-base "$2" "$1" 2>/dev/null) || return 0
+  hit=$(patch_ids "$2" --not "$mb" | grep -m1 "^$SQUASH_ID " || true); SQUASH_HIT=${hit#* }
+}
+gm_commit_text() { printf '%s "%s"' "$(gm_short "$1")" "$(gm_subject "$1")"; }
+
+# --explain 의 한 줄: 방법 · 색 · 결과 · 이유. 답이 정해진 뒤의 줄(GM_FIRST 가 있다)은 흐리게 쓴다 (결과는 그대로 적는다)
+gm_line() {
+  if [ -n "$PORCELAIN" ]; then printf '%s\t%s\t%s\t%s\n' "$GM_REF" "$1" "$3" "$4"
+  elif [ -n "$GM_FIRST" ]; then printf '  %s%-9s %-8s %s%s\n' "$D" "$1" "$3" "$4" "$R"
+  else printf '  %-9s %s%-8s%s %s\n' "$1" "$2" "$3" "$R" "$4"; fi
+}
+# --explain: 다섯 방법을 모두 돌린다. $1 브랜치 $2 기준 ref $3 브랜치 커밋 $4 기준 커밋. 머지됐으면 0, MERGED_HOW 에 첫 방법.
+# 고유 커밋이 없으면(ancestor) rebase·squash 는 비교할 것이 없으니 no 가 아니라 n/a 로 적는다
 gm_explain() {
-  local ref=$1 b=$2 rsha=$3 bsha=$4 first="" n pairs miss mn c mb hit note lb
-  note=""; lb=$(base); [ "$b" = "$lb" ] || note="   ${D}(local $lb is behind)${R}"
-  printf '%s%s%s @ %s  vs  %s%s%s @ %s%s\n' "$B" "$ref" "$R" "$(gm_short "$rsha")" "$B" "$b" "$R" "$(gm_short "$bsha")" "$note"
+  local ref=$1 b=$2 rsha=$3 bsha=$4 n pairs miss mn c hit
+  GM_REF=$ref; GM_FIRST=""
+  [ -n "$PORCELAIN" ] || printf '%s%s%s @ %s  vs  %s%s%s @ %s%s\n' "$B" "$ref" "$R" "$(gm_short "$rsha")" "$B" "$b" "$R" "$(gm_short "$bsha")" "$(gm_behind_note "$b")"
 
   n=$(git rev-list --count "$rsha" --not "$bsha" 2>/dev/null || echo '?')
-  if by_ancestor "$rsha" "$bsha"; then gm_line ancestor "$G" yes "no commits of its own"; first=ancestor
+  if by_ancestor "$rsha" "$bsha"; then gm_line ancestor "$G" yes "no commits of its own"; GM_FIRST=ancestor
   else gm_line ancestor "$Y" no "$n commit(s) not in the base"; fi
 
-  if [ -z "$PATCHIDS" ] || [ ! -s "$PATCHIDS" ]; then
+  if [ "$GM_FIRST" = ancestor ]; then
+    gm_line rebase "$D" n/a "no commits of its own to compare"; gm_line squash "$D" n/a "no commits of its own to compare"
+  elif [ -z "$PATCHIDS" ] || [ ! -s "$PATCHIDS" ]; then
     gm_line rebase "$D" skipped "no patch-ids for the base"; gm_line squash "$D" skipped "no patch-ids for the base"
   else
     pairs=$(patch_ids "$rsha" --not "$bsha")
     if [ -z "$pairs" ]; then gm_line rebase "$Y" no "no commits with a patch to compare"
     else
       miss=$(grep -vF -f "$PATCHIDS" <<< "$pairs" || true)   # 집합에 없는 "<id> <커밋>" 줄
-      if [ -z "$miss" ]; then gm_line rebase "$G" yes "every commit has a same-patch commit in the base"; first=${first:-rebase}
+      if [ -z "$miss" ]; then gm_line rebase "$G" yes "every commit has a same-patch commit in the base"; GM_FIRST=${GM_FIRST:-rebase}
       else
         mn=$(grep -c . <<< "$miss"); c=${miss%%$'\n'*}; c=${c#* }
-        gm_line rebase "$Y" no "$mn of $(grep -c . <<< "$pairs") commit(s) have no same-patch commit, e.g. $(gm_short "$c") \"$(gm_subject "$c")\""
+        gm_line rebase "$Y" no "$mn of $(grep -c . <<< "$pairs") commit(s) have no same-patch commit, e.g. $(gm_commit_text "$c")"
       fi
     fi
     if ! squash_id "$rsha" "$bsha"; then gm_line squash "$Y" no "no merge base"
     elif [ -z "$SQUASH_ID" ]; then gm_line squash "$Y" no "the diff has no patch-id (no change, or only file modes)"
     elif grep -qxF "$SQUASH_ID" "$PATCHIDS"; then
-      # 맞은 베이스 커밋은 집합 파일에 없어(id 만 둔다) 여기서만 다시 찾는다
-      mb=$(git merge-base "$bsha" "$rsha"); hit=$(patch_ids "$bsha" --not "$mb" | grep -m1 "^$SQUASH_ID " || true); hit=${hit#* }
-      gm_line squash "$G" yes "the whole diff matches ${hit:+$(gm_short "$hit") \"$(gm_subject "$hit")\"}"; first=${first:-squash}
+      gm_squash_hit "$rsha" "$bsha"
+      gm_line squash "$G" yes "the whole diff matches ${SQUASH_HIT:+$(gm_commit_text "$SQUASH_HIT")}"; GM_FIRST=${GM_FIRST:-squash}
     else gm_line squash "$Y" no "no base commit has the same patch as the whole diff"; fi
   fi
 
   hit=$(git merge-tree -h 2>&1 || true)   # -h 는 129 로 끝난다 (pipefail)
   if [ "${hit#*--write-tree}" = "$hit" ]; then gm_line tree "$D" skipped "needs git 2.38 or later"
-  elif by_tree "$rsha" "$bsha"; then gm_line tree "$G" yes "merging it into the base would change nothing"; first=${first:-tree}
+  elif by_tree "$rsha" "$bsha"; then gm_line tree "$G" yes "merging it into the base would change nothing"; GM_FIRST=${GM_FIRST:-tree}
   else gm_line tree "$Y" no "merging it into the base would change files (or conflict)"; fi
 
   if [ -z "$PR_FILE" ]; then gm_line pr "$D" skipped "no origin remote"
   elif [ ! -s "$PR_FILE" ]; then gm_line pr "$D" skipped "no PR list (run with --fetch; needs gh)"
-  elif pr_merged "$ref" "$rsha"; then gm_line pr "$M" yes "#$PR_NUM was merged into $PR_BASE"; first=${first:-pr}
-  else gm_line pr "$Y" no "no PR merged into $PR_BASE has this commit"; fi
+  elif pr_merged "$ref" "$rsha"; then gm_line pr "$M" yes "#$PR_NUM was merged into $PR_BASE on GitHub"; GM_FIRST=${GM_FIRST:-pr}
+  else gm_line pr "$Y" no "no PR merged into $PR_BASE on GitHub has this commit"; fi
 
-  MERGED_HOW=$first
-  if [ -n "$first" ]; then printf '→ %smerged%s (%s)\n' "$G" "$R" "$first"; else printf '→ %snot merged%s: +%s not in %s\n' "$Y" "$R" "$n" "$b"; fi
-  [ -n "$first" ]
+  MERGED_HOW=$GM_FIRST
+  if [ -n "$PORCELAIN" ]; then
+    if [ -n "$GM_FIRST" ]; then printf '%s\tresult\tmerged\t%s\n' "$ref" "$GM_FIRST"; else printf '%s\tresult\tunmerged\t+%s\n' "$ref" "$n"; fi
+  elif [ -n "$GM_FIRST" ]; then printf '→ %smerged%s (%s)\n' "$G" "$R" "$GM_FIRST"
+  else printf '→ %snot merged%s: +%s not in %s\n' "$Y" "$R" "$n" "$b"; fi
+  [ -n "$GM_FIRST" ]
+}
+
+# 판정 한 건의 출력. $1 브랜치 $2 기준 ref $3 브랜치 커밋 $4 기준 커밋 $5 0(머지됨)|1. 모양은 GM_MODE:
+#   porcelain  "<브랜치>\tmerged\t<방법>\t<기준>\t<PR 번호>" | "<브랜치>\tunmerged\t+<N>\t<기준>\t" (칸 다섯, 앞 넷은 예전 그대로)
+#   one        브랜치 하나: 한 줄에 다 쓴다 (방법은 긴 설명, squash 는 맞은 커밋까지. 기준 이름이 보이니 behind 표시는 뺀다)
+#   list       여럿: 상태 칸 · 이름 칸(GM_W 폭) · 짧은 방법. 기준은 머리줄에 한 번
+gm_report() {
+  local ref=$1 b=$2 rsha=$3 bsha=$4 n="" how="" detail=""
+  if [ "$5" = 0 ]; then
+    how=$MERGED_HOW; PR_NUM=""   # 앞 브랜치의 PR 번호가 남지 않게
+    [ "$how" != pr ] || pr_merged "$ref" "$rsha" || true   # 캐시에서 온 pr 이면 PR 번호를 다시 찾는다
+  else n=$(git rev-list --count "$rsha" --not "$bsha" 2>/dev/null || echo '?'); fi
+  case $GM_MODE in
+    porcelain)
+      if [ -n "$how" ]; then printf '%s\tmerged\t%s\t%s\t%s\n' "$ref" "$how" "$b" "${PR_NUM:+#$PR_NUM}"
+      else printf '%s\tunmerged\t+%s\t%s\t\n' "$ref" "$n" "$b"; fi ;;
+    one)
+      if [ -n "$how" ]; then
+        detail=$(merged_how_text "$how")
+        if [ "$how" = squash ]; then gm_squash_hit "$rsha" "$bsha"; [ -z "$SQUASH_HIT" ] || detail="squash: the whole diff matches $(gm_commit_text "$SQUASH_HIT")"; fi
+        printf '%s✓%s %s  %smerged%s into %s  %s(%s)%s\n' "$G" "$R" "$ref" "$G" "$R" "$b" "$D" "$detail" "$R"
+      else printf '%s✗%s %s  %s+%s%s commit(s) not in %s\n' "$Y" "$R" "$ref" "$Y" "$n" "$R" "$b"; fi ;;
+    list)
+      if [ -n "$how" ]; then
+        [ "$how" != pr ] || [ -z "$PR_NUM" ] || detail=" #$PR_NUM"
+        printf '  %s✓ %-8s%s %-*s  %s%s%s\n' "$G" merged "$R" "$GM_W" "$ref" "$D" "$how$detail" "$R"
+      else printf '  %s✗ %-8s%s %s\n' "$Y" "+$n" "$R" "$ref"; fi ;;
+  esac
 }
 
 gm_main() {
-  local all="" explain="" fetch="" quiet="" b bsha ref rsha n rc=0 first=1
+  local all="" explain="" fetch="" quiet="" b bsha ref rsha rc=0 first=1 merged=0 unmerged=0 r
   local -a refs=() shas=()
+  PORCELAIN=""
   while [ $# -gt 0 ]; do
     case $1 in
       --base) [ $# -ge 2 ] || gm_die "--base needs a ref"; MERGED_BASE=$2; shift ;;
@@ -306,6 +363,7 @@ gm_main() {
       --explain) explain=1; GIT_MERGED_NO_CACHE=1 ;;
       --no-cache) GIT_MERGED_NO_CACHE=1 ;;
       --fetch) fetch=1 ;;
+      --porcelain) PORCELAIN=1 ;;
       -q|--quiet) quiet=1 ;;
       -h|--help) gm_usage; exit 0 ;;
       --) shift; while [ $# -gt 0 ]; do refs+=("$1"); shift; done; break ;;
@@ -315,7 +373,10 @@ gm_main() {
     shift
   done
   git rev-parse --git-dir >/dev/null 2>&1 || gm_die "not a git repository"
-  if [ -t 1 ]; then B=$'\033[1m'; D=$'\033[2m'; G=$'\033[32m'; Y=$'\033[33m'; M=$'\033[35m'; R=$'\033[0m'
+  # 터미널이 아니면 스크립트가 읽는다고 보고 판정 줄은 porcelain 으로 쓴다 (--porcelain 은 터미널에서도 그렇게).
+  # --explain 은 사람이 읽는 것이라 --porcelain 을 줄 때만 탭으로 나눈다 (파이프면 색만 뺀다)
+  [ -t 1 ] || [ -n "$explain" ] || PORCELAIN=1
+  if [ -t 1 ] && [ -z "$PORCELAIN" ]; then B=$'\033[1m'; D=$'\033[2m'; G=$'\033[32m'; Y=$'\033[33m'; M=$'\033[35m'; R=$'\033[0m'
   else B=""; D=""; G=""; Y=""; M=""; R=""; fi
 
   if [ -n "$fetch" ]; then
@@ -342,27 +403,29 @@ gm_main() {
   # shellcheck disable=SC2064  # 지금 값의 PATCHIDS 를 지우는 것이 맞다
   [ -z "$GIT_MERGED_NO_CACHE" ] || trap "/bin/rm -f '$PATCHIDS' '$PATCHIDS'.*" EXIT
 
+  # 모양: porcelain · 하나(one) · 여럿(list. --all 은 하나여도 목록이다). 목록은 이름 칸 폭을 먼저 정해 두고 한 줄씩 흘려 쓴다
+  if [ -n "$PORCELAIN" ]; then GM_MODE=porcelain
+  elif [ -z "$all" ] && [ ${#refs[@]} -eq 1 ]; then GM_MODE=one
+  else
+    GM_MODE=list; GM_W=0
+    for ref in "${refs[@]}"; do [ ${#ref} -le "$GM_W" ] || GM_W=${#ref}; done
+    [ -n "$quiet" ] || [ -n "$explain" ] || printf 'base: %s%s%s @ %s%s\n\n' "$B" "$b" "$R" "$(gm_short "$bsha")" "$(gm_behind_note "$b")"
+  fi
+
   local i=0
   for ref in "${refs[@]}"; do
     rsha=${shas[$i]}; i=$((i + 1))
     if [ -n "$explain" ]; then
       if [ -n "$quiet" ]; then gm_explain "$ref" "$b" "$rsha" "$bsha" >/dev/null || rc=1
-      else [ -n "$first" ] || echo; first=""; gm_explain "$ref" "$b" "$rsha" "$bsha" || rc=1; fi
+      else [ -n "$first" ] || [ -n "$PORCELAIN" ] || echo; first=""; gm_explain "$ref" "$b" "$rsha" "$bsha" || rc=1; fi
       continue
     fi
-    if is_merged "$ref" "$b" "$rsha" "$bsha"; then
-      [ -n "$quiet" ] && continue
-      if [ -t 1 ]; then
-        [ "$MERGED_HOW" != pr ] || pr_merged "$ref" "$rsha" || true   # 캐시에서 온 pr 이면 PR 번호를 다시 찾는다
-        printf '%s  %smerged%s into %s  %s(%s)%s\n' "$ref" "$G" "$R" "$b" "$D" "$(merged_how_text "$MERGED_HOW")" "$R"
-      else printf '%s\tmerged\t%s\t%s\n' "$ref" "$MERGED_HOW" "$b"; fi
-    else
-      rc=1; [ -n "$quiet" ] && continue
-      n=$(git rev-list --count "$rsha" --not "$bsha" 2>/dev/null || echo '?')
-      if [ -t 1 ]; then printf '%s  %s+%s%s commit(s) not in %s\n' "$ref" "$Y" "$n" "$R" "$b"
-      else printf '%s\tunmerged\t+%s\t%s\n' "$ref" "$n" "$b"; fi
-    fi
+    if is_merged "$ref" "$b" "$rsha" "$bsha"; then r=0; merged=$((merged + 1)); else r=1; rc=1; unmerged=$((unmerged + 1)); fi
+    [ -n "$quiet" ] || gm_report "$ref" "$b" "$rsha" "$bsha" "$r"
   done
+  if [ "$GM_MODE" = list ] && [ -z "$quiet" ] && [ -z "$explain" ]; then
+    printf '\n%s%d merged%s · %s%d not merged%s\n' "$G" "$merged" "$R" "$Y" "$unmerged" "$R"
+  fi
   [ -n "$GIT_MERGED_NO_CACHE" ] || merged_cache_prune
   exit "$rc"
 }
