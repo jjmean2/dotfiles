@@ -2,7 +2,7 @@
 .\" man 은 PATH 의 X/bin 마다 X/share/man 을 찾으므로 MANPATH 설정 없이 `git merged --help` 가 이 페이지를 연다
 .\" (git 은 --help 를 명령에 넘기지 않고 `git help merged` 로 바꾼다).
 .\" 옵션을 바꾸면 명령의 머리말(-h 가 출력한다)과 여기를 같이 고친다. test/git-merged/run 이 옵션이 모두 적혀 있는지 본다.
-.TH GIT\-MERGED 1 "2026-11-27" "dotfiles" "Git Manual"
+.TH GIT\-MERGED 1 "2026-11-30" "dotfiles" "Git Manual"
 .SH NAME
 git\-merged \- 브랜치의 변경이 베이스 브랜치에 모두 들어 있는지 판정한다
 .SH SYNOPSIS
@@ -12,6 +12,7 @@ git\-merged \- 브랜치의 변경이 베이스 브랜치에 모두 들어 있�
 [\fB\-\-explain\fR]
 [\fB\-\-no\-cache\fR]
 [\fB\-\-fetch\fR]
+[\fB\-\-porcelain\fR]
 [\fB\-q\fR]
 [\fI<브랜치>\fR...]
 .SH DESCRIPTION
@@ -39,22 +40,62 @@ git\-merged \- 브랜치의 변경이 베이스 브랜치에 모두 들어 있�
 \fB\-\-fetch\fR
 판정 전에 \fBgit fetch \-\-prune origin\fR 을 하고 머지된 PR 목록을 갱신한다 (\fBgh\fR 필요).
 .TP
+\fB\-\-porcelain\fR
+스크립트가 읽기 위한 탭 형식으로 낸다 (아래 OUTPUT). 터미널이 아닐 때의 기본과 같고, 터미널에서도 그렇게 하게 한다.
+\fB\-\-explain\fR 과 함께 쓰면 방법마다 한 줄로 낸다.
+.TP
 \fB\-q\fR, \fB\-\-quiet\fR
 출력 없이 종료 코드만 낸다.
 .TP
 \fB\-h\fR
 짧은 도움말.
 .SH OUTPUT
-터미널에서는 브랜치마다 읽기 쉬운 한 줄을 낸다. 터미널이 아니면(파이프, 스크립트) 색 없이 탭으로 나눈다:
+터미널에서 브랜치 하나를 보면 한 줄을 낸다. 방법은 설명까지, squash 는 맞은 베이스 커밋까지 적는다:
 .PP
 .nf
 .RS
-\fI<브랜치>\fR  merged    \fI<방법>\fR  \fI<기준>\fR
+✓ feat  merged into main  (squash: the whole diff matches 1a2b3c4 "feat (#12)")
+✗ feat  +3 commit(s) not in main
+.RE
+.fi
+.PP
+여럿(\fB\-\-all\fR 포함)이면 기준을 머리줄에 한 번 쓰고, 상태와 이름을 칸에 맞춰 쓰고, 끝에 개수를 붙인다:
+.PP
+.nf
+.RS
+base: origin/main @ 1f33691   (local main is behind)
+
+  ✓ merged   feat\-a    ancestor
+  ✓ merged   feat\-b    pr #228
+  ✗ +4       feat\-c
+
+2 merged · 1 not merged
+.RE
+.fi
+.PP
+\fB\-\-porcelain\fR 을 주거나 터미널이 아니면(파이프, 스크립트) 색·머리줄·개수 없이 브랜치마다 한 줄, 탭으로 나눈 칸
+다섯을 낸다. 칸은 앞으로도 뒤에만 늘린다:
+.PP
+.nf
+.RS
+\fI<브랜치>\fR  merged    \fI<방법>\fR  \fI<기준>\fR  \fI<#PR 번호>\fR
 \fI<브랜치>\fR  unmerged  +\fI<N>\fR    \fI<기준>\fR
 .RE
 .fi
 .PP
-\fIN\fR 은 기준에 없는 커밋 수다.
+\fIN\fR 은 기준에 없는 커밋 수다. 다섯째 칸은 방법이 \fBpr\fR 일 때만 차 있다.
+.PP
+\fB\-\-explain \-\-porcelain\fR 은 브랜치마다 방법 다섯 줄과 결과 한 줄을 낸다. 결과는 yes, no, n/a(고유 커밋이 없어 비교할
+것이 없다), skipped(그 방법을 쓸 수 없다) 가운데 하나다:
+.PP
+.nf
+.RS
+\fI<브랜치>\fR  \fI<방법>\fR  \fI<결과>\fR  \fI<이유>\fR
+\fI<브랜치>\fR  result  merged|unmerged  \fI<방법>\fR|+\fI<N>\fR
+.RE
+.fi
+.PP
+\fB\-\-porcelain\fR 없이 \fB\-\-explain\fR 을 파이프로 보내면 사람이 읽는 모양에서 색만 뺀다.
 .SH METHODS
 위에서부터 보고, 처음 맞는 방법이 답이다.
 .TP
@@ -100,7 +141,8 @@ git merged \-\-explain feat
 git merged \-\-fetch feat
 git merged \-q feat && git branch \-D feat
 git merged \-\-base release/1.2 feat
-git merged \-\-all | awk \-F'\et' '$2 == "merged" { print $1 }'
+git merged \-\-all \-\-porcelain | awk \-F'\et' '$2 == "merged" { print $1 }'
+git merged \-\-explain \-\-porcelain feat | awk \-F'\et' '$3 == "yes" { print $2 }'
 .fi
 .SH SEE ALSO
 .BR git\-branch (1),

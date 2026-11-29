@@ -95,6 +95,30 @@ if [ "$rc" = 0 ] && grep -q '^  rebase  *no ' <<< "$out" && grep -q '^  squash  
    && grep -q '^  tree  *yes ' <<< "$out" && grep -q '^→ merged (squash)' <<< "$out"; then ok "--explain: squashed"; else no "--explain: squashed (rc=$rc)" "$out"; fi
 out=$(bash "$GM" --explain prstack 2>&1); rc=$?
 if [ "$rc" = 1 ] && grep -q '^  pr  *no ' <<< "$out" && grep -q '^→ not merged' <<< "$out"; then ok "--explain: prstack"; else no "--explain: prstack (rc=$rc)" "$out"; fi
+out=$(bash "$GM" --explain ff 2>&1)   # 고유 커밋이 없으면 rebase·squash 는 비교할 것이 없다
+if grep -q '^  ancestor  *yes ' <<< "$out" && grep -q '^  rebase  *n/a ' <<< "$out" && grep -q '^  squash  *n/a ' <<< "$out"; then ok "--explain: n/a after ancestor"; else no "--explain: n/a after ancestor" "$out"; fi
+
+# --porcelain: 파이프일 때의 기본과 같다. 칸 다섯(PR 번호는 pr 일 때만), 머리줄·개수 줄이 없다
+a=$(bash "$GM" --all); b=$(bash "$GM" --all --porcelain)
+[ "$a" = "$b" ] && ok "--porcelain: same as piped output" || no "--porcelain: same as piped output" "$a"$'\n---\n'"$b"
+bad=$(awk -F'\t' 'NF != 5' <<< "$b"); [ -z "$bad" ] && ok "--porcelain: five fields on every line" || no "--porcelain: five fields on every line" "$bad"
+[ "$(grep $'^prmain\t' <<< "$b" | cut -f5)" = '#11' ] && [ "$(grep $'^ff\t' <<< "$b" | cut -f5)" = '' ] \
+  && ok "--porcelain: PR number only for pr" || no "--porcelain: PR number only for pr" "$b"
+out=$(bash "$GM" --explain --porcelain squashed open); rc=$?
+if [ "$rc" = 1 ] && [ "$(grep -c . <<< "$out")" = 12 ] && [ "$(awk -F'\t' 'NF != 4' <<< "$out")" = '' ] \
+   && grep -q $'^squashed\tsquash\tyes\t' <<< "$out" && grep -qxF $'squashed\tresult\tmerged\tsquash' <<< "$out" \
+   && grep -qxF $'open\tresult\tunmerged\t+1' <<< "$out"; then ok "--explain --porcelain: six lines per branch"; else no "--explain --porcelain: six lines per branch (rc=$rc)" "$out"; fi
+
+# 터미널 모양 (script 로 tty 를 준다). 색은 지우고 본다
+# (macOS script 는 입력 끝의 ^D 를 글자로 되돌려 쓴다)
+tty_out() { script -q /dev/null bash "$GM" "$@" < /dev/null 2>&1 | tr -d '\r\004\010' | sed -e $'s/\033\\[[0-9;]*m//g' -e 's/^\^D//'; }
+out=$(tty_out squashed)
+grep -qx '✓ squashed  merged into main  (squash: the whole diff matches [0-9a-f]* "squashed (#1)")' <<< "$out" \
+  && ok "tty: one branch, squash shows the matching commit" || no "tty: one branch, squash shows the matching commit" "$out"
+out=$(tty_out open); grep -qx '✗ open  +1 commit(s) not in main' <<< "$out" && ok "tty: one branch, not merged" || no "tty: one branch, not merged" "$out"
+out=$(tty_out --all)
+if grep -q '^base: main @ ' <<< "$out" && grep -qx '  ✓ merged   prmain    pr #11' <<< "$out" && grep -qx '  ✗ +1       open' <<< "$out" \
+   && grep -qx '7 merged · 3 not merged' <<< "$out"; then ok "tty: --all is a table with a header and counts"; else no "tty: --all is a table with a header and counts" "$out"; fi
 
 # man 페이지(git merged --help 가 연다)에 옵션이 모두 적혀 있다. 옵션은 인자를 읽는 case 문에서 뽑는다
 MAN=$ROOT/home/dot_jongwan/share/man/man1/git-merged.1
