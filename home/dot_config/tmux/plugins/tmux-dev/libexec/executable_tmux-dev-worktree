@@ -18,7 +18,7 @@
 #   tmux-dev worktree --base <ref>       새 브랜치의 베이스 (기본: 로컬 main. origin/HEAD 가 가리키는 이름).
 #                                        원격 브랜치(origin/main)를 주면 새 브랜치에 업스트림을 잡지 않는다 (--no-track)
 #   tmux-dev worktree --layout <이름>    새 윈도우의 레이아웃. 없으면 저장소 설정(git config tmux-dev.layout) →
-#                                        전역(@tmux-dev-layout) → plain 순 (lib/layout.sh). --layouts 로 목록
+#                                        전역(git config --global, @tmux-dev-layout) → plain 순 (lib/layout.sh). --layouts 로 목록
 #   tmux-dev worktree -t <세션>          윈도우를 만들 세션 (기본: 지금 클라이언트의 세션)
 #   tmux-dev worktree --path <브랜치>    그 브랜치의 워크트리가 만들어질 경로만 출력
 #   tmux-dev worktree --list [worktree|subdirectory|directory] [--marks]   후보 목록만 출력 (디버그)
@@ -31,13 +31,13 @@
 #   ctrl-t            토글: 선택이 없으면 merged 인 워크트리·브랜치를 모두 선택, 있으면 모두 풀기 (t = toggle)
 #   enter             커서 항목으로. 열린 윈도우가 있으면 그리로, 없으면 만든다
 #                     worktree 모드에서 만들어야 하는 것(브랜치, 원격 브랜치, 사라진 워크트리)은 만들기 확인 목록이 겹쳐 뜬다:
-#                       create · create with layout… (미리보기에 만들 브랜치·경로·레이아웃). esc 는 메인 목록으로
+#                       create (미리보기에 만들 브랜치·경로·레이아웃). esc 는 메인 목록으로
 #   alt-enter         worktree: 친 이름으로 새 브랜치 + 워크트리 (베이스에서 분기, 같은 확인 목록).
 #                     어디서 가를지를 확인 목록에서 고른다: create from main(로컬 베이스, 첫 행) · create from origin/main
 #                     (베이스의 원격 쪽. 로컬이 뒤처졌거나 앞서 있을 때. 행에 로컬과의 차이가 붙는다). 원격 쪽이 없으면 한 행이다
 #                     subdirectory / directory: 친 이름으로 새 디렉토리 (prefix S 와 같은 위치 피커. 경로를 치면 그 자리에)
-#   alt-l             레이아웃을 골라서 열기 (이번만. 레이아웃 목록의 alt-enter 는 worktree 모드에서 저장소 기본으로도 저장).
-#                     만들어야 하는 행이면 확인 목록이 뜨고 커서가 create with layout… 에 놓인다
+#   alt-l             레이아웃 설정 화면 (lib/picker.sh). 아무것도 열지 않는다. enter 는 이 피커 동안만 쓰기(제목에
+#                     layout: 이름), alt-enter 는 기본값으로 저장(세션이 저장소면 이 저장소 / 전역 가운데 고른다)
 #   ctrl-x            worktree 모드에서 커서 항목 정리 (워크트리, 로컬 브랜치). 정리 목록이 겹쳐 뜬다: clean up(패널 → 워크트리 →
 #                     백업 → 브랜치 삭제) / keep branch(패널 → 워크트리 제거까지). 미리보기가 할 일을 보여 준다
 #                     (닫을 창·패널과 거기서 도는 프로그램까지). 닫는 것은 그 워크트리 안에 있는 패널이다 (lib/panes.sh).
@@ -470,8 +470,8 @@ alt-enter     worktree: new branch + worktree from the typed name
                 then pick where it starts: the local base branch
                 or its remote side (origin/…)
               subdirectory / directory: new directory → pick a location
-alt-l         open with a chosen layout
-                enter this time only · alt-enter also save as repo default
+alt-l         layout settings (opens nothing)
+                enter use for this picker · alt-enter save as default
 ctrl-x        clean up (worktree mode): a menu opens to pick
               "clean up" (window, worktree, branch) or "keep branch"
               (window, worktree only). With a selection: all selected.
@@ -491,8 +491,14 @@ esc goes back one step; nothing happens until the last choice.
 
 ${B}create${R}
 Creating a worktree (from a branch, a remote branch or a new name)
-opens a list first: "create" or "create with layout…".
-The preview shows the branch, the path and the layout.
+opens a list first. The preview shows the branch, the path and
+the layout.
+
+${B}layout${R}
+alt-l opens the layout settings. The layout applies to windows
+created from this picker; the title shows "layout: name".
+  enter       use it for this picker only ("default" clears it)
+  alt-enter   save as the default: for this repository or global
 
 ${B}clean up (ctrl-x)${R}
 A menu opens: "clean up" closes the worktree's window, removes the
@@ -523,30 +529,19 @@ EOF
 
 # --- 콜백 (fzf 가 이벤트마다 부른다. 액션 한 줄을 출력한다) -----------------------------
 # 상태 키: mode, root(세션 디렉토리), target("<종류>US<경로>US<브랜치>" 지금 다룰 대상), help,
-#   create_start·create_choice·create_from(만들기 확인 목록. create_from 은 새 브랜치를 가를 원격 쪽 ref), 그리고 lib 의 name, near, loc, pending, near_pick, layout.
+#   create_choice·create_from(만들기 확인 목록. create_from 은 새 브랜치를 가를 원격 쪽 ref), 그리고 lib 의 name, near, loc, layout, layout_repo.
 #   decision 은 fzf 를 끝낼 때의 결정.
-on_layout() {  # alt-l: 대상을 정하고 레이아웃 목록을 겹쳐 띄운다. 만들어야 하는 행은 확인 목록을 띄우고 커서를 with layout 에
-  local k p b
+# alt-l: 레이아웃 설정 화면 (lib/picker.sh). 아무것도 열지 않는다. 기본값을 저장할 수 있는 저장소는 세션의 저장소다
+on_layout() {
   busy && return
-  cur_mode
-  if [ "$MODE" = worktree ]; then
-    [ -n "${1:-}" ] || { printf 'bell'; return; }
-    case $1 in worktree) k=worktree p=$2 b=$3 ;; *) worktree_target "$1" "${2:-}" "${3:-}" 2; return ;; esac
-  else dir_target "${2:-}" || return 0; k=dir p=$J_PATH b=""; fi
-  st_set target "$k$US$p$US$b"
-  st_del layout
-  st_set pending "none"$'\t'"$p"
+  if [ -n "$IN_REPO" ]; then st_set layout_repo "$MAIN"; else st_del layout_repo; fi
   printf 'execute(%s --choose-layout)+transform(%s --on after-layout)' "$SELF" "$SELF"
 }
-on_after_layout() {  # 레이아웃에서 esc 면 그대로, 골랐으면 대상을 실행
-  local k p b; st_get layout; [ -n "$ST" ] || return 0
-  st_get target; IFS=$US read -r k p b <<< "$ST"
-  decide "$k" "$p" "$b"
-}
+main_label() { st_get session; printf ' open window · %s%s ' "${SESSION:-$ST}" "$(layout_label)"; }   # 메인 목록의 제목
 on_create() {  # alt-enter. worktree: 친 이름으로 새 브랜치(확인 목록). 디렉토리: 경로면 그 자리에, 이름이면 위치 피커
   local q=${FZF_QUERY:-} path branch flags
   busy && return
-  cur_mode; st_del layout loc
+  cur_mode; st_del loc
   if [ -z "$q" ]; then nope "${Y}type a name first${R}"; return; fi
   if [ "$MODE" = worktree ]; then
     git check-ref-format --branch "$q" >/dev/null 2>&1 || { nope "${Y}not a valid branch name: $q${R}"; return; }
@@ -669,20 +664,6 @@ on_help() {
   if [ "$ST" = 1 ]; then st_del help; act change-preview "sleep 0.12; $SELF --preview {3} {4} {5}"
   else st_set help 1; printf '%s+show-preview' "$(act change-preview "$SELF --help-keys")"; fi
 }
-# 레이아웃 목록 (lib 의 choose_layout_step 과 같되, 저장소 기본값 저장은 worktree 모드에서만)
-w_choose_layout_step() {
-  local create path can="" picked
-  st_get pending; IFS=$'\t' read -r create path <<< "$ST"
-  cur_mode; [ "$MODE" = worktree ] && can=save
-  style_opts
-  # shellcheck disable=SC2034  # choose_layout(lib/layout.sh)이 읽는다
-  LAYOUT_ESC=abort
-  # shellcheck disable=SC2034
-  LAYOUT_FZF_OPTS=("${STYLE[@]}" --border-label " layout · $(home_disp "$path") ")
-  picked=$(choose_layout "$SELF --layout-art" "$can") || return 0
-  st_set layout "$picked"
-}
-
 # --- 미리보기 -----------------------------------------------------------------------
 merge_summary() {  # $1 = 브랜치. 기준(judge_ref)에 대한 상태: merged / new / 기준에 없는 커밋 수
   local j n; j=$(judge_ref)
@@ -751,7 +732,7 @@ pick() {
   # 미리보기의 git(status, log, 머지 판정)이 아예 뜨지 않는다. 멈추면 0.12초 뒤에 뜬다.
   # 마커: 마커 없는 목록을 먼저 그리고 load 이벤트에서 --marks 로 바꿔 끼운다. fetch 는 백그라운드로 (원격이 바뀌었을 때만 다시 읽는다)
   fzf --ansi --delimiter '\t' --with-nth 1,2 --nth 1 --tabstop 2 --scheme path --tiebreak pathname,index \
-      "${STYLE[@]}" --border-label " open window · ${SESSION} " --header "$(tabs "$MODE")" --header-first --prompt '> ' \
+      "${STYLE[@]}" --border-label "$(main_label)" --header "$(tabs "$MODE")" --header-first --prompt '> ' \
       --footer "$(hint "$MODE")" --footer-border line \
       --preview "sleep 0.12; $SELF --preview {3} {4} {5}" --preview-window 'right,45%,border-left' \
       --multi --bind "start:unbind(result)+unbind($EVERY)+${start_tab}bg-transform($SELF --on fetch)$notices" \
@@ -762,7 +743,7 @@ pick() {
       --bind "enter:transform($SELF --on enter {3} {4} {5})" \
       --bind "double-click:transform($SELF --on enter {3} {4} {5})" \
       --bind "alt-enter:transform($SELF --on create {4})" \
-      --bind "alt-l:transform($SELF --on layout {3} {4} {5})" \
+      --bind "alt-l:transform($SELF --on layout)" \
       --bind 'esc:abort' \
       --bind "alt-m:transform($SELF --on mode next)" --bind "alt-n:transform($SELF --on mode prev)" \
       --bind "ctrl-t:transform($SELF --on toggle-merged)" \
@@ -774,15 +755,15 @@ pick() {
       < <(list_mode "$MODE") > /dev/null || true
   notice_open_after && exit 0                     # 결과 시트에서 고른 워크트리
   [ -f "$TMUX_DEV_STATE/decision" ] || exit 0     # 결정 없이 끝남 = 취소
-  local kind path branch layout save create parent from
-  IFS=$US read -r kind path branch layout save create parent from < "$TMUX_DEV_STATE/decision"
+  local kind path branch layout create parent from
+  IFS=$US read -r kind path branch layout create parent from < "$TMUX_DEV_STATE/decision"
   # 여기부터는 실행 화면이다: fzf 테두리가 사라진 자리에 tmux 테두리를 켠다 (frame_on, lib/picker.sh)
   case $kind in
     worktree) frame_on "open · $branch" ;;
     dir) if [ "$create" = dir ]; then frame_on "create · $(home_disp "$path")"; else frame_on "open · $(home_disp "$path")"; fi ;;
     *) frame_on "create worktree · $branch" ;;
   esac
-  apply_decision "$kind" "$path" "$branch" "$layout" "$save" "$create" "$parent" "$from"
+  apply_decision "$kind" "$path" "$branch" "$layout" "$create" "$parent" "$from"
 }
 
 # --- 실행 ---------------------------------------------------------------------------
@@ -883,17 +864,16 @@ open_target() {  # KIND/BRANCH/TARGET 을 연다. 셸에서 부르면 만들기 
   esac
   if [ -n "$SESSION" ]; then ensure_window; else printf '%s\n' "$TARGET"; fi
 }
-# 피커의 결정을 실행한다: $1 종류 $2 경로 $3 브랜치 $4 레이아웃 $5 save $6 만들기(dir) $7 위치 피커에서 고른 부모
-# $8 새 브랜치를 가를 ref (확인 목록에서 원격 쪽을 골랐을 때만. 비어 있으면 베이스)
+# 피커의 결정을 실행한다: $1 종류 $2 경로 $3 브랜치 $4 레이아웃(이 피커에서 고른 것. 비면 기본값) $5 만들기(dir)
+# $6 위치 피커에서 고른 부모 $7 새 브랜치를 가를 ref (확인 목록에서 원격 쪽을 골랐을 때만. 비어 있으면 베이스)
 apply_decision() {
   local kind=$1 path=$2 branch=$3
-  LAYOUT=$4; CONFIRMED=1; CREATE_FROM=${8:-}
-  [ -n "$5" ] && [ -n "$LAYOUT" ] && [ -n "$IN_REPO" ] && git -C "$MAIN" config tmux-dev.layout "$LAYOUT"
+  LAYOUT=$4; CONFIRMED=1; CREATE_FROM=${7:-}
   case $kind in
     dir)
-      [ "${6:-}" = dir ] && { mkdir -p "$path" || die "cannot create: $(home_disp "$path")"; }
+      [ "${5:-}" = dir ] && { mkdir -p "$path" || die "cannot create: $(home_disp "$path")"; }
       path=$(canon_dir "$path") || die "not a directory: $2"
-      [ -n "${7:-}" ] && hist_record "$TMUX_DEV_PARENTS" "$7" 100   # 다음 위치 피커의 위쪽에 둔다
+      [ -n "${6:-}" ] && hist_record "$TMUX_DEV_PARENTS" "$6" 100   # 다음 위치 피커의 위쪽에 둔다
       resolve_dir "$path" ;;
     worktree) KIND=worktree; BRANCH=$branch; TARGET=$path ;;
     prunable) KIND=prunable; BRANCH=$branch; TARGET=$path ;;
@@ -906,17 +886,16 @@ apply_decision() {
   hist_record "$TMUX_DEV_WINDOWS" "$TARGET" "$HISTORY_MAX"   # 피커로 연 것만 기록한다 (셸 호출은 기록하지 않는다)
 }
 
-# --- 만들기 확인 목록 (만들어야 하는 행의 enter·alt-l, worktree 모드의 alt-enter 로 겹쳐 뜬다) ------------------
-# 행: create(기본 레이아웃) / create with layout…(레이아웃 목록을 그 위에 하나 더 띄운다). 미리보기가 만들 것을 보여 준다.
+# --- 만들기 확인 목록 (만들어야 하는 행의 enter, worktree 모드의 alt-enter 로 겹쳐 뜬다) ------------------
+# 행: create. 미리보기가 만들 것을 보여 준다 (레이아웃은 설정이라 여기서 고르지 않는다. 메인 목록의 alt-l).
 # 새 브랜치(new)는 어디서 가를지도 여기서 고른다: create from <베이스>(로컬, 첫 행 = 기본) / create from <원격 쪽>
 # (행 id create-remote. base_remote 가 있을 때만). 고른 ref 는 상태 create_from → 결정의 여덟째 칸 → CREATE_FROM.
 # 상태 base 는 건드리지 않는다: 마커·머지 판정·"베이스 브랜치는 정리하지 않는다" 가 모두 그 값을 읽는다.
-# alt-l 은 커서 행의 시작 ref 를 가져간다 (원격 쪽 행에서 alt-l = 원격 쪽에서 + 레이아웃 고르기).
 # 원격 쪽이 최신인지는 피커가 뜰 때 도는 백그라운드 fetch 에 달렸다. 만들기 전에 따로 fetch 하지 않는다 (행·미리보기가 차이를 보인다).
-# esc 는 한 단계 뒤로: 레이아웃 목록 → 이 목록 → 메인 목록. 고르면 상태 create_choice 를 남기고 끝나며, 메인 목록의
-# after-create 가 결정한다 (만드는 것은 피커가 끝난 뒤 apply_decision). 대상은 상태 target, 처음 커서 행은 create_start.
+# esc 는 한 단계 뒤로: 이 목록 → 메인 목록. 고르면 상태 create_choice 를 남기고 끝나며, 메인 목록의
+# after-create 가 결정한다 (만드는 것은 피커가 끝난 뒤 apply_decision). 대상은 상태 target.
 choose_create_step() {
-  local kind path branch title first start
+  local kind path branch title first
   st_get target; IFS=$US read -r kind path branch <<< "$ST"
   case $kind in
     new)      title=" new branch '$branch' ";        first="create from $(base)" ;;
@@ -925,26 +904,22 @@ choose_create_step() {
     prunable) title=" recreate worktree '$branch' "; first="recreate worktree" ;;
     *) return 0 ;;
   esac
-  local rows keys="enter choose · alt-l with layout · esc back" remote
+  local rows remote
   rows=$(printf '%s\t%s' "$first" create)
   if [ "$kind" = new ]; then
     remote=$(base_remote)
     [ -n "$remote" ] && rows+=$(printf '\n%s\t%s' "create from $remote ${D}· $(base_gap "$remote")${R}" create-remote)
   fi
-  rows+=$(printf '\n%s\t%s' "create with layout…" layout)
-  st_get create_start; start=${ST:-1}
   if [ "$kind" = prunable ] && no_branch "$branch"; then   # 브랜치가 없으면 기록만 지운다 (open_target 이 prune 뒤 끝난다)
     title=" missing worktree "; rows=$(printf '%s\t%s' "prune the missing worktree ${D}· no branch to recreate${R}" create)
-    keys="enter choose · esc back"; start=1
   fi
   style_opts
   fzf --ansi --delimiter '\t' --with-nth 1 --no-sort "${STYLE[@]}" --border-label "$title" \
-      --prompt 'create> ' --footer "${D}$keys${R}" --footer-border line \
+      --prompt 'create> ' --footer "${D}enter choose · esc back${R}" --footer-border line \
       --preview "$SELF --create-preview {2}" --preview-window 'right,55%,border-left' \
-      --bind "load:pos($start)" --bind 'esc:abort' \
+      --bind 'esc:abort' \
       --bind "enter:transform($SELF --on create-pick {2})" \
       --bind "double-click:transform($SELF --on create-pick {2})" \
-      --bind "alt-l:transform($SELF --on create-pick layout {2})" \
       --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,55%,border-left)' \
       < <(printf '%s\n' "$rows") > /dev/null || true
 }
@@ -975,7 +950,7 @@ base_gap() {
 # 지금 규칙의 경로에 다시 만든다 (open_target 이 prune 뒤 branch 로 바꿔 add_worktree). 예전 경로는 미리보기에 따로 보인다
 create_dir() { wt_dir "$3"; }   # $1 종류 $2 경로 $3 브랜치
 no_branch() { case $1 in ""|"(detached "*) return 0 ;; esac; return 1; }   # 사라진 워크트리가 detached 였으면 다시 만들 브랜치가 없다
-create_preview() {  # $1 create | create-remote | layout
+create_preview() {  # $1 create | create-remote
   local kind path branch setup from remote
   st_get target; IFS=$US read -r kind path branch <<< "$ST"
   case $kind in
@@ -991,8 +966,8 @@ create_preview() {  # $1 create | create-remote | layout
               echo "branch   ${B}$branch${R} ${D}existing${R}" ;;
   esac
   echo "worktree $(home_disp "$(create_dir "$kind" "$path" "$branch")")"
-  if [ "$1" = layout ]; then echo "layout   ${D}choose in the next list${R}"
-  else echo "layout   $(resolve_layout "" "$MAIN") ${D}(repo or global default · alt-l to choose)${R}"; fi
+  st_get layout; layout_effective "$ST" "$MAIN"
+  echo "layout   $LAYOUT_NAME ${D}($LAYOUT_SRC)${R}"
   setup=$(conf setup); [ -n "$setup" ] && echo "setup    ${D}$setup${R}"
   case $kind in
     branch|prunable) echo; merge_summary "$branch"; upstream_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
@@ -1000,25 +975,16 @@ create_preview() {  # $1 create | create-remote | layout
   esac
   return 0
 }
-on_create_pick() {  # 확인 목록의 enter·alt-l. $1 create | create-remote | layout [$2 alt-l 을 누른 커서 행의 id]
-  local k p b r
+on_create_pick() {  # 확인 목록의 enter. $1 create | create-remote
+  local r
   case ${1:-} in
-    create) st_del layout create_from; st_set create_choice 1; printf 'accept' ;;
+    create) st_del create_from; st_set create_choice 1; printf 'accept' ;;
     create-remote)
       r=$(base_remote); [ -n "$r" ] || { printf 'bell'; return; }
-      st_del layout; st_set create_from "$r"; st_set create_choice 1; printf 'accept' ;;
-    layout)
-      st_get target; IFS=$US read -r k p b <<< "$ST"
-      [ "$k" = prunable ] && no_branch "$b" && { printf 'bell'; return; }   # 만들 것이 없으면 레이아웃도 없다
-      # 시작 ref 는 커서 행의 것: 원격 쪽 행에서 alt-l 이면 원격 쪽, 그 밖(로컬 행, with layout 행의 enter)은 베이스
-      r=""; [ "${2:-}" = create-remote ] && r=$(base_remote)
-      if [ -n "$r" ]; then st_set create_from "$r"; else st_del create_from; fi
-      st_del layout; st_set pending "none"$'\t'"$(create_dir "$k" "$p" "$b")"
-      printf 'execute(%s --choose-layout)+transform(%s --on create-after-layout)' "$SELF" "$SELF" ;;
+      st_set create_from "$r"; st_set create_choice 1; printf 'accept' ;;
     *) printf 'bell' ;;
   esac
 }
-on_create_after_layout() { st_get layout; [ -n "$ST" ] || return 0; st_set create_choice 1; printf 'accept'; }   # esc 면 확인 목록에 남는다
 on_after_create() {  # 메인 목록: 확인 목록에서 골랐으면 결정, esc 면 그대로 (검색어·커서·선택이 남아 있다)
   local k p b; st_get create_choice; [ -n "$ST" ] || return 0; st_del create_choice
   st_get target; IFS=$US read -r k p b <<< "$ST"
@@ -1628,12 +1594,12 @@ while [ $# -gt 0 ]; do
       cur_mode; apply_scope "$MODE"
       # 콜백은 출력이 전부다. 마지막 조건식의 종료 코드로 set -e 가 끊지 않게 || true
       case $2 in
-        layout) on_layout "${3:-}" "${4:-}" "${5:-}" || true ;;
-        after-layout) on_after_layout || true ;; create) on_create "${3:-}" || true ;; after-location) on_after_location || true ;;
-        loc-enter) on_loc_enter "${3:-}" || true ;; loc-layout) on_loc_layout "${3:-}" || true ;;
-        loc-after-layout) on_loc_after_layout || true ;;
-        after-create) on_after_create || true ;; create-pick) on_create_pick "${3:-}" "${4:-}" || true ;;
-        create-after-layout) on_create_after_layout || true ;;
+        layout) on_layout || true ;; after-layout) on_after_layout || true ;;
+        layout-pick) on_layout_pick "${3:-}" || true ;; layout-save) on_layout_save "${3:-}" || true ;;
+        layout-after-scope) on_layout_after_scope || true ;; layout-scope-pick) on_layout_scope_pick "${3:-}" || true ;;
+        create) on_create "${3:-}" || true ;; after-location) on_after_location || true ;;
+        loc-enter) on_loc_enter "${3:-}" || true ;;
+        after-create) on_after_create || true ;; create-pick) on_create_pick "${3:-}" || true ;;
         change) on_change || true ;; result) on_result || true ;;
         mode) on_mode "${3:-next}" || true ;; tab-click) on_tab_click || true ;; marks) on_marks || true ;;
         refresh) on_refresh || true ;; cleanup) on_cleanup "${3:-}" "${4:-}" "${5:-}" "${6:-}" || true ;;
@@ -1647,7 +1613,9 @@ while [ $# -gt 0 ]; do
     --cleanup-job)     in_session_dir; cleanup_job; exit 0 ;;
     --empty-trash)     repo_init; empty_trash; exit 0 ;;
     --fetch-job)       repo_init; fetch_job; exit 0 ;;
-    --choose-layout)   in_session_dir; w_choose_layout_step; exit 0 ;;
+    --choose-layout)   in_session_dir; choose_layout_step; exit 0 ;;
+    --choose-layout-scope) in_session_dir; choose_layout_scope_step; exit 0 ;;
+    --layout-preview)  in_session_dir; layout_preview "${2:-}"; exit 0 ;;
     --choose-create)   in_session_dir; choose_create_step; exit 0 ;;
     --create-preview)  in_session_dir; create_preview "${2:-create}"; exit 0 ;;
     --choose-cleanup)  in_session_dir; choose_cleanup_step; exit 0 ;;
@@ -1673,7 +1641,6 @@ while [ $# -gt 0 ]; do
     --path)    repo_init; wt_dir "${2:?--path needs a branch}"; exit 0 ;;
     --archived) repo_init; list_archived; exit 0 ;;
     --layouts)    layout_list; exit 0 ;;
-    --layout-art) layout_art "${2:-}"; exit 0 ;;
     --hook-create) hook_create; exit 0 ;;
     --hook-remove) hook_remove; exit 0 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;

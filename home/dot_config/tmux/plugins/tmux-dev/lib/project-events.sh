@@ -24,8 +24,8 @@ footer_now() {  # 메인 목록의 푸터
   else create_hint "$q"; fi
 }
 decide() {  # $1 경로 $2 만들기(none|dir|repo) [$3 위치 피커에서 고른 부모] → 결정 파일을 쓰고 fzf 를 끝낸다
-  local l="" s=""; st_get layout; [ -n "$ST" ] && IFS=$'\t' read -r l s <<< "$ST"
-  st_set decision "$1$US$2$US$l$US$s$US${3:-}"   # 빈 칸이 있으므로 US. 탭이면 read 가 연속 탭을 하나로 합친다
+  st_get layout   # 이 피커에서 고른 레이아웃 (alt-l 의 설정 화면). 없으면 빈 칸 = 기본값
+  st_set decision "$1$US$2$US$ST$US${3:-}"   # 빈 칸이 있으므로 US. 탭이면 read 가 연속 탭을 하나로 합친다
   printf 'accept'
 }
 # 열 대상을 정한다: 커서 항목, 아니면 경로 모양 검색어가 가리키는 있는 디렉토리. J_KIND/J_PATH 를 채운다.
@@ -43,7 +43,6 @@ open_target() {  # $1 커서 항목의 실제 경로 (없으면 빈 값)
   return 1
 }
 on_enter() {
-  st_del layout
   open_target "${1:-}" || return 0
   decide "$J_PATH" none
 }

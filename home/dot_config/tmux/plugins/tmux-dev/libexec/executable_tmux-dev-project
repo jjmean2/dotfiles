@@ -10,7 +10,7 @@
 # 사용
 #   tmux-dev project                  피커 (tmux 안에서는 prefix S 가 modal floating pane 으로 띄운다. tmux-dev open)
 #   tmux-dev project <디렉토리>       바로 그 디렉토리의 세션으로 (있는 디렉토리만. 최근 내역에는 남기지 않는다)
-#   tmux-dev project --layout <이름>  새 세션의 레이아웃. 없으면 저장소 설정 → 전역 → plain (lib/layout.sh). --layouts 로 목록
+#   tmux-dev project --layout <이름>  새 세션의 레이아웃. 없으면 저장소 설정 → 전역 설정 → plain (lib/layout.sh). --layouts 로 목록
 #   tmux-dev project --list [repo|dir|loc]  후보 목록만 출력 (디버그. loc 은 위치 피커)
 #
 # 피커 (fzf 순정 키는 그대로. 아래는 비어 있던 키와, 같은 뜻으로 덮은 enter·esc)
@@ -18,9 +18,10 @@
 #   모드 이름 클릭    그 모드로 (맨 위 헤더의 탭. fzf 의 click-header)
 #   enter             커서 항목으로. 열기만 한다. 걸리는 항목이 없으면 벨과 안내 (경로를 쳤고 있으면 연다)
 #   alt-enter         친 이름으로 새로 만들기. 위치 피커가 겹쳐 뜬다(최근 만든 곳 → 커서 옆 → 디렉토리 전부).
-#                     거기서 enter 는 여기에 만들기, alt-l 은 레이아웃 골라 만들기, esc 는 돌아가기.
+#                     거기서 enter 는 여기에 만들기, esc 는 돌아가기.
 #                     저장소 모드는 git init 까지. 경로(/ 나 ~ 로 시작)를 쳤으면 위치를 묻지 않고 그 자리에
-#   alt-l             레이아웃을 골라서 열기. 겹쳐 뜬 목록에서 enter 는 이번만, alt-enter 는 저장소 기본으로도 저장
+#   alt-l             레이아웃 설정 화면. 아무것도 열지 않는다. enter 는 이 피커 동안만 쓰기(제목에 layout: 이름),
+#                     alt-enter 는 기본값으로 저장(커서 항목이 저장소면 그 저장소 / 전역 가운데 고른다)
 #   ctrl-]            커서 항목의 경로를 검색어에 채운다
 #   alt-p             미리보기 오른쪽 → 아래 → 숨김 (겹쳐 뜬 위치·레이아웃 목록에서도)
 #   alt-h             키 안내를 미리보기 자리에 (다시 누르면 원래대로)
@@ -79,10 +80,9 @@ mode_name() { if [ "$1" = repo ]; then printf 'repository'; else printf 'directo
 
 # --- 상태 (피커 하나당 디렉토리 하나. st_get/st_set/st_del 은 lib/picker.sh) -------------------
 #   mode     repo | dir             help    1 이면 미리보기 자리에 키 안내
-#   layout   고른 레이아웃 "<이름>\t<save 또는 빈 값>"
-#   pending  레이아웃을 고를 대상 "<만들기: none|dir|repo>\t<경로>"
+#   layout   이 피커에서 고른 레이아웃 이름 (alt-l 의 설정 화면. 없으면 기본값)      layout_repo  기본값을 저장할 수 있는 저장소
 #   name     새로 만들 이름 (alt-enter)      near  커서 항목의 부모 (위치 피커 후보)      loc  위치 피커에서 고른 부모
-#   decision fzf 를 끝낼 때 쓰는 결정 "<경로>US<만들기>US<레이아웃>US<save>US<고른 부모>" (빈 칸이 있어 US)
+#   decision fzf 를 끝낼 때 쓰는 결정 "<경로>US<만들기>US<레이아웃>US<고른 부모>" (빈 칸이 있어 US)
 
 # --- 후보 (행 꼴은 lib/picker.sh 의 row) ------------------------------------------------
 branch_mark() { git_branch "$1"; BM=""; [ -n "$GB" ] && BM=" $C$GB$R"; return 0; }   # → BM. 행마다 부르므로 서브셸 없이
@@ -178,7 +178,7 @@ open_worktree() {
 open_path() {  # $1 실제 경로
   if [ -f "$1/.git" ]; then open_worktree "$1"; else switch_to "$(ensure_session "$1")"; fi
 }
-# 결정을 실행한다: $1 경로 $2 만들기(none|dir|repo) $3 레이아웃 $4 save $5 위치 피커에서 고른 부모
+# 결정을 실행한다: $1 경로 $2 만들기(none|dir|repo) $3 레이아웃(이 피커에서 고른 것. 비면 기본값) $4 위치 피커에서 고른 부모
 apply_decision() {
   local path=$1 create=$2
   case $create in
@@ -187,9 +187,8 @@ apply_decision() {
   esac
   path=$(canon_dir "$path") || die "not a directory: $1"
   LAYOUT=$3
-  [ -n "$4" ] && [ -n "$LAYOUT" ] && [ -d "$path/.git" ] && git -C "$path" config tmux-dev.layout "$LAYOUT"
   hist_record "$TMUX_DEV_HISTORY" "$path" "$HISTORY_MAX"   # 피커로 고른 것만 기록한다 (CLI 는 기록하지 않는다)
-  [ -n "${5:-}" ] && hist_record "$TMUX_DEV_PARENTS" "$5" 100   # 다음 위치 피커의 위쪽에 둔다
+  [ -n "${4:-}" ] && hist_record "$TMUX_DEV_PARENTS" "$4" 100   # 다음 위치 피커의 위쪽에 둔다
   open_path "$path"
 }
 
@@ -202,8 +201,8 @@ ${B}prefix S: directory → session${R}
 
 enter         go to the item's session (created if missing)
 alt-enter     create new from the typed name → pick a location
-alt-l         open with a chosen layout
-                enter this time only · alt-enter also save as repo default
+alt-l         layout settings (opens nothing)
+                enter use for this picker · alt-enter save as default
 alt-m         mode: repository ↔ directory (or click a mode name at the top)
 ctrl-]        put the item's path into the query
 alt-p         preview right → bottom → hidden (overlaid lists too)
@@ -213,7 +212,6 @@ esc / ctrl-c  close (in overlaid lists: go back)
 ${B}create new${R}
 Type a name and press alt-enter. A location list opens on top.
   enter       create there and open (repository mode runs git init)
-  alt-l       create with a chosen layout and open
   esc         go back
 Recently used locations first, then the item's parent.
 
@@ -223,6 +221,12 @@ A query starting with / or ~ filters by path prefix.
   alt-enter   create at that path directly
 A trailing slash means "under this directory".
 
+${B}layout${R}
+alt-l opens the layout settings. The layout applies to sessions and
+windows created from this picker; the title shows "layout: name".
+  enter       use it for this picker only ("default" clears it)
+  alt-enter   save as the default: for the item's repository or global
+
 ${B}list${R}
 ● open session · ◷ recently picked · the rest scans your home
 excluded from scan: ~/.config/tmux-dev/ignore (gitignore syntax)
@@ -230,20 +234,20 @@ EOF
 }
 
 # --- 콜백 (fzf 가 이벤트마다 부른다. 액션 한 줄을 출력한다) -----------------------------
-on_layout() {  # alt-l: 열 대상을 정해 두고 레이아웃 목록을 겹쳐 띄운다
-  st_del layout
-  open_target "${1:-}" || return 0
-  st_set pending none$'\t'"$J_PATH"
+# alt-l: 레이아웃 설정 화면 (lib/picker.sh). 아무것도 열지 않는다. 기본값을 저장할 수 있는 저장소는 커서 항목이다
+# (저장소면 그 저장소, 워크트리면 메인 체크아웃. 둘 다 아니면 전역에만 저장할 수 있다)
+on_layout() {  # $1 커서 항목의 실제 경로
+  local repo=""
+  if [ -n "${1:-}" ]; then
+    if [ -d "$1/.git" ]; then repo=$1; else repo=$(worktree_main "$1"); fi
+  fi
+  if [ -n "$repo" ]; then st_set layout_repo "$repo"; else st_del layout_repo; fi
   printf 'execute(%s --choose-layout)+transform(%s --on after-layout)' "$SELF" "$SELF"
 }
-on_after_layout() {  # 레이아웃에서 esc 면 그대로 목록, 골랐으면 연다
-  local create path; st_get layout; [ -n "$ST" ] || return 0
-  st_get pending; IFS=$'\t' read -r create path <<< "$ST"
-  decide "$path" "$create"
-}
+main_label() { printf ' open session%s ' "$(layout_label)"; }   # 메인 목록의 제목
 on_create() {  # alt-enter: 경로를 쳤으면 그 자리에 바로, 이름을 쳤으면 위치 피커를 겹쳐 띄운다
   local mode q=${FZF_QUERY:-}; st_get mode; mode=${ST:-repo}
-  st_del layout loc
+  st_del loc
   if [ -z "$q" ]; then nope "${Y}type a name first${R}"; return; fi
   if pathish "$q"; then
     classify "$q" "$mode"
@@ -293,7 +297,7 @@ on_help() {
   else st_set help 1; printf '%s+show-preview' "$(act change-preview "$SELF --help-keys")"; fi
 }
 
-# 위치 피커(alt-enter 로 겹쳐 뜬다)와 레이아웃 목록(alt-l)은 lib/picker.sh 에 있다. 콜백은 아래 인자 처리로 돌아온다.
+# 위치 피커(alt-enter 로 겹쳐 뜬다)와 레이아웃 설정 화면(alt-l)은 lib/picker.sh 에 있다. 콜백은 아래 인자 처리로 돌아온다.
 
 pick() {
   command -v fzf >/dev/null || die "fzf is required"
@@ -305,7 +309,7 @@ pick() {
   # 모드 키는 alt-m / alt-n (prefix W 와 같다. W 는 tab 을 fzf 순정의 다중 선택으로 쓴다)
   # 테두리 라벨은 화면 제목(겹쳐 뜨는 위치·레이아웃 목록과 같은 문법), 모드 탭은 맨 위 헤더 (session-picker.md 화면 절).
   fzf --ansi --delimiter '\t' --with-nth 1,2 --nth 1 --tabstop 2 --scheme path --tiebreak pathname,index \
-      "${STYLE[@]}" --border-label ' open session ' --header "$(tabs repo)" --header-first --prompt '> ' \
+      "${STYLE[@]}" --border-label "$(main_label)" --header "$(tabs repo)" --header-first --prompt '> ' \
       --footer "$(hint)" --footer-border line \
       --preview "sleep 0.12; $SELF --preview {3}" --preview-window 'right,45%,border-left' \
       --bind "start:unbind(result)$(notice_start_bind)" \
@@ -324,11 +328,11 @@ pick() {
       < <(rows repo) > /dev/null || true
   notice_open_after && exit 0                     # 결과 시트에서 고른 워크트리 (prefix W 의 정리 결과)
   [ -f "$TMUX_DEV_STATE/decision" ] || exit 0     # 결정 없이 끝남 = 취소 (ctrl-c 는 130)
-  local path create layout save parent
-  IFS=$US read -r path create layout save parent < "$TMUX_DEV_STATE/decision"
+  local path create layout parent
+  IFS=$US read -r path create layout parent < "$TMUX_DEV_STATE/decision"
   # 여기부터는 실행 화면이다: fzf 테두리가 사라진 자리에 tmux 테두리를 켠다 (frame_on, lib/picker.sh)
   if [ "$create" = none ]; then frame_on "open · $(home_disp "$path")"; else frame_on "create · $(home_disp "$path")"; fi
-  apply_decision "$path" "$create" "$layout" "$save" "$parent"
+  apply_decision "$path" "$create" "$layout" "$parent"
 }
 
 # --- 인자 ------------------------------------------------------------------------
@@ -339,13 +343,16 @@ while [ $# -gt 0 ]; do
       # 콜백은 출력이 전부다. 마지막 조건식의 종료 코드로 set -e 가 끊지 않게 || true
       case $2 in
         enter) on_enter "${3:-}" || true ;; layout) on_layout "${3:-}" || true ;; after-layout) on_after_layout || true ;;
+        layout-pick) on_layout_pick "${3:-}" || true ;; layout-save) on_layout_save "${3:-}" || true ;;
+        layout-after-scope) on_layout_after_scope || true ;; layout-scope-pick) on_layout_scope_pick "${3:-}" || true ;;
         create) on_create "${3:-}" || true ;; after-location) on_after_location || true ;;
-        loc-enter) on_loc_enter "${3:-}" || true ;; loc-layout) on_loc_layout "${3:-}" || true ;;
-        loc-after-layout) on_loc_after_layout || true ;;
+        loc-enter) on_loc_enter "${3:-}" || true ;;
         esc) on_esc || true ;; change) on_change || true ;; result) on_result || true ;; mode) on_mode || true ;;
         tab-click) on_tab_click || true ;; fill) on_fill "${3:-}" || true ;; help) on_help || true ;;
       esac; exit 0 ;;
     --choose-layout)   choose_layout_step; exit 0 ;;
+    --choose-layout-scope) choose_layout_scope_step; exit 0 ;;
+    --layout-preview)  layout_preview "${2:-}"; exit 0 ;;
     --notice-sheet)    notice_sheet; exit 0 ;;   # 결과 시트 (lib/picker.sh)
     --notice-preview)  notice_preview "${2:-}"; exit 0 ;;
     --notice-pick)     notice_pick "${2:-}" "${3:-}"; exit 0 ;;
@@ -357,7 +364,6 @@ while [ $# -gt 0 ]; do
     --list)       if [ "${2:-}" = loc ]; then loc_rows; else rows "${2:-repo}"; fi; exit 0 ;;
     --layout)     LAYOUT=$2; shift 2 ;;
     --layouts)    layout_list; exit 0 ;;
-    --layout-art) layout_art "${2:-}"; exit 0 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) target=$1; shift ;;

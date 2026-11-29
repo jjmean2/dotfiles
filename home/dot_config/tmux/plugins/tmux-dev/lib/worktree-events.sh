@@ -88,21 +88,21 @@ select_merged_actions() {
 # 쓰는 동안에도 enter 가 바로 먹게.
 busy() { st_get busy; [ "$ST" = 1 ] || return 1; printf 'bell'; }   # 정리 중이면 벨만 (푸터는 틱이 그린다)
 decide() {  # $1 종류 $2 경로 $3 브랜치 [$4 만들기 dir] [$5 위치 피커에서 고른 부모] [$6 새 브랜치를 가를 ref] → 결정 파일을 쓰고 fzf 를 끝낸다
-  local l="" s=""; st_get layout; [ -n "$ST" ] && IFS=$'\t' read -r l s <<< "$ST"
-  st_set decision "$1$US$2$US$3$US$l$US$s$US${4:-}$US${5:-}$US${6:-}"
+  st_get layout   # 이 피커에서 고른 레이아웃 (alt-l 의 설정 화면. lib/picker.sh). 없으면 빈 칸 = 기본값
+  st_set decision "$1$US$2$US$3$US$ST$US${4:-}$US${5:-}$US${6:-}"
   printf 'accept'
 }
 # 만들어야 하는 것은 만들기 확인 목록을 겹쳐 띄운다. 거기서 고르면 after-create 가 결정하고, esc 면 메인 목록이 그대로 남는다
 # create_from(새 브랜치를 가를 ref)도 여기서 지운다: 피커는 esc 뒤에도 열려 있어 앞에서 고른 값이 다음 만들기에 묻어 간다
-confirm_create() {  # $1 종류 $2 경로 $3 브랜치 [$4 커서를 둘 행: 1 create, 2 create with layout]
-  st_set target "$1$US$2$US$3"; st_set create_start "${4:-1}"; st_del layout create_choice create_from
+confirm_create() {  # $1 종류 $2 경로 $3 브랜치
+  st_set target "$1$US$2$US$3"; st_del create_choice create_from
   printf 'execute(%s --choose-create)+transform(%s --on after-create)' "$SELF" "$SELF"
 }
 # worktree 모드의 행을 대상으로: 바로 열 것이면 결정, 만들어야 하면 확인 목록
-worktree_target() {  # $1 종류 $2 경로 $3 브랜치 [$4 확인 목록의 커서 행]
+worktree_target() {  # $1 종류 $2 경로 $3 브랜치
   case $1 in
     worktree) decide worktree "$2" "$3" ;;
-    prunable|branch|remote) confirm_create "$1" "$2" "$3" "${4:-1}" ;;
+    prunable|branch|remote) confirm_create "$1" "$2" "$3" ;;
     *) printf 'bell' ;;
   esac
 }
@@ -121,7 +121,7 @@ dir_target() {  # $1 커서 항목의 경로
 }
 on_enter() {  # $1 종류 $2 경로 $3 브랜치
   busy && return
-  cur_mode; st_del layout
+  cur_mode
   if [ "$MODE" = worktree ]; then
     [ -n "${1:-}" ] || { local q=${FZF_QUERY:-}; if [ -n "$q" ]; then nope "${Y}no match${R} · $(create_hint "$q" worktree)"; else nope "$(hint worktree)"; fi; return; }
     worktree_target "$1" "${2:-}" "${3:-}"

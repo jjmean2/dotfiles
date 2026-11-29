@@ -40,7 +40,7 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 |---|---|
 | `enter` | 커서 항목을 연다 |
 | `alt-enter` | 친 이름으로 새로 만든다 |
-| `alt-l` | 레이아웃을 골라서 연다 |
+| `alt-l` | 레이아웃 설정 화면. 아무것도 열지 않는다 |
 | `alt-m` / `alt-n` | 다음 / 이전 모드. 맨 위의 모드 이름을 클릭해도 된다 |
 | `alt-p` | 미리보기 위치: 오른쪽 → 아래 → 숨김 |
 | `alt-h` | 키 안내 열기 / 닫기 |
@@ -70,18 +70,28 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 | `ctrl-t` | `worktree` | 선택이 없으면 `merged` 항목 모두 선택, 있으면 모두 해제 |
 | `ctrl-]` | `subdirectory`, `directory` | 커서 항목의 경로를 검색어에 채운다 |
 
-`alt-l` 을 만들어야 하는 행(브랜치, 원격 브랜치, 사라진 워크트리)에서 누르면 만들기 목록이 뜨고 커서가 `create with layout…` 에 놓인다.
-
 ### 겹쳐 뜨는 목록
 
 어느 목록이든 `esc` 는 그 목록을 띄운 화면으로 한 단계 돌아간다. 실제로 일을 하는 것은 마지막에 고를 때뿐이다.
 
-| 목록 | 여는 키 | `enter` | `alt-enter` | `alt-l` | `esc` |
-|---|---|---|---|---|---|
-| 레이아웃 | `alt-l` | 이번만 이 레이아웃 | 이번에 쓰고 저장소 기본값으로 저장 | – | 돌아가기 |
-| 위치 | `alt-enter` | 여기에 만들고 열기 | – | 레이아웃 골라 만들기 | 돌아가기 |
-| 만들기 (prefix W) | 만들어야 하는 행의 `enter`·`alt-l`, `worktree` 모드의 `alt-enter` | 고른 행대로 (`create with layout…` 이면 레이아웃 목록) | – | 레이아웃 골라 만들기 | 돌아가기 |
-| 정리 | `ctrl-x` | 고른 방법으로 정리 | – | – | 돌아가기 |
+| 목록 | 여는 키 | `enter` | `alt-enter` | `esc` |
+|---|---|---|---|---|
+| 레이아웃 설정 | `alt-l` | 이 피커 동안 이 레이아웃을 쓴다 | 기본값으로 저장 (저장소 / 전역) | 돌아가기 |
+| 위치 | `alt-enter` | 여기에 만들고 열기 | – | 돌아가기 |
+| 만들기 (prefix W) | 만들어야 하는 행의 `enter`, `worktree` 모드의 `alt-enter` | 고른 행대로 만든다 | – | 돌아가기 |
+| 정리 | `ctrl-x` | 고른 방법으로 정리 | – | 돌아가기 |
+
+목록 하나는 한 가지만 묻는다. 레이아웃은 어느 목록에서도 묻지 않는다: 메인 목록의 `alt-l` 로 따로 정한다.
+
+레이아웃 설정 화면의 행:
+
+| 행 | `enter` |
+|---|---|
+| `default` | 고른 것을 풀고 기본값을 쓴다. 옆에 지금 기본값과 출처(`repository` · `global` · `built-in`)가 나온다 |
+| 레이아웃 이름 | 이 피커가 떠 있는 동안 그 레이아웃을 쓴다. 메인 목록의 제목에 `layout: <이름>` 이 붙는다 |
+
+`●` 는 지금 쓰는 것, `default ·` 는 기본값인 레이아웃이다. `alt-enter` 는 커서의 레이아웃을 기본값으로 저장한다. 저장소가 있으면
+`this repository` / `global` 가운데 고르고, 없으면 전역에 저장한다. 저장해도 이번에 쓸 레이아웃은 바뀌지 않는다.
 
 만들기 목록의 미리보기에 만들 브랜치(새로 / 있는 것 / 추적), 워크트리 경로, 레이아웃, setup 명령이 나온다.
 
@@ -91,7 +101,6 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 |---|---|
 | `create from main` | 로컬 베이스 브랜치 (기본, 첫 행) |
 | `create from origin/main · …` | 베이스의 원격 쪽(업스트림, 없으면 `origin/<베이스>`). 그런 원격 브랜치가 있을 때만 나온다. 뒤에 로컬과의 차이(`same commit as main` · `N ahead of main` · `N behind main`)가 붙는다. 업스트림은 잡지 않는다 |
-| `create with layout…` | 로컬 베이스 브랜치 + 레이아웃 고르기. 원격 쪽에서 레이아웃까지 고르려면 원격 쪽 행에서 `alt-l` |
 
 정리 목록의 항목:
 
@@ -167,7 +176,7 @@ tmux.conf 에서 `run-shell .../tmux-dev.tmux` 줄 **앞에** 둔다.
 | `@tmux-dev-project-key` | `S` | `prefix S` 의 키 | tmux.conf 다시 읽을 때 |
 | `@tmux-dev-worktree-key` | `W` | `prefix W` 의 키 | tmux.conf 다시 읽을 때 |
 | `@tmux-dev-popup-size` | `85%,75%` | 피커 너비,높이 (`%` 또는 칸) | 키를 누를 때 |
-| `@tmux-dev-layout` | `plain` | 전역 기본 레이아웃 | 키를 누를 때 |
+| `@tmux-dev-layout` | `plain` | 기본 레이아웃. git 설정(저장소·전역)에 값이 없을 때 쓴다 | 키를 누를 때 |
 | `@tmux-dev-scan-cache` | `off` | `on` 이면 홈 탐색 결과를 캐시해 바로 띄우고, 다음에 쓸 캐시는 뒤에서 새로 쓴다 (prefix S, prefix W 의 디렉토리 모드, 위치 피커) | 키를 누를 때 |
 | `@float-style` | `popup-style` 값 | 피커 배경·글자 스타일 (tmux.conf 공용 옵션) | 키를 누를 때 |
 
@@ -177,7 +186,7 @@ tmux.conf 에서 `run-shell .../tmux-dev.tmux` 줄 **앞에** 둔다.
 
 | 키 | 기본값 | 뜻 |
 |---|---|---|
-| `tmux-dev.layout` | (없음) | 저장소 기본 레이아웃. 전역 `@tmux-dev-layout` 보다 앞선다 |
+| `tmux-dev.layout` | (없음) | 기본 레이아웃. 저장소 값이 전역(`--global`) 값보다, 전역 값이 tmux 옵션 `@tmux-dev-layout` 보다 앞선다. 피커의 레이아웃 설정 화면이 쓰는 자리다 |
 | `tmux-dev.dev` | (없음) | dev 서버 패널에서 실행할 명령 |
 | `tmux-dev.worktree.location` | `central` | `central` 또는 `sibling` |
 | `tmux-dev.worktree.root` | `$XDG_DATA_HOME/tmux-dev/worktrees` | `central` 의 모음 디렉토리 |
@@ -199,7 +208,7 @@ tmux.conf 에서 `run-shell .../tmux-dev.tmux` 줄 **앞에** 둔다.
 
 | 변수 | 기본값 | 뜻 |
 |---|---|---|
-| `TMUX_DEV_LAYOUT` | `plain` | 전역 기본 레이아웃. 런처가 `@tmux-dev-layout` 값으로 채운다 |
+| `TMUX_DEV_LAYOUT` | `plain` | 기본 레이아웃. 런처가 `@tmux-dev-layout` 값으로 채운다 |
 | `TMUX_DEV_SCAN_ROOT` | `$HOME` | 디렉토리 탐색 시작점 |
 | `TMUX_DEV_IGNORE` | `$XDG_CONFIG_HOME/tmux-dev/ignore` | 탐색 제외 파일 |
 | `TMUX_DEV_HISTORY` | `$XDG_STATE_HOME/tmux-dev/history` | `prefix S` 최근 기록 |
@@ -227,16 +236,19 @@ plain                  ide                    ide-dev                nvim-dev
 └──────────────────┘   └─────────┴────────┘   └─────────┴────────┘   └──────────────────┘
 ```
 
-피커의 레이아웃 목록(`alt-l`)과 `tmux-dev project --layouts` 로도 볼 수 있다.
+피커의 레이아웃 설정 화면(`alt-l`)과 `tmux-dev project --layouts` 로도 볼 수 있다.
 
 결정 순서 (앞이 이긴다):
 
 | 순서 | 출처 | 범위 |
 |---|---|---|
-| 1 | 피커 `alt-l`, 명령줄 `--layout` | 이번 한 번 |
+| 1 | 피커의 레이아웃 설정 화면(`alt-l`)에서 고른 것, 명령줄 `--layout` | 이번 한 번 (피커는 떠 있는 동안) |
 | 2 | `git config tmux-dev.layout` | 저장소 |
-| 3 | tmux 옵션 `@tmux-dev-layout` | 전역 |
-| 4 | `plain` | 내장 |
+| 3 | `git config --global tmux-dev.layout` | 전역 |
+| 4 | tmux 옵션 `@tmux-dev-layout` | 전역 (설정 파일) |
+| 5 | `plain` | 내장 |
+
+레이아웃은 창·세션을 **새로 만들 때** 한 번 적용한다. 이미 열린 창으로 갈 때는 적용하지 않는다.
 
 개인 레이아웃은 `~/.config/tmux-dev/layouts.sh` 에서 `layout_<이름>()` 함수와 `layout_register <이름> <설명> <그림>` 으로 추가한다.
 ([나만의 레이아웃 추가하기](how-to.md#나만의-레이아웃-추가하기))
