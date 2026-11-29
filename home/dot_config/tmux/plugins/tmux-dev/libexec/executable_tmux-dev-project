@@ -16,16 +16,18 @@
 # 피커 (fzf 순정 키는 그대로. 아래는 비어 있던 키와, 같은 뜻으로 덮은 enter·esc)
 #   alt-m / alt-n     모드 전환: 저장소(메인 체크아웃만) ↔ 디렉토리(모든 디렉토리). prefix W 와 같은 키 (tab 은 fzf 에 돌려줬다)
 #   모드 이름 클릭    그 모드로 (맨 위 헤더의 탭. fzf 의 click-header)
-#   enter             커서 항목으로. 열기만 한다. 걸리는 항목이 없으면 벨과 안내 (경로를 쳤고 있으면 연다)
-#   alt-enter         친 이름으로 새로 만들기. 위치 피커가 겹쳐 뜬다(최근 만든 곳 → 커서 옆 → 디렉토리 전부).
-#                     거기서 enter 는 여기에 만들기, esc 는 돌아가기.
-#                     저장소 모드는 git init 까지. 경로(/ 나 ~ 로 시작)를 쳤으면 위치를 묻지 않고 그 자리에
+#   enter             커서 항목으로 (고른 것을 연다). 세션은 바로 만든다. 걸리는 항목이 없으면 벨과 안내
+#                     (경로를 쳤고 있으면 연다)
+#   alt-enter         친 것으로 (없으면 만든다). 디스크에 남는 것이라 겹친 목록을 한 번 거친다:
+#                       이름을 쳤으면  위치 피커(최근 만든 곳 → 커서 옆 → 디렉토리 전부). enter 는 여기에 만들기
+#                       경로를 쳤으면  확인 목록(/ 나 ~ 로 시작). create <경로> / back. 이미 있으면 open <경로> / back
+#                     저장소 모드는 git init 까지
 #   alt-l             레이아웃 설정 화면. 아무것도 열지 않는다. enter 는 이 피커 동안만 쓰기(제목에 layout: 이름),
 #                     alt-enter 는 기본값으로 저장(커서 항목이 저장소면 그 저장소 / 전역 가운데 고른다)
 #   ctrl-]            커서 항목의 경로를 검색어에 채운다
 #   alt-p             미리보기 오른쪽 → 아래 → 숨김 (겹쳐 뜬 위치·레이아웃 목록에서도)
 #   alt-h             키 안내를 미리보기 자리에 (다시 누르면 원래대로)
-#   esc               닫기 (ctrl-c 도). 겹쳐 뜬 목록(위치, 레이아웃)에서는 돌아가기
+#   esc               닫기 (ctrl-c 도). 겹쳐 뜬 목록(위치, 확인, 레이아웃 설정)에서는 돌아가기
 #   경로 모양 검색어는 퍼지가 아니라 경로 접두 일치로 거른다. 끝 슬래시는 "이 디렉토리 아래" 다.
 #
 # 목록: 열린 세션(●) → 최근 고른 곳(◷) → 홈 전체 탐색 (lib/dirs.sh). 한 경로는 한 번만, 모드 조건에 맞는 것만.
@@ -57,6 +59,7 @@ if [ "${1:-}" = --on ]; then
     change) on_change || true; exit 0 ;;
     result) on_result || true; exit 0 ;;
     enter)  on_enter "${3:-}" || true; exit 0 ;;
+    confirm-pick) on_confirm_pick "${3:-}" || true; exit 0 ;;   # 확인 목록의 enter (lib/picker.sh). 상태만 쓴다
   esac
 fi
 
@@ -200,7 +203,8 @@ help_keys() {
 ${B}prefix S: directory → session${R}
 
 enter         go to the item's session (created if missing)
-alt-enter     create new from the typed name → pick a location
+alt-enter     open what you typed, creating it if missing
+                a name → pick a location · a path → confirm
 alt-l         layout settings (opens nothing)
                 enter use for this picker · alt-enter save as default
 alt-m         mode: repository ↔ directory (or click a mode name at the top)
@@ -218,7 +222,8 @@ Recently used locations first, then the item's parent.
 ${B}path input${R}
 A query starting with / or ~ filters by path prefix.
   enter       open that path if it exists (even outside the list)
-  alt-enter   create at that path directly
+  alt-enter   a list says what will happen: "create <path>" if it
+              is missing, "open <path>" if it exists; or "back"
 A trailing slash means "under this directory".
 
 ${B}layout${R}
@@ -245,15 +250,35 @@ on_layout() {  # $1 커서 항목의 실제 경로
   printf 'execute(%s --choose-layout)+transform(%s --on after-layout)' "$SELF" "$SELF"
 }
 main_label() { printf ' open session%s ' "$(layout_label)"; }   # 메인 목록의 제목
-on_create() {  # alt-enter: 경로를 쳤으면 그 자리에 바로, 이름을 쳤으면 위치 피커를 겹쳐 띄운다
+# 확인 목록의 내용 (목록은 lib/picker.sh 의 choose_confirm_step). 경로를 친 alt-enter 에서만 뜬다.
+# 대상은 상태 target "<pathnew|pathopen>US<경로>US<dir|repo|open|worktree>"
+confirm_target() { st_set target "$1$US$2$US$3"; confirm_open; }
+confirm_title() { local k p d; st_get target; IFS=$US read -r k p d <<< "$ST"; path_confirm_title "$k" "$p" "$d"; }
+confirm_rows() { local k p d; st_get target; IFS=$US read -r k p d <<< "$ST"; path_confirm_rows "$k" "$p" "$d"; }
+confirm_preview() {  # $1 행 id
+  local k p d mode; st_get mode; mode=${ST:-repo}
+  st_get target; IFS=$US read -r k p d <<< "$ST"
+  path_confirm_preview "$k" "$p" "$d" "${1:-}" "$mode"
+}
+on_after_confirm() {  # 메인 목록: 확인 목록에서 골랐으면 결정, esc·back 이면 그대로
+  local k p d pick
+  st_get confirm_pick; pick=$ST; [ -n "$pick" ] || return 0; st_del confirm_pick
+  st_get target; IFS=$US read -r k p d <<< "$ST"
+  case $pick:$k in
+    create:pathnew) decide "$p" "$d" ;;
+    open:pathopen)  decide "$p" none ;;
+    *) printf 'bell' ;;
+  esac
+}
+on_create() {  # alt-enter: 경로를 쳤으면 확인 목록, 이름을 쳤으면 위치 피커를 겹쳐 띄운다
   local mode q=${FZF_QUERY:-}; st_get mode; mode=${ST:-repo}
   st_del loc
   if [ -z "$q" ]; then nope "${Y}type a name first${R}"; return; fi
   if pathish "$q"; then
     classify "$q" "$mode"
     case $J_KIND in
-      create) decide "$J_PATH" "$J_CREATE" ;;
-      open|worktree) decide "$J_PATH" none ;;       # 이미 있으면 연다
+      create) confirm_target pathnew "$J_PATH" "$J_CREATE" ;;
+      open|worktree) confirm_target pathopen "$J_PATH" "$J_KIND" ;;   # 이미 있으면 그렇다고 알리고 연다
       *) nope "$J_SAY" ;;
     esac
     return
@@ -347,6 +372,7 @@ while [ $# -gt 0 ]; do
         layout-after-scope) on_layout_after_scope || true ;; layout-scope-pick) on_layout_scope_pick "${3:-}" || true ;;
         create) on_create "${3:-}" || true ;; after-location) on_after_location || true ;;
         loc-enter) on_loc_enter "${3:-}" || true ;;
+        confirm-pick) on_confirm_pick "${3:-}" || true ;; after-confirm) on_after_confirm || true ;;
         esc) on_esc || true ;; change) on_change || true ;; result) on_result || true ;; mode) on_mode || true ;;
         tab-click) on_tab_click || true ;; fill) on_fill "${3:-}" || true ;; help) on_help || true ;;
       esac; exit 0 ;;
@@ -359,6 +385,8 @@ while [ $# -gt 0 ]; do
     --after-notice)    on_after_notice; exit 0 ;;
     --choose-location) choose_location_step; exit 0 ;;
     --loc-preview)     loc_preview "${2:-}"; exit 0 ;;
+    --choose-confirm)  choose_confirm_step; exit 0 ;;
+    --confirm-preview) confirm_preview "${2:-}"; exit 0 ;;
     --preview)    dir_preview "${2:-}"; exit 0 ;;
     --help-keys)  help_keys; exit 0 ;;
     --list)       if [ "${2:-}" = loc ]; then loc_rows; else rows "${2:-repo}"; fi; exit 0 ;;

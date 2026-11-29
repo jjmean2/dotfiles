@@ -37,7 +37,8 @@
 #                                          로컬과의 차이가 붙는다) / back → 새 브랜치 + 워크트리
 #                       이미 있는 브랜치   create worktree / back (제목이 "already exists" 라고 알린다)
 #                       워크트리가 있다    open window / back
-#                     subdirectory / directory: 친 이름으로 새 디렉토리 (prefix S 와 같은 위치 피커. 경로를 치면 그 자리에)
+#                     subdirectory / directory: 친 것으로 (prefix S 와 같다). 이름이면 위치 피커, 경로면 확인 목록:
+#                       create <경로> / back, 이미 있으면 open <경로> / back
 #   alt-l             레이아웃 설정 화면 (lib/picker.sh). 아무것도 열지 않는다. enter 는 이 피커 동안만 쓰기(제목에
 #                     layout: 이름), alt-enter 는 기본값으로 저장(세션이 저장소면 이 저장소 / 전역 가운데 고른다)
 #   ctrl-x            worktree 모드에서 커서 항목 정리 (워크트리, 로컬 브랜치). 정리 목록이 겹쳐 뜬다: clean up(패널 → 워크트리 →
@@ -473,7 +474,9 @@ alt-enter     worktree: the typed name. A list opens first and says
                 what it will be: a new branch (pick where it starts:
                 the local base or its remote side), a worktree for
                 an existing branch, or a window that already exists
-              subdirectory / directory: new directory → pick a location
+              subdirectory / directory: a name → pick a location,
+                a path → confirm ("create <path>", or "open <path>"
+                if it already exists)
 alt-l         layout settings (opens nothing)
                 enter use for this picker · alt-enter save as default
 ctrl-x        clean up (worktree mode): a menu opens to pick
@@ -544,7 +547,7 @@ on_layout() {
   printf 'execute(%s --choose-layout)+transform(%s --on after-layout)' "$SELF" "$SELF"
 }
 main_label() { st_get session; printf ' open window · %s%s ' "${SESSION:-$ST}" "$(layout_label)"; }   # 메인 목록의 제목
-on_create() {  # alt-enter. worktree: 친 이름(늘 확인 목록을 거친다). 디렉토리: 경로면 그 자리에, 이름이면 위치 피커
+on_create() {  # alt-enter. worktree: 친 이름(늘 확인 목록을 거친다). 디렉토리: 경로면 확인 목록, 이름이면 위치 피커
   local q=${FZF_QUERY:-} path branch flags
   busy && return
   cur_mode; st_del loc
@@ -566,8 +569,8 @@ on_create() {  # alt-enter. worktree: 친 이름(늘 확인 목록을 거친다)
   if pathish "$q"; then
     classify "$q" dir
     case $J_KIND in
-      create) decide dir "$J_PATH" "" dir ;;
-      open|worktree) decide dir "$J_PATH" "" ;;
+      create) confirm_target pathnew "$J_PATH" dir ;;
+      open|worktree) confirm_target pathopen "$J_PATH" "$J_KIND" ;;   # 이미 있으면 그렇다고 알리고 연다
       *) nope "$J_SAY" ;;
     esac
     return
@@ -896,7 +899,8 @@ apply_decision() {
 
 # --- 확인 목록의 내용 (목록 자체는 lib/picker.sh 의 choose_confirm_step) ------------------------------
 # 언제 뜨나: 워크트리를 만들어야 하는 행의 enter(브랜치, 원격 브랜치, 사라진 워크트리), 그리고 worktree 모드의 alt-enter 는 늘.
-# 대상은 상태 target "<종류>US<경로>US<브랜치>US<typed 또는 빈 값>". 행의 id:
+# 디렉토리 모드에서 경로를 친 alt-enter 도 같은 목록을 쓴다 (종류 pathnew | pathopen. 내용은 lib/picker.sh 의 path_confirm_*).
+# 대상은 상태 target "<종류>US<경로>US<브랜치>US<typed 또는 빈 값>" (경로 종류면 셋째 칸이 dir | open | worktree). 행의 id:
 #   create         만든다 (새 브랜치면 로컬 베이스에서)
 #   create-remote  새 브랜치를 베이스의 원격 쪽에서 (base_remote 가 있을 때만 나온다)
 #   open           이미 있는 워크트리의 창으로 (alt-enter 로 친 이름에 워크트리가 있을 때)
@@ -909,6 +913,7 @@ confirm_title() {
   local kind path branch via
   st_get target; IFS=$US read -r kind path branch via <<< "$ST"
   case $kind:$via in
+    pathnew:*|pathopen:*) path_confirm_title "$kind" "$path" "$branch" ;;
     new:*)          printf "new branch '%s'" "$branch" ;;
     branch:typed)   printf "branch '%s' already exists · no worktree yet" "$branch" ;;
     branch:*)       printf "'%s' has no worktree yet" "$branch" ;;
@@ -922,6 +927,7 @@ confirm_rows() {  # "<표시>\t<id>" 줄들 (back 은 lib 이 붙인다)
   local kind path branch via remote
   st_get target; IFS=$US read -r kind path branch via <<< "$ST"
   case $kind in
+    pathnew|pathopen) path_confirm_rows "$kind" "$path" "$branch" ;;
     new)
       printf '%s\t%s\n' "create from $(base)" create
       remote=$(base_remote)
@@ -966,6 +972,7 @@ confirm_preview() {  # $1 create | create-remote | open | back
   local kind path branch via setup from remote
   [ "${1:-}" = back ] && { confirm_back_preview; return 0; }
   st_get target; IFS=$US read -r kind path branch via <<< "$ST"
+  case $kind in pathnew|pathopen) path_confirm_preview "$kind" "$path" "$branch" "${1:-}" dir; return 0 ;; esac
   if [ "$kind" = worktree ]; then   # 만들 것이 없다: 메인 목록의 그 행과 같은 미리보기
     echo "${D}nothing to create: the window opens${R}"; echo
     preview worktree "$path" "$branch"; return 0
@@ -1001,6 +1008,8 @@ on_after_confirm() {  # 메인 목록: 확인 목록에서 골랐으면 결정, 
   st_get confirm_pick; pick=$ST; [ -n "$pick" ] || return 0; st_del confirm_pick
   st_get target; IFS=$US read -r k p b _via <<< "$ST"
   case $pick:$k in
+    create:pathnew) decide dir "$p" "" dir ;;
+    open:pathopen)  decide dir "$p" "" ;;
     open:worktree) decide worktree "$p" "$b" ;;
     create-remote:new)   # 그사이 원격 쪽이 사라졌으면(fetch --prune) 만들지 않는다
       from=$(base_remote); [ -n "$from" ] || { nope "${Y}the remote side of $(base) is gone${R}"; return; }
