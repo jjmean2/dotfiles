@@ -1,7 +1,8 @@
 #!/bin/sh
 # prefix _: floating pane 을 "최소화" 하거나 되돌린다. tmux.conf 의 bind-key _ 가 run-shell 로 부른다.
 #
-# 사용: float-minimize <pane_id>
+# 사용: float-minimize [--restore] <pane_id>
+#   --restore: 최소화된 막대일 때만 복원하고, 아니면 아무것도 하지 않는다 (tmux.conf 의 막대 더블클릭이 쓴다)
 #
 # tmux 에는 패널을 숨기는 명령이 없다 (3.8). 그래서 패널을 그대로 두고 크기와 위치만 바꾼다:
 #   - 최소화: 지금 크기·위치를 패널 옵션(@fm_*)에 적고, 내용 한 줄짜리 막대로 줄여 윈도우 오른쪽 위에 붙인 뒤,
@@ -29,8 +30,14 @@
 # 여러 개를 최소화하면: 오른쪽 위에서 아래로 칸(@fm_slot)을 채우고, 높이가 모자라면 왼쪽 열로 넘어간다.
 # 첫 칸은 윈도우 맨 위가 아니라 두 줄 아래(BAR_Y0)에서 시작한다. 맨 위 두 줄은 맨 위 패널의 테두리 제목과
 # copy-mode 위치 표시([n/m])가 쓰는 줄이라 비워 둔다.
+# 손으로 푼 막대: 막대를 마우스로 늘리거나 resize-pane·move-pane 으로 바꾸면 표지(@fm_*)는 그대로 남는다. 그러면 계속
+# 최소화로 쳐져서, 누르면 손으로 맞춘 크기를 옛 크기로 덮고, 칸을 차지하고, 타일에서의 복원 대상이 된다. 그래서 최소화할 때
+# 막대의 안쪽 자리·크기(@fm_bar)를 적어 두고, 부를 때마다 이 윈도우의 막대를 훑어 지금 값이 그와 다르면 이미 풀렸다고 보고
+# 표지를 지운다. 훅을 걸지 않아 평소 비용이 없고, 어떤 방법으로 바꿨든 잡힌다. @fm_bar 가 없는 옛 막대는 건드리지 않는다.
 # 복원할 때 윈도우가 그새 작아졌으면 크기와 위치를 윈도우 안으로 줄여 맞춘다 (밖이면 tmux 가 거절하므로).
 
+restore_only=0
+[ "$1" = --restore ] && { restore_only=1; shift; }
 pane=$1
 [ -n "$pane" ] || exit 1
 msg_ms=2000
@@ -43,6 +50,14 @@ BAR_Y0=2
 
 t() { tmux "$@"; }
 msg() { t display-message -d "$msg_ms" "$1"; }
+FM_OPTS='@fm_x @fm_y @fm_w @fm_h @fm_ih @fm_slot @fm_seq @fm_bar'
+unmark() { for o in $FM_OPTS; do t set -pu -t "$1" "$o"; done; }
+
+# 손으로 푼 막대의 표지를 지운다 (머리말). 아래의 최소화 판정·칸 찾기·복원 대상 고르기보다 먼저 해야 한다.
+t list-panes -t "$pane" -F '#{pane_id}|#{@fm_bar}|#{pane_left} #{pane_top} #{pane_width} #{pane_height}' |
+  while IFS='|' read -r id bar now; do
+    [ -n "$bar" ] && [ "$bar" != "$now" ] && unmark "$id"
+  done
 
 # 패널 하나의 값들을 한 줄로 읽는다
 info=$(t display-message -p -t "$pane" \
@@ -72,7 +87,7 @@ restore() {
     got=$(t display-message -p -t "$p" '#{pane_height}')
     [ "$got" -ne "$want" ] && t resize-pane -t "$p" -y $((h - (got - want)))
   fi
-  for o in @fm_x @fm_y @fm_w @fm_h @fm_ih @fm_slot @fm_seq; do t set -pu -t "$p" "$o"; done
+  unmark "$p"
 }
 
 minimize() {
@@ -104,10 +119,12 @@ minimize() {
   set -- $(t display-message -p -t "$p" '#{pane_left} #{pane_top} #{pane_width} #{pane_height}')
   bl=$((bw - $3)) bt=$((BAR_H - $4))      # 좌우·위아래 테두리 합
   ol=$(($1 - bx)) ot=$(($2 - by))         # 왼쪽·위 테두리
+  bar="$1 $2 $3 $4"                       # 손으로 풀었는지 가릴 막대의 안쪽 값 (머리말)
 
   seq=$(t show -wqv -t "$win" @fm_seq_next); seq=${seq:-0}
   t set -p -t "$p" @fm_x $((il - ol)) \; set -p -t "$p" @fm_y $((it - ot)) \
     \; set -p -t "$p" @fm_w $((iw + bl)) \; set -p -t "$p" @fm_h $((ih + bt)) \; set -p -t "$p" @fm_ih "$ih" \
+    \; set -p -t "$p" @fm_bar "$bar" \
     \; set -p -t "$p" @fm_slot "$slot" \; set -p -t "$p" @fm_seq "$seq" \
     \; set -w -t "$win" @fm_seq_next $((seq + 1)) \; move-pane -t "$p" -P front
 
@@ -118,7 +135,10 @@ minimize() {
   [ -n "$target" ] && t select-pane -t "$target"
 }
 
-if [ "$floating" = 1 ] && [ "$minimized" = 1 ]; then
+if [ "$restore_only" = 1 ]; then
+  # && 사슬로 끝내면 막대가 아닐 때 종료 코드 1 이 되어 run-shell 이 "returned 1" 을 띄운다
+  if [ "$floating" = 1 ] && [ "$minimized" = 1 ]; then restore "$pane"; fi
+elif [ "$floating" = 1 ] && [ "$minimized" = 1 ]; then
   restore "$pane"
 elif [ "$floating" = 1 ]; then
   if [ "$modal" = 1 ]; then
