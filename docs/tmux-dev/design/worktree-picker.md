@@ -77,15 +77,17 @@ tmux 세션 (세션 디렉토리 = session_path)
 
 ## worktree 모드의 동작
 
-| 행 | Enter | alt-l | ctrl-x |
-|---|---|---|---|
-| 워크트리, 창 열림 | 그 창으로 | 그 창으로 | 정리: 창 → 워크트리 → 백업 → 브랜치 |
-| 워크트리, 창 없음 | 창 만들기 | 레이아웃 골라 창 만들기 | 정리 (창 단계 없음) |
-| 메인 체크아웃 | 메인 창으로 (없으면 만들기) | 레이아웃 골라 | 하지 않음 |
-| missing | **만들기 목록** → prune 후 다시 만들기 | 만들기 목록 (커서는 with layout) | prune → 백업 → 브랜치 |
-| 로컬 브랜치 | **만들기 목록** → 워크트리 + 창 | 만들기 목록 (커서는 with layout) | 백업 → 브랜치 |
-| 원격 브랜치 | **만들기 목록** → 추적 브랜치 + 워크트리 + 창 | 만들기 목록 (커서는 with layout) | 하지 않음 |
-| alt-enter (친 이름) | **만들기 목록** → 베이스에서 새 브랜치 + 워크트리 + 창 | – | – |
+| 행 | Enter | ctrl-x |
+|---|---|---|
+| 워크트리, 창 열림 | 그 창으로 | 정리: 창 → 워크트리 → 백업 → 브랜치 |
+| 워크트리, 창 없음 | 창 만들기 | 정리 (창 단계 없음) |
+| 메인 체크아웃 | 메인 창으로 (없으면 만들기) | 하지 않음 |
+| missing | **만들기 목록** → prune 후 다시 만들기 | prune → 백업 → 브랜치 |
+| 로컬 브랜치 | **만들기 목록** → 워크트리 + 창 | 백업 → 브랜치 |
+| 원격 브랜치 | **만들기 목록** → 추적 브랜치 + 워크트리 + 창 | 하지 않음 |
+| alt-enter (친 이름) | **만들기 목록** → 베이스에서 새 브랜치 + 워크트리 + 창 | – |
+
+`alt-l` 은 어느 행에서든 레이아웃 설정 화면을 연다. 행을 열지 않는다 (session-picker.md "레이아웃은 설정이다").
 
 **만들기는 언제나 겹쳐 뜬 만들기 목록에서 고른다** (session-picker.md 의 "고르는 것은 겹쳐 뜨는 목록에서, 푸터는 묻지 않는다").
 
@@ -93,14 +95,13 @@ tmux 세션 (세션 디렉토리 = session_path)
 메인 목록 ──enter / alt-enter──▶ ┌ new branch 'foo' ──────┐   미리보기: branch ← base, worktree 경로,
                                  │ > create from main     │            layout(기본값), setup, (있는 브랜치면) 커밋
                                  │   create from origin/… │  ← 새 브랜치이고 베이스의 원격 쪽이 있을 때만
-                                 │   create with layout…  │──enter / alt-l──▶ 레이아웃 목록
-                                 └ esc back ──────────────┘                      │ esc → 만들기 목록 (커서 그대로)
+                                 └ esc back ──────────────┘
                                    │ esc → 메인 목록 (검색어·커서·선택 그대로)
 ```
 
-- `execute(--choose-create)` → 상태 `create_choice` → 메인 목록의 `transform(--on after-create)` 가 `decide`. 대상은 상태 `target`,
-  처음 커서 행은 `create_start`(`load:pos(N)`. 메인 목록의 alt-l 이면 2). 레이아웃은 만들기 목록 위에 한 번 더 `execute` 로
-  겹쳐 띄우므로 거기서 esc 면 만들기 목록에 남는다(위치 피커 → 레이아웃과 같은 구조).
+- `execute(--choose-create)` → 상태 `create_choice` → 메인 목록의 `transform(--on after-create)` 가 `decide`. 대상은 상태 `target`.
+- 레이아웃은 이 목록에서 고르지 않는다. 미리보기의 `layout` 줄이 쓸 값과 출처를 보여 줄 뿐이다(`this time` 이면 이 피커에서
+  `alt-l` 로 고른 것). 2026-11-29 까지는 `create with layout…` 행과 `alt-l` 이 있었다.
 - 제목이 할 일을 말한다: `new branch 'x'` · `worktree for 'x'` · `track origin/x` · `recreate worktree 'x'`.
 - **새 브랜치를 어디서 가를지 (2026-11-29).** 기본은 그대로 로컬 베이스다(첫 행 `create from main`). 그 아래에
   `create from origin/main · 2 ahead of main` 처럼 베이스의 원격 쪽 행을 둔다. 로컬 main 을 pull 하지 않은 채 최신에서
@@ -113,15 +114,11 @@ tmux 세션 (세션 디렉토리 = session_path)
   - 고른 ref 는 상태 `create_from` → 결정의 여덟째 칸 → `CREATE_FROM` 으로 간다. **상태 `base` 는 바꾸지 않는다**: 마커,
     머지 판정, "베이스 브랜치는 정리하지 않는다" 가 모두 그 값을 읽는다. `confirm_create` 가 `create_from` 을 지우므로
     앞에서 고른 값이 다음 만들기에 묻어 가지 않는다.
-  - `alt-l` 은 커서 행의 시작점을 가져간다(원격 쪽 행에서 `alt-l` = 원격 쪽에서 + 레이아웃 고르기). `create with layout…`
-    행은 로컬 베이스다. 시작점 × 레이아웃을 행으로 다 펼치면 넷이 되어 두지 않았다.
   - 원격 추적 브랜치에서 가를 때는 `--no-track` 을 붙인다. 없으면 git 이 새 브랜치의 업스트림을 `origin/main` 으로 잡아
     (`branch.autoSetupMerge` 기본값) 미리보기가 "in sync with origin/main" 이라 하고 `git pull` 이 main 을 당겨 온다.
     셸의 `--base origin/main` 도 같은 길(`add_new_branch`)이라 같이 고쳐졌다.
-- 메인 목록의 alt-l 은 만들어야 하는 행에서 따로 지름길을 두지 않는다. 만들기 목록에 with layout 행이 있으니 같은 목록을
-  띄우고 커서만 그 행에 둔다.
 
-**여는 동작은 "피커는 결정만"** 이다. 결정 `"<종류>US<경로>US<브랜치>US<레이아웃>US<save>US<만들기>US<부모>US<시작 ref>"` 를 적고
+**여는 동작은 "피커는 결정만"** 이다. 결정 `"<종류>US<경로>US<브랜치>US<레이아웃>US<만들기>US<부모>US<시작 ref>"` 를 적고
 fzf 를 끝낸 뒤 `apply_decision` 이 만들고 연다(`CONFIRMED=1` 이라 셸 호출용 질문을 건너뛴다). 정리는 반대로 피커 안에서 끝난다
 (피커를 계속 쓰려고).
 
@@ -315,7 +312,7 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
 | `tmux-dev.worktree.location` | `central`(기본, `~/.local/share/tmux-dev/worktrees/<이름>/<브랜치의 / → ->`) 또는 `sibling`(`<저장소>.worktrees/…`) |
 | `tmux-dev.worktree.root` / `name` | central 모음 디렉토리 / 그 안에서의 저장소 이름 (같은 이름의 다른 저장소면 만들 때 거절) |
 | `tmux-dev.worktree.setup` | 새 워크트리 안에서 한 번 실행할 셸 명령 (`TMUX_WORKTREE_MAIN/PATH/BRANCH`) |
-| `tmux-dev.layout` | 저장소 기본 레이아웃. 레이아웃 목록에서 alt-enter 로 저장(worktree 모드만) |
+| `tmux-dev.layout` | 기본 레이아웃(저장소 값 → 전역 값). 레이아웃 설정 화면의 alt-enter 로 저장한다 |
 
 베이스는 로컬 기본 브랜치(`origin/HEAD` 가 가리키는 이름, 없으면 main → master), 셸에서는 `--base`. 피커에서는 새 브랜치를
 만들 때 만들기 목록에서 베이스의 원격 쪽(`origin/main`)을 고를 수 있다 (그 한 번만. 베이스 자체는 그대로다).
@@ -362,6 +359,10 @@ prefix S 와 같다 (session-picker.md "띄우기" 절): `run-shell -b "tmux-dev
     사용자 질문 "이 표지는 꼭 필요할까? window 나 pane 을 이동하고 break/join 을 하는 환경에서도 유용할까?" 에서 시작했다.
     정한 것: 주인은 현재 경로 먼저·시작 경로로 물러남, 여럿이면 가장 앞 번호의 윈도우, 디렉토리는 정확히 같을 때만, 정리는
     패널 단위·지금 세션(다른 세션의 패널까지 닫는 것은 따로 정한다). `@worktree` 쓰기는 handoff 가 경로로 찾게 된 뒤 같이 뗐다.
+16. **레이아웃은 만들기 목록에서 묻지 않는다 (2026-11-29)**: `create with layout…` 행과 목록 안의 `alt-l` 을 없앴다. 결정 14 가
+    푸터의 alt-l 선택지를 그 행으로 옮겼던 것을 뒤집는다(결정 14 의 본뜻인 "esc 는 한 단계씩, 푸터는 묻지 않는다" 는 그대로다).
+    시작점(#231)이 같은 목록에 들어오면서 한 목록이 두 가지를 묻게 됐다는 사용자 지적에서 시작했다. 레이아웃은 피커의
+    설정이 됐다(session-picker.md "레이아웃은 설정이다").
 
 ## 구현 구조와 시험
 

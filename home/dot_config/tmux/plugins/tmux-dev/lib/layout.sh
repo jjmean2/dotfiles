@@ -3,10 +3,12 @@
 # "레이아웃" 은 tmux 자체의 패널 배치 프리셋(prefix Space, select-layout: 패널의 기하학)과는 별개로,
 # "새 윈도우의 어느 패널에 무엇을 띄우나"(역할) 를 정하는 것이다. 윈도우를 만든 직후 한 번만 적용한다.
 #
-# 어느 레이아웃을 쓰나 (resolve_layout): 명령줄 --layout > 저장소의 git config tmux-dev.layout > 전역 TMUX_DEV_LAYOUT
-# (tmux 옵션 @tmux-dev-layout 을 진입 스크립트가 넘긴다) > plain(셸 하나). 피커에서 alt-l 로 고르면 이번 윈도우에만 쓰고,
-# 레이아웃 목록에서 alt-enter 로 고르면 그 저장소의 기본값(tmux-dev.layout)으로도 남는다. 직접 바꾸려면
-# 저장소 안에서 git config tmux-dev.layout <이름>, 되돌리려면 git config --unset tmux-dev.layout.
+# 어느 레이아웃을 쓰나 (layout_effective): 이번만 고른 값(명령줄 --layout, 피커의 레이아웃 설정 화면)
+#   > 저장소의 git config tmux-dev.layout > 전역 git config --global tmux-dev.layout
+#   > tmux 옵션 @tmux-dev-layout (진입 스크립트가 TMUX_DEV_LAYOUT 으로 넘긴다) > plain(셸 하나).
+# 레이아웃은 동작이 아니라 설정이다. 피커의 alt-l 은 설정 화면(lib/picker.sh 의 choose_layout_step)만 열고 아무것도
+# 열지 않는다: enter 는 그 피커가 떠 있는 동안만 쓰고, alt-enter 는 기본값으로 저장한다(저장소 / 전역).
+# 직접 바꾸려면 git config [--global] tmux-dev.layout <이름>, 되돌리려면 git config [--global] --unset tmux-dev.layout.
 #
 # 레이아웃 추가: layout_<이름>() 함수를 쓰고 layout_register 로 설명과 그림을 등록한다. 개인 레이아웃은
 # ~/.config/tmux-dev/layouts.sh 에 같은 꼴로 두면 있을 때 source 한다. 예)
@@ -132,31 +134,25 @@ apply_layout() {
   layout_index "$1" || { echo "unknown layout '$1' ($(layout_list | cut -f1 | tr '\n' ' '))" >&2; return 1; }
   "layout_$1" "$2" "$3"
 }
-# 쓸 레이아웃을 정한다: $1 명령줄 값(비어 있을 수 있음) $2 저장소 디렉토리(비어 있거나 저장소가 아닐 수 있음)
-resolve_layout() {
-  local l=$1
-  [ -n "$l" ] || { [ -n "${2:-}" ] && l=$(git -C "$2" config --get tmux-dev.layout 2>/dev/null) || l=""; }
-  [ -n "$l" ] || l=${TMUX_DEV_LAYOUT:-plain}
-  printf '%s\n' "$l"
+# 쓸 레이아웃과 그 출처: $1 이번만 고른 값(비어 있을 수 있음) $2 디렉토리(비어 있거나 저장소가 아닐 수 있음)
+# → LAYOUT_NAME, LAYOUT_SRC (this time | repository | global | built-in). 설정 화면과 미리보기가 출처를 보여 준다.
+# git config 는 --local 없이 읽으므로 저장소 값이 없으면 전역 값이 나온다 (--show-scope 가 어느 쪽인지 말해 준다).
+# 디렉토리가 없거나 아직 만들어지지 않았으면 전역만 본다. --show-scope 는 git 2.26 부터다: 그것을 모르는 git 이면
+# (종료 코드가 "값 없음" 의 1 이 아니다) 예전처럼 --get 으로 읽고 출처는 git config 라고만 한다. 값을 말없이 버리지 않는다
+# shellcheck disable=SC2034  # LAYOUT_SRC 는 부른 쪽(설정 화면, 확인 목록의 미리보기)이 읽는다
+layout_effective() {
+  local scope="" v="" out rc=0
+  local -a cfg=(git config --global)
+  LAYOUT_NAME=${1:-}; LAYOUT_SRC="this time"; [ -n "$LAYOUT_NAME" ] && return 0
+  [ -n "${2:-}" ] && [ -d "$2" ] && cfg=(git -C "$2" config)
+  out=$("${cfg[@]}" --show-scope --get tmux-dev.layout 2>/dev/null) || rc=$?
+  if [ "$rc" = 0 ]; then IFS=$'\t' read -r scope v <<< "$out"
+  elif [ "$rc" != 1 ]; then scope=unknown; v=$("${cfg[@]}" --get tmux-dev.layout 2>/dev/null) || v=""; fi
+  if [ -n "$v" ]; then
+    LAYOUT_NAME=$v
+    case $scope in local|worktree) LAYOUT_SRC=repository ;; unknown) LAYOUT_SRC="git config" ;; *) LAYOUT_SRC=global ;; esac
+    return 0
+  fi
+  LAYOUT_NAME=${TMUX_DEV_LAYOUT:-plain}; LAYOUT_SRC=built-in   # tmux 옵션 @tmux-dev-layout, 없으면 plain
 }
-# fzf 로 레이아웃을 고른다. $1 은 미리보기용 명령 접두 (뒤에 이름이 붙어 그림을 출력해야 한다). $2 가 save 면
-# alt-enter 로 "저장소 기본값으로도 남기기" 를 고를 수 있다 (저장소일 때만 넘긴다).
-# "<이름>\t<save 또는 빈 값>" 을 출력, 취소면 1. enter 는 이번 윈도우만. 저장은 호출한 쪽이 git config 로 한다
-# (저장소 경로를 아는 건 그쪽). 대개는 이번만 다르게 열고 싶어서 고르므로 저장하는 쪽을 덜 쉬운 키에 둔다.
-# Esc 는 fzf 기본처럼 닫기(abort). 다른 fzf 위에 겹쳐 띄우는 쪽(prefix S·W)에서는 그것이 "한 단계 뒤로" 가 된다.
-# LAYOUT_ESC 로 바꿀 수 있다. LAYOUT_FZF_OPTS 배열로 테두리 같은 모양을 덧붙인다.
-# alt-p 는 미리보기 오른쪽 → 아래 → 숨김 순환 (prefix S 메인 목록과 같은 키). 순환의 마지막이 처음 모양으로 돌아와야 해서
-# 미리보기 모양과 같은 곳에 둔다.
-LAYOUT_FZF_OPTS=()
-choose_layout() {
-  local out key sel header='which layout for this window?'
-  [ "${2:-}" = save ] && header+=$'\nenter: this time only   alt-enter: also save as this repo\'s default (git config tmux-dev.layout)'
-  out=$(layout_list | fzf --delimiter=$'\t' --with-nth=1,2 --nth=1 --prompt='layout> ' --height=100% --reverse \
-        --bind "esc:${LAYOUT_ESC:-abort}" --expect=alt-enter --header="$header" "${LAYOUT_FZF_OPTS[@]+"${LAYOUT_FZF_OPTS[@]}"}" \
-        --preview="$1 {1}" --preview-window='right,50%,border-left' \
-        --bind 'alt-p:change-preview-window(down,50%,border-top|hidden|right,50%,border-left)') || return 1
-  { IFS= read -r key; IFS= read -r sel; } <<< "$out" || true
-  [ -n "$sel" ] || return 1
-  [ "${2:-}" = save ] || key=""
-  printf '%s\t%s\n' "${sel%%$'\t'*}" "${key:+save}"
-}
+resolve_layout() { layout_effective "${1:-}" "${2:-}"; printf '%s\n' "$LAYOUT_NAME"; }

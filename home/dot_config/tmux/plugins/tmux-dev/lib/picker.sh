@@ -1,6 +1,6 @@
 # shellcheck shell=bash
 # tmux-dev 피커 공용 (bash). prefix S(libexec/tmux-dev-project)와 prefix W(libexec/tmux-dev-worktree)가 source 한다.
-# common.sh, dirs.sh, layout.sh 를 먼저 source 해야 한다 (색, die, scan_dirs, dir_preview, choose_layout 를 쓴다).
+# common.sh, dirs.sh, layout.sh 를 먼저 source 해야 한다 (색, die, scan_dirs, dir_preview, layout_list 를 쓴다).
 #
 # 피커는 fzf 하나이고, fzf 가 이벤트마다 같은 스크립트를 다시 부른다(콜백. 액션 한 줄을 출력한다). 그래서 이 lib 는
 #   - 콜백끼리 상태를 주고받는 상태 디렉토리 (st_*)
@@ -9,16 +9,16 @@
 #   - 화면 모양 (picker_tabs, style_opts: tmux 의 떠 있는 창 테두리와 같은 fzf 테두리)
 #   - 실행 화면 (frame_on, frame_title, frame_hold: 피커가 끝난 뒤 같은 패널에 tmux 테두리. 실패하면 붙잡는다)
 #   - 알림함과 결과 시트 (notice_*: 요청과 다르게 끝난 일을 겹쳐 뜨는 목록으로. docs/tmux-dev/design/feedback.md)
-#   - 겹쳐 뜨는 두 목록: 위치 피커(choose_location_step, alt-enter 로 새로 만들 때)와 레이아웃 목록(choose_layout_step)
+#   - 겹쳐 뜨는 목록: 위치 피커(choose_location_step, alt-enter 로 새로 만들 때)와 레이아웃 설정 화면(choose_layout_step, alt-l)
 # 을 둔다. 겹쳐 뜨는 목록의 콜백은 부른 쪽 스크립트($SELF)의 인자 처리로 돌아온다. 그래서 그 스크립트는 다음을 이 lib 의
-# 함수로 넘겨야 한다:
-#   --on loc-enter <경로> → on_loc_enter   --on loc-layout <경로> → on_loc_layout   --on loc-after-layout → on_loc_after_layout
-#   --choose-layout → choose_layout_step   --choose-location → choose_location_step   --loc-preview <경로> → loc_preview
-#   --layout-art <이름> → layout_art (lib/layout.sh)
+# 함수로 넘겨야 한다 (picker_dispatch 가 한꺼번에 받는다):
+#   --on loc-enter <경로> → on_loc_enter   --choose-location → choose_location_step   --loc-preview <경로> → loc_preview
+#   --on layout-pick|layout-save|layout-after-scope|layout-scope-pick|after-layout → on_layout_*
+#   --choose-layout → choose_layout_step   --choose-layout-scope → choose_layout_scope_step   --layout-preview <이름> → layout_preview
 #   --notice-sheet → notice_sheet   --notice-preview <파일> → notice_preview   --notice-pick <세션> <경로> → notice_pick
 #   --after-notice → on_after_notice
 # 그리고 pick() 이 fzf 를 띄우기 전에 notice_start_bind 를 start 이벤트에 붙이고, fzf 가 끝나면 결정보다 먼저 notice_open_after 를 본다.
-# 상태 키 (부른 쪽과 공유): mode, name, near, loc, pending, near_pick, layout. 모드가 repo 면 새로 만드는 것이 저장소다.
+# 상태 키 (부른 쪽과 공유): mode, name, near, loc, layout, layout_repo. 모드가 repo 면 새로 만드는 것이 저장소다.
 # 설계와 판단 근거: 저장소의 docs/tmux-dev/design/session-picker.md (구현 구조 절)
 
 # shellcheck disable=SC2034  # 부른 쪽 스크립트가 쓴다
@@ -319,18 +319,111 @@ search_action() {  # 경로 모양 검색어 → 경로 접두 일치. /Users/<�
   printf 'search:^%s' "$q"    # search: 꼴은 액션 줄의 맨 끝이어야 한다
 }
 
-# --- 레이아웃 목록 (alt-l 로 겹쳐 뜬다) ----------------------------------------------
-choose_layout_step() {  # execute 안에서 돈다. 고른 것을 상태에 쓴다. esc·ctrl-c 면 아무것도 안 쓴다
-  local create path can="" picked
-  st_get pending; IFS=$'\t' read -r create path <<< "$ST"
-  { [ -d "$path/.git" ] || [ "$create" = repo ]; } && can=save
+# --- 레이아웃 설정 화면 (메인 목록의 alt-l 로 겹쳐 뜬다) ----------------------------------
+# 레이아웃은 동작이 아니라 설정이다 (session-picker.md "레이아웃은 설정이다"). 이 화면은 아무것도 열지 않는다:
+#   enter      이 피커가 떠 있는 동안 쓸 레이아웃을 정하고 메인 목록으로 돌아간다. 그 뒤 enter 든 alt-enter 든, 새로 생기는
+#              창·세션에 그 레이아웃을 쓴다 (이미 열린 창으로 갈 때는 쓸 곳이 없다). 메인 목록의 제목에 "layout: 이름" 이 붙는다.
+#              맨 위의 default 행은 고른 것을 풀고 기본값으로 되돌린다
+#   alt-enter  기본값으로 저장한다. 저장소가 있으면(상태 layout_repo) 어디에 저장할지 한 번 묻는다: 이 저장소 / 전역.
+#              저장은 저장만 한다: 이번에 쓸 값(상태 layout)은 건드리지 않는다. 저장소 A 의 기본값을 바꾼 것이 같은
+#              피커에서 이어 여는 저장소 B 에 묻어가면 안 된다
+# 전에는 alt-l 이 "레이아웃을 골라서 연다" 였고 위치·만들기 목록에도 alt-l 이 있었다. 레이아웃은 enter / alt-enter 와
+# 다른 축이라 어느 목록에나 끼어들었고, 이미 열린 항목에서는 묻고 나서 쓰지 않았다. 설정으로 빼면 다른 목록은 한 가지만 묻는다.
+# 상태: layout(이번에 쓸 이름. 없으면 기본값) · layout_repo(저장할 수 있는 저장소. 부른 쪽의 on_layout 이 정한다)
+#       layout_save(저장하려는 이름) · layout_said(메인 목록의 푸터에 보일 저장 결과)
+layout_label() { st_get layout; [ -n "$ST" ] && printf ' · layout: %s' "$ST"; return 0; }   # 메인 목록 제목의 뒷부분
+layout_rows() {  # "<이름>\t<맞춘 이름>\t<표시와 설명>" (첫 칸은 콜백용이고 보이지 않는다). 표시: 이번에 쓰는 것(●), 기본값인 것.
+  # 표시는 설명 앞에 둔다 (좁은 화면에서 뒤가 잘린다)
+  local cur repo n d mark w=7
+  st_get layout; cur=$ST; st_get layout_repo; repo=$ST
+  layout_effective "" "$repo"
+  while IFS=$'\t' read -r n d; do [ "${#n}" -gt "$w" ] && w=${#n}; done < <(layout_list)
+  mark=" "; [ -z "$cur" ] && mark="${G}●${R}"
+  printf '%s\t%-*s\t%s %s\n' default "$w" default "$mark" "${D}$LAYOUT_NAME ($LAYOUT_SRC)${R}"
+  while IFS=$'\t' read -r n d; do
+    mark=" "; [ "$n" = "$cur" ] && mark="${G}●${R}"
+    [ "$n" = "$LAYOUT_NAME" ] && d="${D}default ·${R} $d"
+    printf '%s\t%-*s\t%s %s\n' "$n" "$w" "$n" "$mark" "$d"
+  done < <(layout_list)
+}
+layout_preview() {  # $1 이름 (default 면 기본값의 그림)
+  local repo n=${1:-}; st_get layout_repo; repo=$ST
+  layout_effective "" "$repo"
+  if [ "$n" = default ]; then
+    n=$LAYOUT_NAME
+    echo "${B}$n${R} ${D}· the $LAYOUT_SRC default${R}"
+    if [ -n "$repo" ]; then echo "${D}for $(home_disp "$repo")${R}"; fi
+    echo
+  fi
+  layout_art "$n" || true
+  echo
+  echo "${D}applies to windows and sessions created from this picker${R}"
+}
+choose_layout_step() {  # execute 안에서 돈다. 고른 것은 상태에 남는다 (esc 면 아무것도 바꾸지 않는다)
+  local cur start=1 i=1 n _d
+  st_get layout; cur=$ST
+  while IFS=$'\t' read -r n _d; do [ "$n" = "$cur" ] && start=$i; i=$((i + 1)); done < <(printf 'default\t\n'; layout_list)
   style_opts
-  # shellcheck disable=SC2034  # choose_layout(lib/layout.sh)이 읽는다
-  LAYOUT_ESC=abort
-  # shellcheck disable=SC2034
-  LAYOUT_FZF_OPTS=("${STYLE[@]}" --border-label " layout · $(home_disp "$path") ")
-  picked=$(choose_layout "$SELF --layout-art" "$can") || return 0
-  st_set layout "$picked"
+  fzf --ansi --delimiter '\t' --with-nth 2,3 --nth 1 --no-sort "${STYLE[@]}" --border-label ' layout for new windows ' \
+      --prompt 'layout> ' --footer "${D}enter use this time · alt-enter save as default · esc back${R}" --footer-border line \
+      --preview "$SELF --layout-preview {1}" --preview-window 'right,50%,border-left' \
+      --bind "load:pos($start)" --bind 'esc:abort' \
+      --bind "enter:transform($SELF --on layout-pick {1})" \
+      --bind "double-click:transform($SELF --on layout-pick {1})" \
+      --bind "alt-enter:transform($SELF --on layout-save {1})" \
+      --bind 'alt-p:change-preview-window(down,50%,border-top|hidden|right,50%,border-left)' \
+      < <(layout_rows) > /dev/null || true
+}
+on_layout_pick() {  # 설정 화면의 enter: 이번에 쓸 레이아웃
+  case ${1:-} in
+    '') printf 'bell' ;;
+    default) st_del layout; printf 'accept' ;;
+    *) layout_index "$1" || { printf 'bell'; return; }; st_set layout "$1"; printf 'accept' ;;
+  esac
+}
+layout_write() {  # $1 이름 $2 repo | global → git config 에 쓰고 결과를 상태 layout_said 에
+  local repo; st_get layout_repo; repo=$ST
+  if [ "$2" = repo ] && [ -n "$repo" ]; then
+    git -C "$repo" config tmux-dev.layout "$1" || return 1
+    st_set layout_said "${G}saved${R} · $1 is the default layout for $(home_disp "$repo")"
+  else
+    git config --global tmux-dev.layout "$1" || return 1
+    st_set layout_said "${G}saved${R} · $1 is the global default layout ${D}(repositories with their own keep it)${R}"
+  fi
+}
+on_layout_save() {  # 설정 화면의 alt-enter: 저장소가 있으면 어디에 저장할지 묻고, 없으면 전역에 바로
+  local repo
+  case ${1:-} in ''|default) nope "${Y}pick a layout to save${R} ${D}· the default row only clears this picker's choice${R}"; return ;; esac
+  layout_index "$1" || { printf 'bell'; return; }
+  st_set layout_save "$1"; st_del layout_said
+  st_get layout_repo; repo=$ST
+  if [ -n "$repo" ]; then printf 'execute(%s --choose-layout-scope)+transform(%s --on layout-after-scope)' "$SELF" "$SELF"; return; fi
+  if layout_write "$1" global; then printf 'accept'; else nope "${Y}could not save${R}"; fi
+}
+choose_layout_scope_step() {  # 저장할 곳: 이 저장소 / 전역. 고르면 바로 쓴다 (esc 면 설정 화면으로)
+  local name repo; st_get layout_save; name=$ST; st_get layout_repo; repo=$ST
+  style_opts
+  fzf --ansi --delimiter '\t' --with-nth 1 --no-sort "${STYLE[@]}" --border-label " save '$name' as the default: where? " \
+      --prompt 'save> ' --footer "${D}enter save · esc back${R}" --footer-border line \
+      --bind 'esc:abort' \
+      --bind "enter:transform($SELF --on layout-scope-pick {2})" \
+      --bind "double-click:transform($SELF --on layout-scope-pick {2})" \
+      < <(printf '%s\t%s\n' "this repository ${D}· $(home_disp "$repo")${R}" repo \
+                            "global ${D}· every repository without its own${R}" global) > /dev/null || true
+}
+on_layout_scope_pick() {  # $1 repo | global
+  local name; st_get layout_save; name=$ST
+  case ${1:-} in repo|global) ;; *) printf 'bell'; return ;; esac
+  [ -n "$name" ] || { printf 'bell'; return; }
+  if layout_write "$name" "$1"; then printf 'accept'; else nope "${Y}could not save${R}"; fi
+}
+on_layout_after_scope() { st_get layout_said; [ -n "$ST" ] && printf 'accept'; return 0; }   # 저장했으면 설정 화면도 닫는다
+# 메인 목록으로 돌아왔을 때: 제목에 고른 레이아웃을 붙이고, 저장했으면 푸터에 결과를 보인다. main_label 은 부른 쪽이 정의한다
+on_after_layout() {
+  local out; out=$(act change-border-label "$(main_label)")
+  st_get layout_said
+  if [ -n "$ST" ]; then st_del layout_said layout_save; out+="+$(act change-footer "$ST")"; fi
+  printf '%s' "$out"
 }
 
 # --- 위치 피커 (alt-enter 로 겹쳐 뜬다) ------------------------------------------------
@@ -365,30 +458,16 @@ on_loc_enter() {  # 위치 피커의 enter: 만들 수 있으면(또는 이미 �
   [ "$J_KIND" = block ] && { nope "$J_SAY"; return; }
   st_set loc "$1"; printf 'accept'
 }
-on_loc_layout() {  # 위치 피커의 alt-l: 레이아웃을 겹쳐 띄우고, 고르면 위치도 고른 것으로 끝낸다
-  local mode name; st_get name; name=$ST; st_get mode; mode=${ST:-repo}
-  [ -n "${1:-}" ] || { printf 'bell'; return; }
-  stale_pick "$1" && return
-  classify "$1/$name" "$mode"
-  [ "$J_KIND" = block ] && { nope "$J_SAY"; return; }
-  st_set pending "${J_CREATE:-none}"$'\t'"$J_PATH"; st_set near_pick "$1"; st_del layout
-  printf 'execute(%s --choose-layout)+transform(%s --on loc-after-layout)' "$SELF" "$SELF"
-}
-on_loc_after_layout() {  # 레이아웃에서 esc 면 위치 피커에 그대로 남는다
-  st_get layout; [ -n "$ST" ] || return 0
-  st_get near_pick; st_set loc "$ST"; printf 'accept'
-}
 choose_location_step() {  # execute 안에서 돈다. 고른 부모는 상태 loc 에 남는다 (esc 면 남기지 않는다)
   local name what="directory"; st_get name; name=$ST; st_get mode; [ "${ST:-repo}" = repo ] && what="repository"
   style_opts
   fzf --ansi --delimiter '\t' --with-nth 1,2 --nth 1 --tabstop 2 --scheme path --tiebreak pathname,index \
       "${STYLE[@]}" --border-label " new $what '$name': where? " --prompt 'location> ' \
-      --footer "${D}enter create here · alt-l create with a layout · esc back${R}" --footer-border line \
+      --footer "${D}enter create here · esc back${R}" --footer-border line \
       --preview "$SELF --loc-preview {3}" --preview-window 'right,45%,border-left' \
       --bind 'change:first' --bind 'esc:abort' \
       --bind "enter:transform($SELF --on loc-enter {3})" \
       --bind "double-click:transform($SELF --on loc-enter {3})" \
-      --bind "alt-l:transform($SELF --on loc-layout {3})" \
       --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,45%,border-left)' \
       < <(loc_rows) > /dev/null || true
 }

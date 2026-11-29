@@ -179,20 +179,15 @@ alive "create-pick remote row"; expect "create-pick remote row: accepts" 'accept
 if [ "$(cat "$st/create_from" 2>/dev/null)" = origin/main ]; then ok "create-pick remote row: remembers origin/main"; else no "create-pick remote row: remembers origin/main" "$(cat "$st/create_from" 2>&1)"; fi
 run "$st" '' 3 --on after-create
 alive "after-create [remote row]"; expect "after-create [remote row]: accepts" 'accept'
-if [ "$(cut -d $'\037' -f 8 "$st/decision" 2>/dev/null)" = origin/main ]; then ok "after-create [remote row]: the decision carries origin/main"
+if [ "$(cut -d $'\037' -f 7 "$st/decision" 2>/dev/null)" = origin/main ]; then ok "after-create [remote row]: the decision carries origin/main"
 else no "after-create [remote row]: the decision carries origin/main" "$(cat -v "$st/decision" 2>&1)"; fi
-# 원격 쪽을 골랐다가(alt-l → esc) 로컬 행을 고르면 로컬에서 가른다: 앞의 선택이 남지 않는다
-run "$st" '' 3 --on create-pick layout create-remote
-alive "create-pick alt-l on the remote row"; expect "create-pick alt-l on the remote row: opens the layout list" '--choose-layout'
-if [ "$(cat "$st/create_from" 2>/dev/null)" = origin/main ]; then ok "create-pick alt-l on the remote row: keeps origin/main"; else no "create-pick alt-l on the remote row: keeps origin/main"; fi
-run "$st" '' 3 --on create-pick layout layout
-if [ ! -e "$st/create_from" ]; then ok "create-pick with-layout row: back to the local base"; else no "create-pick with-layout row: back to the local base" "$(cat "$st/create_from")"; fi
+# 원격 쪽을 골랐다가 로컬 행을 고르면 로컬에서 가른다: 앞의 선택이 남지 않는다
 printf '%s\n' origin/main > "$st/create_from"
 run "$st" '' 3 --on create-pick create
 alive "create-pick local row"
 if [ ! -e "$st/create_from" ]; then ok "create-pick local row: forgets an earlier remote choice"; else no "create-pick local row: forgets an earlier remote choice" "$(cat "$st/create_from")"; fi
 run "$st" '' 3 --on after-create
-if [ -z "$(cut -d $'\037' -f 8 "$st/decision" 2>/dev/null)" ]; then ok "after-create [local row]: the decision names no other start"
+if [ -z "$(cut -d $'\037' -f 7 "$st/decision" 2>/dev/null)" ]; then ok "after-create [local row]: the decision names no other start"
 else no "after-create [local row]: the decision names no other start" "$(cat -v "$st/decision" 2>&1)"; fi
 # 새로 띄운 확인 목록은 앞의 선택을 지운다 (피커는 esc 뒤에도 열려 있다)
 printf '%s\n' origin/main > "$st/create_from"
@@ -219,6 +214,81 @@ run '' '' 0 feat-local <<< y
 if [ "$("$REAL_GIT" rev-parse -q --verify feat-local 2>/dev/null)" = "$LOCAL" ]; then ok "create with no choice: starts at the local base"
 else no "create with no choice: starts at the local base" "$ERR"; fi
 cd "$WAS" || exit 1
+
+# --- 레이아웃은 설정이다 (alt-l 의 설정 화면) ------------------------------------------
+# 고른 레이아웃은 피커가 떠 있는 동안 남아 그 뒤의 enter·alt-enter 에 쓰이고, 저장은 저장만 한다 (이번에 쓸 값은 그대로)
+field() { cut -d $'\037' -f "$1" "$2" 2>/dev/null; }
+st=$(mkstate_clone)
+run "$st" '' 3 --on layout
+alive "W alt-l"; expect "W alt-l: opens the layout settings" '--choose-layout'
+if [ "$(cat "$st/layout_repo" 2>/dev/null)" = "$T/clone" ]; then ok "W alt-l: the session's repository can take the default"; else no "W alt-l: the session's repository can take the default" "$(cat "$st/layout_repo" 2>&1)"; fi
+if [ ! -e "$st/decision" ]; then ok "W alt-l: opens nothing"; else no "W alt-l: opens nothing"; fi
+run "$st" '' 3 --on layout-pick ide
+alive "layout pick"; expect "layout pick: closes the settings" 'accept'
+if [ "$(cat "$st/layout" 2>/dev/null)" = ide ]; then ok "layout pick: remembers the layout for this picker"; else no "layout pick: remembers the layout for this picker"; fi
+run "$st" '' 3 --on after-layout
+alive "after layout"; expect "after layout: the title shows the layout" 'layout: ide'
+run "$st" '' 3 --create-preview create
+expect "create preview: shows the layout chosen for this picker" 'ide'
+expect "create preview: says where the layout comes from" 'this time'
+run "$st" '' 3 --on enter worktree "$T/clone" main
+alive "enter after a layout pick"; no_spawn "enter after a layout pick"
+if [ "$(field 4 "$st/decision")" = ide ]; then ok "enter after a layout pick: the decision carries the layout"; else no "enter after a layout pick: the decision carries the layout" "$(cat -v "$st/decision" 2>&1)"; fi
+/bin/rm -f "$st/decision"
+run "$st" '' 3 --on create-pick create; run "$st" '' 3 --on after-create
+if [ "$(field 4 "$st/decision")" = ide ]; then ok "create after a layout pick: the decision carries the layout"; else no "create after a layout pick: the decision carries the layout" "$(cat -v "$st/decision" 2>&1)"; fi
+run "$st" '' 3 --on layout-pick nosuch
+expect "layout pick of an unknown name: refuses" 'bell'
+run "$st" '' 3 --on layout-pick default
+if [ ! -e "$st/layout" ]; then ok "layout pick of the default row: clears the choice"; else no "layout pick of the default row: clears the choice"; fi
+run "$st" '' 3 --on after-layout
+if has "$OUT" 'layout:'; then no "after layout [default]: the title drops the layout" "$OUT"; else ok "after layout [default]: the title drops the layout"; fi
+# 저장: 저장소가 있으면 어디에 저장할지 묻고, 고르면 그 자리에 쓴다
+printf '%s\n' nvim > "$st/layout"
+run "$st" '' 3 --on layout-save ide
+alive "layout save [repo]"; expect "layout save [repo]: asks where" '--choose-layout-scope'
+run "$st" '' 3 --on layout-save default
+expect "layout save of the default row: refuses" 'bell'
+run "$st" '' 3 --on layout-scope-pick repo
+alive "layout save to the repository"; expect "layout save to the repository: closes" 'accept'
+if [ "$("$REAL_GIT" -C "$T/clone" config --local --get tmux-dev.layout)" = ide ]; then ok "layout save to the repository: written to its git config"; else no "layout save to the repository: written to its git config"; fi
+if [ "$(cat "$st/layout" 2>/dev/null)" = nvim ]; then ok "layout save: leaves this picker's choice alone"; else no "layout save: leaves this picker's choice alone" "$(cat "$st/layout" 2>&1)"; fi
+run "$st" '' 3 --on layout-after-scope
+expect "layout save: closes the settings too" 'accept'
+run "$st" '' 3 --on after-layout
+expect "after a save: the footer says what was saved" 'saved'
+/bin/rm -f "$st/layout"
+run "$st" '' 3 --create-preview create
+expect "create preview: the repository default shows up" 'repository'
+run "$st" '' 3 --on layout-scope-pick global   # 저장하려던 이름이 없으면(앞의 저장이 끝났다) 아무것도 쓰지 않는다
+expect "layout scope pick with nothing to save: refuses" 'bell'
+run "$st" '' 3 --on layout-save ide; run "$st" '' 3 --on layout-scope-pick global
+if [ "$(env HOME="$T/home" "$REAL_GIT" config --global --get tmux-dev.layout)" = ide ]; then ok "layout save to global: written to the global git config"; else no "layout save to global: written to the global git config"; fi
+"$REAL_GIT" -C "$T/clone" config --local --unset tmux-dev.layout
+run "$st" '' 3 --create-preview create
+expect "create preview: the global default shows up when the repository has none" 'global'
+# 저장소가 없으면 묻지 않고 전역에 쓴다
+env HOME="$T/home" "$REAL_GIT" config --global --unset tmux-dev.layout
+/bin/rm -f "$st/layout_repo" "$st/layout_said"
+run "$st" '' 3 --on layout-save nvim
+alive "layout save [no repository]"; expect "layout save [no repository]: saves at once" 'accept'
+if [ "$(env HOME="$T/home" "$REAL_GIT" config --global --get tmux-dev.layout)" = nvim ]; then ok "layout save [no repository]: written to the global git config"; else no "layout save [no repository]: written to the global git config"; fi
+env HOME="$T/home" "$REAL_GIT" config --global --unset tmux-dev.layout
+# prefix S: 저장할 수 있는 저장소는 커서 항목이고, 고른 레이아웃은 결정에 실린다
+BIN=$S
+st=$(mkstate repo)
+run "$st" '' 3 --on layout "$T/repo"
+alive "S alt-l on a repository"; expect "S alt-l: opens the layout settings" '--choose-layout'
+if [ "$(cat "$st/layout_repo" 2>/dev/null)" = "$T/repo" ]; then ok "S alt-l on a repository: it can take the default"; else no "S alt-l on a repository: it can take the default"; fi
+run "$st" '' 3 --on layout "$T/home/proj"
+if [ ! -e "$st/layout_repo" ]; then ok "S alt-l on a plain directory: only the global default can be saved"; else no "S alt-l on a plain directory: only the global default can be saved"; fi
+run "$st" '' 3 --on layout-pick ide
+run "$st" '' 3 --on after-layout
+expect "S after layout: the title shows the layout" 'layout: ide'
+run "$st" '' 3 --on enter "$T/repo"
+alive "S enter after a layout pick"; no_spawn "S enter after a layout pick"
+if [ "$(field 3 "$st/decision")" = ide ]; then ok "S enter after a layout pick: the decision carries the layout"; else no "S enter after a layout pick: the decision carries the layout" "$(cat -v "$st/decision" 2>&1)"; fi
+BIN=""
 
 # --- prefix S (tmux-dev project): change·result·enter -----------------------------------
 # W 와 같은 빠른 길(lib/project-events.sh). 모드는 repo | dir
