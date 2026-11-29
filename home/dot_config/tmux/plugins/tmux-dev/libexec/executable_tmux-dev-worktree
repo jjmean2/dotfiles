@@ -29,12 +29,14 @@
 #   alt-m / alt-n     모드 다음 / 이전 (왼쪽 Option. n 이 m 의 왼쪽이라 뒤로. 맨 위 모드 이름을 클릭해도). 저장소가 아니면 worktree 모드가 없다
 #   tab / shift-tab   선택 토글 (fzf 순정, worktree 모드에서만). 선택은 정리(ctrl-x)에만 쓴다. enter 는 늘 커서 항목을 연다
 #   ctrl-t            토글: 선택이 없으면 merged 인 워크트리·브랜치를 모두 선택, 있으면 모두 풀기 (t = toggle)
-#   enter             커서 항목으로. 열린 윈도우가 있으면 그리로, 없으면 만든다
-#                     worktree 모드에서 만들어야 하는 것(브랜치, 원격 브랜치, 사라진 워크트리)은 만들기 확인 목록이 겹쳐 뜬다:
-#                       create (미리보기에 만들 브랜치·경로·레이아웃). esc 는 메인 목록으로
-#   alt-enter         worktree: 친 이름으로 새 브랜치 + 워크트리 (베이스에서 분기, 같은 확인 목록).
-#                     어디서 가를지를 확인 목록에서 고른다: create from main(로컬 베이스, 첫 행) · create from origin/main
-#                     (베이스의 원격 쪽. 로컬이 뒤처졌거나 앞서 있을 때. 행에 로컬과의 차이가 붙는다). 원격 쪽이 없으면 한 행이다
+#   enter             커서 항목으로 (고른 것을 연다). 열린 윈도우가 있으면 그리로, 없으면 만든다. 창은 바로 만든다.
+#                     디스크에 남는 것(워크트리)을 만들어야 하는 행(브랜치, 원격 브랜치, 사라진 워크트리)은 확인 목록이
+#                     겹쳐 뜬다: create worktree / back (미리보기에 만들 브랜치·경로·레이아웃·setup). esc 는 메인 목록으로
+#   alt-enter         worktree: 친 이름으로 (친 것을 연다). 늘 확인 목록을 한 번 거친다. 무엇이 될지는 이름에 달렸다:
+#                       새 이름            create from main · create from origin/main(베이스의 원격 쪽이 있을 때. 행에
+#                                          로컬과의 차이가 붙는다) / back → 새 브랜치 + 워크트리
+#                       이미 있는 브랜치   create worktree / back (제목이 "already exists" 라고 알린다)
+#                       워크트리가 있다    open window / back
 #                     subdirectory / directory: 친 이름으로 새 디렉토리 (prefix S 와 같은 위치 피커. 경로를 치면 그 자리에)
 #   alt-l             레이아웃 설정 화면 (lib/picker.sh). 아무것도 열지 않는다. enter 는 이 피커 동안만 쓰기(제목에
 #                     layout: 이름), alt-enter 는 기본값으로 저장(세션이 저장소면 이 저장소 / 전역 가운데 고른다)
@@ -49,7 +51,7 @@
 #   alt-p             미리보기 오른쪽 → 아래 → 숨김
 #   alt-h             키 안내를 미리보기 자리에
 #   esc               닫기. ctrl-c 도 닫기
-# 겹쳐 뜨는 목록(만들기 확인, 정리, 레이아웃, 위치)에서 esc 는 한 단계 뒤로 간다. 실제로 일을 하는 것은 마지막에 고를 때뿐이고,
+# 겹쳐 뜨는 목록(확인, 정리, 레이아웃 설정, 위치)에서 esc 는 한 단계 뒤로 간다. 실제로 일을 하는 것은 마지막에 고를 때뿐이고,
 # 그 전에는 몇 단계를 들어갔든 esc 로 되돌아올 수 있다 (메인 목록의 검색어·커서·선택은 그대로). 푸터는 묻지 않는다: 안내·판정·진행·결과만
 #
 # worktree 모드 목록: 워크트리(열린 윈도우 ●N → 최근 고른 것 ◷ → 나머지, 메인 체크아웃 포함) → 로컬 브랜치(최근 커밋 순)
@@ -103,7 +105,7 @@ esac
 
 LAYOUT=""                                  # --layout 으로 명시한 값. 비어 있으면 resolve_layout (저장소 설정 → 전역 → plain)
 BASE=""                                    # --base. 비어 있으면 default_base
-CREATE_FROM=""                             # 만들기 확인 목록에서 고른 시작 ref (원격 쪽 베이스). 비어 있으면 base
+CREATE_FROM=""                             # 확인 목록에서 고른 시작 ref (원격 쪽 베이스). 비어 있으면 base
 SESSION="${TMUX_WORKTREE_SESSION:-}"       # -t
 
 # 빠른 길: 키마다(change) · 검색마다(result) 도는 콜백과 고르기(enter)는 여기서 끝낸다. 아래의 1500줄과 layout.sh·dirs.sh 를 bash 가 읽지도
@@ -113,6 +115,7 @@ if [ "${1:-}" = --on ]; then
     change) picker_ctx; on_change || true; exit 0 ;;
     result) picker_ctx; on_result || true; exit 0 ;;
     enter)  picker_ctx; on_enter "${3:-}" "${4:-}" "${5:-}" || true; exit 0 ;;   # double-click 도 같은 콜백이다
+    confirm-pick) on_confirm_pick "${3:-}" || true; exit 0 ;;                    # 확인 목록의 enter (lib/picker.sh). 상태만 쓴다
   esac
 fi
 
@@ -466,9 +469,10 @@ help_keys() {
 ${B}prefix W: open a window in this session${R}
 
 enter         go to the item's window (created if missing)
-alt-enter     worktree: new branch + worktree from the typed name
-                then pick where it starts: the local base branch
-                or its remote side (origin/…)
+alt-enter     worktree: the typed name. A list opens first and says
+                what it will be: a new branch (pick where it starts:
+                the local base or its remote side), a worktree for
+                an existing branch, or a window that already exists
               subdirectory / directory: new directory → pick a location
 alt-l         layout settings (opens nothing)
                 enter use for this picker · alt-enter save as default
@@ -486,13 +490,15 @@ esc           close
 ctrl-c        close
 
 ${B}lists on top${R}
-Create, clean up, layout and location open a list on top.
+Confirm, clean up, layout and location open a list on top.
 esc goes back one step; nothing happens until the last choice.
 
-${B}create${R}
-Creating a worktree (from a branch, a remote branch or a new name)
-opens a list first. The preview shows the branch, the path and
-the layout.
+${B}confirm${R}
+enter opens what you picked; alt-enter opens what you typed.
+Anything that stays on disk (a worktree, a branch) passes one list
+first: "create …" or "back". The preview shows the branch, the
+path, the layout and the setup command. Opening a window that
+needs nothing new is immediate.
 
 ${B}layout${R}
 alt-l opens the layout settings. The layout applies to windows
@@ -529,7 +535,7 @@ EOF
 
 # --- 콜백 (fzf 가 이벤트마다 부른다. 액션 한 줄을 출력한다) -----------------------------
 # 상태 키: mode, root(세션 디렉토리), target("<종류>US<경로>US<브랜치>" 지금 다룰 대상), help,
-#   create_choice·create_from(만들기 확인 목록. create_from 은 새 브랜치를 가를 원격 쪽 ref), 그리고 lib 의 name, near, loc, layout, layout_repo.
+#   그리고 lib 의 confirm_pick(확인 목록에서 고른 행), name, near, loc, layout, layout_repo.
 #   decision 은 fzf 를 끝낼 때의 결정.
 # alt-l: 레이아웃 설정 화면 (lib/picker.sh). 아무것도 열지 않는다. 기본값을 저장할 수 있는 저장소는 세션의 저장소다
 on_layout() {
@@ -538,21 +544,23 @@ on_layout() {
   printf 'execute(%s --choose-layout)+transform(%s --on after-layout)' "$SELF" "$SELF"
 }
 main_label() { st_get session; printf ' open window · %s%s ' "${SESSION:-$ST}" "$(layout_label)"; }   # 메인 목록의 제목
-on_create() {  # alt-enter. worktree: 친 이름으로 새 브랜치(확인 목록). 디렉토리: 경로면 그 자리에, 이름이면 위치 피커
+on_create() {  # alt-enter. worktree: 친 이름(늘 확인 목록을 거친다). 디렉토리: 경로면 그 자리에, 이름이면 위치 피커
   local q=${FZF_QUERY:-} path branch flags
   busy && return
   cur_mode; st_del loc
   if [ -z "$q" ]; then nope "${Y}type a name first${R}"; return; fi
   if [ "$MODE" = worktree ]; then
     git check-ref-format --branch "$q" >/dev/null 2>&1 || { nope "${Y}not a valid branch name: $q${R}"; return; }
-    while IFS=$'\t' read -r path branch flags; do   # 이미 있는 이름이면 그 행처럼
+    # 친 이름이 이미 있는 것이면 그 행과 같은 일을 하되, 확인 목록이 "이미 있다" 고 알린다 (푸터는 저장소를 보지 않고
+    # "create branch … from main" 이라고만 말한다). 워크트리가 이미 있으면 만들 것이 없지만 그것도 알린다: open window / back
+    while IFS=$'\t' read -r path branch flags; do
       [ "$branch" = "$q" ] || continue
-      case " $flags " in *" prunable "*) worktree_target prunable "$path" "$q" ;; *) decide worktree "$path" "$q" ;; esac
+      case " $flags " in *" prunable "*) confirm_target prunable "$path" "$q" typed ;; *) confirm_target worktree "$path" "$q" typed ;; esac
       return
     done <<< "$WT_LIST"
-    if git show-ref -q --verify "refs/heads/$q"; then worktree_target branch "" "$q"; return; fi
-    if git show-ref -q --verify "refs/remotes/origin/$q"; then worktree_target remote "origin/$q" "$q"; return; fi
-    confirm_create new "" "$q"
+    if git show-ref -q --verify "refs/heads/$q"; then confirm_target branch "" "$q" typed; return; fi
+    if git show-ref -q --verify "refs/remotes/origin/$q"; then confirm_target remote "origin/$q" "$q" typed; return; fi
+    confirm_target new "" "$q"
     return
   fi
   if pathish "$q"; then
@@ -886,42 +894,46 @@ apply_decision() {
   hist_record "$TMUX_DEV_WINDOWS" "$TARGET" "$HISTORY_MAX"   # 피커로 연 것만 기록한다 (셸 호출은 기록하지 않는다)
 }
 
-# --- 만들기 확인 목록 (만들어야 하는 행의 enter, worktree 모드의 alt-enter 로 겹쳐 뜬다) ------------------
-# 행: create. 미리보기가 만들 것을 보여 준다 (레이아웃은 설정이라 여기서 고르지 않는다. 메인 목록의 alt-l).
-# 새 브랜치(new)는 어디서 가를지도 여기서 고른다: create from <베이스>(로컬, 첫 행 = 기본) / create from <원격 쪽>
-# (행 id create-remote. base_remote 가 있을 때만). 고른 ref 는 상태 create_from → 결정의 여덟째 칸 → CREATE_FROM.
-# 상태 base 는 건드리지 않는다: 마커·머지 판정·"베이스 브랜치는 정리하지 않는다" 가 모두 그 값을 읽는다.
+# --- 확인 목록의 내용 (목록 자체는 lib/picker.sh 의 choose_confirm_step) ------------------------------
+# 언제 뜨나: 워크트리를 만들어야 하는 행의 enter(브랜치, 원격 브랜치, 사라진 워크트리), 그리고 worktree 모드의 alt-enter 는 늘.
+# 대상은 상태 target "<종류>US<경로>US<브랜치>US<typed 또는 빈 값>". 행의 id:
+#   create         만든다 (새 브랜치면 로컬 베이스에서)
+#   create-remote  새 브랜치를 베이스의 원격 쪽에서 (base_remote 가 있을 때만 나온다)
+#   open           이미 있는 워크트리의 창으로 (alt-enter 로 친 이름에 워크트리가 있을 때)
+# 새 브랜치를 어디서 가를지는 이 목록의 행이다: 시작점마다 한 행이고, 그것이 확인을 겸한다. 고른 것이 create-remote 면
+# after-confirm 이 그때의 base_remote 를 결정의 일곱째 칸에 싣는다 (→ CREATE_FROM). 상태 base 는 건드리지 않는다: 마커·머지
+# 판정·"베이스 브랜치는 정리하지 않는다" 가 모두 그 값을 읽는다.
 # 원격 쪽이 최신인지는 피커가 뜰 때 도는 백그라운드 fetch 에 달렸다. 만들기 전에 따로 fetch 하지 않는다 (행·미리보기가 차이를 보인다).
-# esc 는 한 단계 뒤로: 이 목록 → 메인 목록. 고르면 상태 create_choice 를 남기고 끝나며, 메인 목록의
-# after-create 가 결정한다 (만드는 것은 피커가 끝난 뒤 apply_decision). 대상은 상태 target.
-choose_create_step() {
-  local kind path branch title first
-  st_get target; IFS=$US read -r kind path branch <<< "$ST"
-  case $kind in
-    new)      title=" new branch '$branch' ";        first="create from $(base)" ;;
-    branch)   title=" worktree for '$branch' ";      first="create worktree" ;;
-    remote)   title=" track $path ";                 first="create $branch tracking $path" ;;
-    prunable) title=" recreate worktree '$branch' "; first="recreate worktree" ;;
-    *) return 0 ;;
+# 레이아웃은 여기서 고르지 않는다 (설정이다. 메인 목록의 alt-l). 미리보기의 layout 줄이 쓸 값과 출처를 보인다.
+confirm_title() {
+  local kind path branch via
+  st_get target; IFS=$US read -r kind path branch via <<< "$ST"
+  case $kind:$via in
+    new:*)          printf "new branch '%s'" "$branch" ;;
+    branch:typed)   printf "branch '%s' already exists · no worktree yet" "$branch" ;;
+    branch:*)       printf "'%s' has no worktree yet" "$branch" ;;
+    remote:typed)   printf "'%s' already exists on the remote (%s)" "$branch" "$path" ;;
+    remote:*)       printf "'%s' is only on the remote (%s)" "$branch" "$path" ;;
+    prunable:*)     if no_branch "$branch"; then printf 'missing worktree'; else printf "the worktree of '%s' is missing" "$branch"; fi ;;
+    worktree:*)     printf "'%s' already has a worktree" "$branch" ;;
   esac
-  local rows remote
-  rows=$(printf '%s\t%s' "$first" create)
-  if [ "$kind" = new ]; then
-    remote=$(base_remote)
-    [ -n "$remote" ] && rows+=$(printf '\n%s\t%s' "create from $remote ${D}· $(base_gap "$remote")${R}" create-remote)
-  fi
-  if [ "$kind" = prunable ] && no_branch "$branch"; then   # 브랜치가 없으면 기록만 지운다 (open_target 이 prune 뒤 끝난다)
-    title=" missing worktree "; rows=$(printf '%s\t%s' "prune the missing worktree ${D}· no branch to recreate${R}" create)
-  fi
-  style_opts
-  fzf --ansi --delimiter '\t' --with-nth 1 --no-sort "${STYLE[@]}" --border-label "$title" \
-      --prompt 'create> ' --footer "${D}enter choose · esc back${R}" --footer-border line \
-      --preview "$SELF --create-preview {2}" --preview-window 'right,55%,border-left' \
-      --bind 'esc:abort' \
-      --bind "enter:transform($SELF --on create-pick {2})" \
-      --bind "double-click:transform($SELF --on create-pick {2})" \
-      --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,55%,border-left)' \
-      < <(printf '%s\n' "$rows") > /dev/null || true
+}
+confirm_rows() {  # "<표시>\t<id>" 줄들 (back 은 lib 이 붙인다)
+  local kind path branch via remote
+  st_get target; IFS=$US read -r kind path branch via <<< "$ST"
+  case $kind in
+    new)
+      printf '%s\t%s\n' "create from $(base)" create
+      remote=$(base_remote)
+      [ -n "$remote" ] && printf '%s\t%s\n' "create from $remote ${D}· $(base_gap "$remote")${R}" create-remote ;;
+    branch)   printf '%s\t%s\n' "create worktree" create ;;
+    remote)   printf '%s\t%s\n' "create $branch tracking $path" create ;;
+    prunable) # 브랜치가 없으면(detached 였다) 기록만 지운다 (open_target 이 prune 뒤 끝난다)
+      if no_branch "$branch"; then printf '%s\t%s\n' "prune the missing worktree ${D}· no branch to recreate${R}" create
+      else printf '%s\t%s\n' "recreate worktree" create; fi ;;
+    worktree) printf '%s\t%s\n' "open window" open ;;
+  esac
+  return 0
 }
 # 베이스의 원격 쪽: 로컬 베이스 브랜치의 업스트림, 없으면 origin/<베이스>. 머지 판정의 기준(judge_ref)과 같은 방식으로 찾는다.
 # 그런 원격 브랜치가 없거나 베이스가 로컬 브랜치가 아니면(--base origin/x, HEAD) 빈 값 = 고를 것이 없다
@@ -950,9 +962,18 @@ base_gap() {
 # 지금 규칙의 경로에 다시 만든다 (open_target 이 prune 뒤 branch 로 바꿔 add_worktree). 예전 경로는 미리보기에 따로 보인다
 create_dir() { wt_dir "$3"; }   # $1 종류 $2 경로 $3 브랜치
 no_branch() { case $1 in ""|"(detached "*) return 0 ;; esac; return 1; }   # 사라진 워크트리가 detached 였으면 다시 만들 브랜치가 없다
-create_preview() {  # $1 create | create-remote
-  local kind path branch setup from remote
-  st_get target; IFS=$US read -r kind path branch <<< "$ST"
+confirm_preview() {  # $1 create | create-remote | open | back
+  local kind path branch via setup from remote
+  [ "${1:-}" = back ] && { confirm_back_preview; return 0; }
+  st_get target; IFS=$US read -r kind path branch via <<< "$ST"
+  if [ "$kind" = worktree ]; then   # 만들 것이 없다: 메인 목록의 그 행과 같은 미리보기
+    echo "${D}nothing to create: the window opens${R}"; echo
+    preview worktree "$path" "$branch"; return 0
+  fi
+  # 맨 위에 무엇이 디스크에 남는지부터 말한다 (이 목록이 뜨는 이유다. 좁은 미리보기에서 줄 끝은 잘린다)
+  local what="a worktree"
+  case $kind in new) what="a branch and a worktree" ;; remote) what="a tracking branch and a worktree" ;; esac
+  if ! { [ "$kind" = prunable ] && no_branch "$branch"; }; then echo "${B}creates $what${R} ${D}· a new directory on disk${R}"; echo; fi
   case $kind in
     new)      from=$(base); remote=$(base_remote)
               [ "$1" = create-remote ] && [ -n "$remote" ] && from=$remote
@@ -975,21 +996,18 @@ create_preview() {  # $1 create | create-remote
   esac
   return 0
 }
-on_create_pick() {  # 확인 목록의 enter. $1 create | create-remote
-  local r
-  case ${1:-} in
-    create) st_del create_from; st_set create_choice 1; printf 'accept' ;;
-    create-remote)
-      r=$(base_remote); [ -n "$r" ] || { printf 'bell'; return; }
-      st_set create_from "$r"; st_set create_choice 1; printf 'accept' ;;
+on_after_confirm() {  # 메인 목록: 확인 목록에서 골랐으면 결정, esc·back 이면 그대로 (검색어·커서·선택이 남아 있다)
+  local k p b _via pick from=""
+  st_get confirm_pick; pick=$ST; [ -n "$pick" ] || return 0; st_del confirm_pick
+  st_get target; IFS=$US read -r k p b _via <<< "$ST"
+  case $pick:$k in
+    open:worktree) decide worktree "$p" "$b" ;;
+    create-remote:new)   # 그사이 원격 쪽이 사라졌으면(fetch --prune) 만들지 않는다
+      from=$(base_remote); [ -n "$from" ] || { nope "${Y}the remote side of $(base) is gone${R}"; return; }
+      decide new "$p" "$b" "" "" "$from" ;;
+    create:new|create:branch|create:remote|create:prunable) decide "$k" "$p" "$b" ;;
     *) printf 'bell' ;;
   esac
-}
-on_after_create() {  # 메인 목록: 확인 목록에서 골랐으면 결정, esc 면 그대로 (검색어·커서·선택이 남아 있다)
-  local k p b; st_get create_choice; [ -n "$ST" ] || return 0; st_del create_choice
-  st_get target; IFS=$US read -r k p b <<< "$ST"
-  local from=""; [ "$k" = new ] && { st_get create_from; from=$ST; }
-  decide "$k" "$p" "$b" "" "" "$from"
 }
 
 # --- 정리 (ctrl-x) -------------------------------------------------------------------
@@ -1599,7 +1617,7 @@ while [ $# -gt 0 ]; do
         layout-after-scope) on_layout_after_scope || true ;; layout-scope-pick) on_layout_scope_pick "${3:-}" || true ;;
         create) on_create "${3:-}" || true ;; after-location) on_after_location || true ;;
         loc-enter) on_loc_enter "${3:-}" || true ;;
-        after-create) on_after_create || true ;; create-pick) on_create_pick "${3:-}" || true ;;
+        after-confirm) on_after_confirm || true ;; confirm-pick) on_confirm_pick "${3:-}" || true ;;
         change) on_change || true ;; result) on_result || true ;;
         mode) on_mode "${3:-next}" || true ;; tab-click) on_tab_click || true ;; marks) on_marks || true ;;
         refresh) on_refresh || true ;; cleanup) on_cleanup "${3:-}" "${4:-}" "${5:-}" "${6:-}" || true ;;
@@ -1616,8 +1634,8 @@ while [ $# -gt 0 ]; do
     --choose-layout)   in_session_dir; choose_layout_step; exit 0 ;;
     --choose-layout-scope) in_session_dir; choose_layout_scope_step; exit 0 ;;
     --layout-preview)  in_session_dir; layout_preview "${2:-}"; exit 0 ;;
-    --choose-create)   in_session_dir; choose_create_step; exit 0 ;;
-    --create-preview)  in_session_dir; create_preview "${2:-create}"; exit 0 ;;
+    --choose-confirm)  in_session_dir; choose_confirm_step; exit 0 ;;
+    --confirm-preview) in_session_dir; confirm_preview "${2:-create}"; exit 0 ;;
     --choose-cleanup)  in_session_dir; choose_cleanup_step; exit 0 ;;
     --cleanup-preview) in_session_dir; cleanup_preview "${2:-clean}"; exit 0 ;;
     --choose-location) in_session_dir; cur_mode; apply_scope "$MODE"; choose_location_step; exit 0 ;;

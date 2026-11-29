@@ -92,17 +92,18 @@ decide() {  # $1 종류 $2 경로 $3 브랜치 [$4 만들기 dir] [$5 위치 피
   st_set decision "$1$US$2$US$3$US$ST$US${4:-}$US${5:-}$US${6:-}"
   printf 'accept'
 }
-# 만들어야 하는 것은 만들기 확인 목록을 겹쳐 띄운다. 거기서 고르면 after-create 가 결정하고, esc 면 메인 목록이 그대로 남는다
-# create_from(새 브랜치를 가를 ref)도 여기서 지운다: 피커는 esc 뒤에도 열려 있어 앞에서 고른 값이 다음 만들기에 묻어 간다
-confirm_create() {  # $1 종류 $2 경로 $3 브랜치
-  st_set target "$1$US$2$US$3"; st_del create_choice create_from
-  printf 'execute(%s --choose-create)+transform(%s --on after-create)' "$SELF" "$SELF"
+# 워크트리를 만들어야 하는 것, 그리고 alt-enter 로 친 이름은 확인 목록을 겹쳐 띄운다 (lib/picker.sh). 거기서 고르면
+# after-confirm 이 결정하고, esc·back 이면 메인 목록이 그대로 남는다.
+# $4 는 어떻게 왔나: typed = alt-enter 로 친 이름이 이미 있는 것이었다 (제목이 "이미 있다" 고 알린다), 없으면 행을 골랐다
+confirm_target() {  # $1 종류 $2 경로 $3 브랜치 [$4 typed]
+  st_set target "$1$US$2$US$3$US${4:-}"
+  confirm_open
 }
-# worktree 모드의 행을 대상으로: 바로 열 것이면 결정, 만들어야 하면 확인 목록
+# worktree 모드의 행을 대상으로: 워크트리가 있으면 바로 연다(디스크에 남는 것이 없다). 만들어야 하면 확인 목록
 worktree_target() {  # $1 종류 $2 경로 $3 브랜치
   case $1 in
     worktree) decide worktree "$2" "$3" ;;
-    prunable|branch|remote) confirm_create "$1" "$2" "$3" ;;
+    prunable|branch|remote) confirm_target "$1" "$2" "$3" ;;
     *) printf 'bell' ;;
   esac
 }

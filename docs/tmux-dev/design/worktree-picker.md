@@ -82,27 +82,40 @@ tmux 세션 (세션 디렉토리 = session_path)
 | 워크트리, 창 열림 | 그 창으로 | 정리: 창 → 워크트리 → 백업 → 브랜치 |
 | 워크트리, 창 없음 | 창 만들기 | 정리 (창 단계 없음) |
 | 메인 체크아웃 | 메인 창으로 (없으면 만들기) | 하지 않음 |
-| missing | **만들기 목록** → prune 후 다시 만들기 | prune → 백업 → 브랜치 |
-| 로컬 브랜치 | **만들기 목록** → 워크트리 + 창 | 백업 → 브랜치 |
-| 원격 브랜치 | **만들기 목록** → 추적 브랜치 + 워크트리 + 창 | 하지 않음 |
-| alt-enter (친 이름) | **만들기 목록** → 베이스에서 새 브랜치 + 워크트리 + 창 | – |
+| missing | **확인 목록** → prune 후 다시 만들기 | prune → 백업 → 브랜치 |
+| 로컬 브랜치 | **확인 목록** → 워크트리 + 창 | 백업 → 브랜치 |
+| 원격 브랜치 | **확인 목록** → 추적 브랜치 + 워크트리 + 창 | 하지 않음 |
+| alt-enter (친 이름) | **확인 목록** (늘) → 새 이름: 새 브랜치 + 워크트리 + 창 · 있는 브랜치: 워크트리 + 창 · 워크트리가 있다: 그 창 | – |
 
 `alt-l` 은 어느 행에서든 레이아웃 설정 화면을 연다. 행을 열지 않는다 (session-picker.md "레이아웃은 설정이다").
 
-**만들기는 언제나 겹쳐 뜬 만들기 목록에서 고른다** (session-picker.md 의 "고르는 것은 겹쳐 뜨는 목록에서, 푸터는 묻지 않는다").
+**디스크에 무언가 남는 동작은 확인 목록을 한 번 거친다** (session-picker.md 의 "확인 목록". 목록은 `lib/picker.sh` 의
+`choose_confirm_step`, 내용은 이 스크립트의 `confirm_title`·`confirm_rows`·`confirm_preview`).
 
 ```
-메인 목록 ──enter / alt-enter──▶ ┌ new branch 'foo' ──────┐   미리보기: branch ← base, worktree 경로,
-                                 │ > create from main     │            layout(기본값), setup, (있는 브랜치면) 커밋
-                                 │   create from origin/… │  ← 새 브랜치이고 베이스의 원격 쪽이 있을 때만
-                                 └ esc back ──────────────┘
-                                   │ esc → 메인 목록 (검색어·커서·선택 그대로)
+워크트리가 없는 브랜치 행의 enter          alt-enter 로 친 새 이름                    alt-enter 로 친, 워크트리가 있는 이름
+┌ 'topic' has no worktree yet ─┐          ┌ new branch 'foo' ───────────────┐        ┌ 'topic' already has a worktree ─┐
+│ > create worktree            │          │ > create from main              │        │ > open window                   │
+│   back · do nothing          │          │   create from origin/main · …   │        │   back · do nothing             │
+└ enter choose · esc back ─────┘          │   back · do nothing             │        └ enter choose · esc back ────────┘
+                                          └ enter choose · esc back ────────┘
+미리보기: 디스크에 남는 것(creates a worktree · a new directory on disk) · branch · worktree 경로 · layout · setup · 커밋
 ```
 
-- `execute(--choose-create)` → 상태 `create_choice` → 메인 목록의 `transform(--on after-create)` 가 `decide`. 대상은 상태 `target`.
+- **enter 는 고른 것, alt-enter 는 친 것.** 워크트리가 이미 있는 행의 enter 는 바로 연다(창은 tmux 안의 것이다). 워크트리를
+  만들어야 하는 행의 enter 만 확인 목록을 만난다. 무심코 누른 enter 가 디렉토리를 만들고 setup 을 돌리지 않게 하는 장치다.
+- **alt-enter 는 늘 거친다.** 친 이름이 새 것인지, 이미 있는 브랜치인지, 워크트리까지 있는지는 저장소를 봐야 알고, 메인 목록의
+  푸터는 저장소를 보지 않고(키마다 git 을 띄우지 않으려고) "create branch 'x' from main" 이라고만 말한다. 그래서 확인 목록의
+  제목이 실제로 일어날 일을 알린다(`already exists` …). 2026-11-29 까지는 워크트리가 있는 이름이면 말없이 그 창으로 갔다.
+- **행은 할 수 있는 일들과 맨 끝의 `back`.** 대개 하나이고, 새 브랜치는 시작점마다 하나다(그것이 확인을 겸한다). `back` 은
+  esc 와 같다: 한 행짜리 목록이 "확인" 으로 읽히게 하는 행이다. 첫 행은 하는 쪽이다: 워크트리 만들기는 `ctrl-x` → `enter` 로
+  경고 없이 되돌릴 수 있어서(빈 브랜치는 `new` 로 판정된다) 안전한 행을 위에 두는 규칙의 대상이 아니다(사용자 확인).
+- `confirm_open` 이 `execute(--choose-confirm)+transform(--on after-confirm)` 을 낸다. 고른 행의 id 는 상태 `confirm_pick`
+  (create · create-remote · open), 대상은 상태 `target`(넷째 칸이 `typed` 면 alt-enter 로 친 이름). `after-confirm` 이 `decide`.
 - 레이아웃은 이 목록에서 고르지 않는다. 미리보기의 `layout` 줄이 쓸 값과 출처를 보여 줄 뿐이다(`this time` 이면 이 피커에서
   `alt-l` 로 고른 것). 2026-11-29 까지는 `create with layout…` 행과 `alt-l` 이 있었다.
-- 제목이 할 일을 말한다: `new branch 'x'` · `worktree for 'x'` · `track origin/x` · `recreate worktree 'x'`.
+- 제목이 상황을 말한다: `new branch 'x'` · `'x' has no worktree yet` · `'x' is only on the remote (origin/x)` ·
+  `the worktree of 'x' is missing` · (친 이름) `branch 'x' already exists · no worktree yet` · `'x' already has a worktree`.
 - **새 브랜치를 어디서 가를지 (2026-11-29).** 기본은 그대로 로컬 베이스다(첫 행 `create from main`). 그 아래에
   `create from origin/main · 2 ahead of main` 처럼 베이스의 원격 쪽 행을 둔다. 로컬 main 을 pull 하지 않은 채 최신에서
   시작하고 싶을 때, 반대로 로컬에 아직 푸시하지 않은 커밋이 있어 그것을 빼고 시작하고 싶을 때 쓴다.
@@ -111,9 +124,10 @@ tmux 세션 (세션 디렉토리 = session_path)
   - 행 뒤와 미리보기에 로컬과의 차이를 붙인다(`same commit as main` · `N ahead of main` · `N behind main`). 원격 쪽이
     최신인지는 피커가 뜰 때 도는 백그라운드 fetch 에 달렸다. 만들기 전에 따로 fetch 하지 않는다: 고른 뒤에 기다리게 하지
     않고, 차이를 보여 고르는 사람이 판단하게 한다.
-  - 고른 ref 는 상태 `create_from` → 결정의 여덟째 칸 → `CREATE_FROM` 으로 간다. **상태 `base` 는 바꾸지 않는다**: 마커,
-    머지 판정, "베이스 브랜치는 정리하지 않는다" 가 모두 그 값을 읽는다. `confirm_create` 가 `create_from` 을 지우므로
-    앞에서 고른 값이 다음 만들기에 묻어 가지 않는다.
+  - 원격 쪽 행(id `create-remote`)을 고르면 `after-confirm` 이 그때의 `base_remote` 를 결정의 일곱째 칸에 싣고, 그것이
+    `CREATE_FROM` 이 된다. **상태 `base` 는 바꾸지 않는다**: 마커, 머지 판정, "베이스 브랜치는 정리하지 않는다" 가 모두 그 값을
+    읽는다. 고른 것은 상태 `confirm_pick` 하나뿐이고 `after-confirm` 이 읽으면서 지우므로, 앞에서 고른 값이 다음에 묻어 가지 않는다.
+  - 원격 쪽이 있으면 이 행은 늘 나온다(같은 커밋이어도). "다를 때만" 띄우면 목록의 꼴이 fetch 시점에 따라 달라진다(사용자 확인).
   - 원격 추적 브랜치에서 가를 때는 `--no-track` 을 붙인다. 없으면 git 이 새 브랜치의 업스트림을 `origin/main` 으로 잡아
     (`branch.autoSetupMerge` 기본값) 미리보기가 "in sync with origin/main" 이라 하고 `git pull` 이 main 을 당겨 온다.
     셸의 `--base origin/main` 도 같은 길(`add_new_branch`)이라 같이 고쳐졌다.
@@ -235,7 +249,7 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
   빠져 있어 닫히지 않는다. modal pane 은 `move-pane`·`join-pane` 으로 옮길 수 없다(tmux 3.8 "pane is modal", 시험). 그 창에
   피커만 남으면 피커가 끝날 때 창도 닫히고 tmux 가 다른 창으로 옮겨 준다(시험). 푸터에 "this window closes when you leave the picker".
 - 사라진 워크트리(missing)는 예전에 등록된 경로가 아니라 지금 규칙의 경로(`wt_dir`)에 다시 만든다(`open_target` 이 prune 뒤
-  `add_worktree`). 만들기 목록의 미리보기·레이아웃 제목도 같은 `wt_dir` 을 쓰고, 경로가 다르면 `was at <예전 경로>` 를 따로 보인다.
+  `add_worktree`). 확인 목록의 미리보기도 같은 `wt_dir` 을 쓰고, 경로가 다르면 `was at <예전 경로>` 를 따로 보인다.
   detached 였으면 다시 만들 브랜치가 없어 `prune the missing worktree` 한 행만 있다. (PR #144 리뷰)
 - 닫고 나면 세션에 남는 창이 없을 때는 세션이 끝나지 않도록 세션 디렉토리에 창을 먼저 연다.
 
@@ -315,7 +329,7 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
 | `tmux-dev.layout` | 기본 레이아웃(저장소 값 → 전역 값). 레이아웃 설정 화면의 alt-enter 로 저장한다 |
 
 베이스는 로컬 기본 브랜치(`origin/HEAD` 가 가리키는 이름, 없으면 main → master), 셸에서는 `--base`. 피커에서는 새 브랜치를
-만들 때 만들기 목록에서 베이스의 원격 쪽(`origin/main`)을 고를 수 있다 (그 한 번만. 베이스 자체는 그대로다).
+만들 때 확인 목록에서 베이스의 원격 쪽(`origin/main`)을 고를 수 있다 (그 한 번만. 베이스 자체는 그대로다).
 
 ## 띄우기
 
@@ -363,6 +377,14 @@ prefix S 와 같다 (session-picker.md "띄우기" 절): `run-shell -b "tmux-dev
     푸터의 alt-l 선택지를 그 행으로 옮겼던 것을 뒤집는다(결정 14 의 본뜻인 "esc 는 한 단계씩, 푸터는 묻지 않는다" 는 그대로다).
     시작점(#231)이 같은 목록에 들어오면서 한 목록이 두 가지를 묻게 됐다는 사용자 지적에서 시작했다. 레이아웃은 피커의
     설정이 됐다(session-picker.md "레이아웃은 설정이다").
+17. **확인은 디스크에 남는지가 정한다 (2026-11-29)**: 만들기 목록을 S·W 공용의 확인 목록으로 바꿨다(`lib/picker.sh`). 결정 4
+    "만들기는 먼저 확인한다" 는 "후보가 없으면 Enter = 새 브랜치" 이던 때의 것이고, 그 뒤 alt-enter 가 만들기의 진입이 됐는데도
+    워크트리 만들기 전체에 걸려 있었다. 사용자가 다시 세운 규칙: enter 는 고른 것·alt-enter 는 친 것(키는 대상을 정한다),
+    디스크에 무언가 남는 동작은 어느 키든 겹친 목록을 한 번 거친다, alt-enter 는 있는 것을 열 때도 무엇이 될지 알리고 확인받는다.
+    그래서 워크트리가 있는 이름의 alt-enter 도 목록을 거치게 됐고(`open window` / `back`), 목록에 `back` 행이 생겼다.
+    검토했다가 두지 않은 것: 작은 Yes/No 팝업(fzf 는 `--margin` 으로 작게 그릴 수 있지만 뒤에 메인 목록이 비쳐 보이지 않아 얻는
+    것이 없다. 같은 틀에 두면 미리보기 자리가 생긴다), alt-enter 는 확인 없이 바로 만들기(친 이름이 이미 있는 브랜치일 때 푸터의
+    약속과 결과가 달라진다).
 
 ## 구현 구조와 시험
 

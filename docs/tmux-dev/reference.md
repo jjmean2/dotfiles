@@ -38,8 +38,8 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 
 | 키 | 동작 |
 |---|---|
-| `enter` | 커서 항목을 연다 |
-| `alt-enter` | 친 이름으로 새로 만든다 |
+| `enter` | 고른 것(커서 항목)을 연다 |
+| `alt-enter` | 친 것을 연다. 없으면 만든다 |
 | `alt-l` | 레이아웃 설정 화면. 아무것도 열지 않는다 |
 | `alt-m` / `alt-n` | 다음 / 이전 모드. 맨 위의 모드 이름을 클릭해도 된다 |
 | `alt-p` | 미리보기 위치: 오른쪽 → 아래 → 숨김 |
@@ -62,8 +62,8 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 
 | 키 | 모드 | 동작 |
 |---|---|---|
-| `enter` | 전부 | 커서 항목의 윈도우로. 없으면 만든다. 워크트리를 새로 만들어야 하면 만들기 목록이 먼저 뜬다 |
-| `alt-enter` | `worktree` | 친 이름으로 베이스에서 새 브랜치 + 워크트리 (만들기 목록이 먼저 뜬다) |
+| `enter` | 전부 | 커서 항목의 윈도우로. 창은 바로 만든다. 워크트리를 새로 만들어야 하면 확인 목록이 먼저 뜬다 |
+| `alt-enter` | `worktree` | 친 이름으로. 늘 확인 목록이 먼저 뜬다: 새 이름이면 새 브랜치 + 워크트리, 이미 있는 브랜치면 그 워크트리, 워크트리가 있으면 그 창 |
 | `alt-enter` | `subdirectory`, `directory` | 친 이름으로 새 디렉토리 → 위치 목록 |
 | `ctrl-x` | `worktree` | 커서 항목 정리. 선택이 있으면 선택 전체 |
 | `tab` / `shift-tab` | `worktree` | 선택 / 해제 (정리에만 쓴다) |
@@ -78,7 +78,7 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 |---|---|---|---|---|
 | 레이아웃 설정 | `alt-l` | 이 피커 동안 이 레이아웃을 쓴다 | 기본값으로 저장 (저장소 / 전역) | 돌아가기 |
 | 위치 | `alt-enter` | 여기에 만들고 열기 | – | 돌아가기 |
-| 만들기 (prefix W) | 만들어야 하는 행의 `enter`, `worktree` 모드의 `alt-enter` | 고른 행대로 만든다 | – | 돌아가기 |
+| 확인 | 디스크에 무언가 남는 `enter`(워크트리를 만들어야 하는 행), `worktree` 모드의 `alt-enter` | 고른 행대로 한다 (`back` 은 돌아가기) | – | 돌아가기 |
 | 정리 | `ctrl-x` | 고른 방법으로 정리 | – | 돌아가기 |
 
 목록 하나는 한 가지만 묻는다. 레이아웃은 어느 목록에서도 묻지 않는다: 메인 목록의 `alt-l` 로 따로 정한다.
@@ -93,9 +93,20 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 `●` 는 지금 쓰는 것, `default ·` 는 기본값인 레이아웃이다. `alt-enter` 는 커서의 레이아웃을 기본값으로 저장한다. 저장소가 있으면
 `this repository` / `global` 가운데 고르고, 없으면 전역에 저장한다. 저장해도 이번에 쓸 레이아웃은 바뀌지 않는다.
 
-만들기 목록의 미리보기에 만들 브랜치(새로 / 있는 것 / 추적), 워크트리 경로, 레이아웃, setup 명령이 나온다.
+확인 목록 (prefix W, `worktree` 모드). 디스크에 무언가 남는 동작은 실행 전에 이 목록을 한 번 거친다. 제목이 상황을 말하고,
+미리보기에 디스크에 남는 것(브랜치, 워크트리 경로), 레이아웃, setup 명령이 나온다. 맨 끝 행은 늘 `back` 이다.
 
-새 브랜치(`alt-enter`)의 만들기 목록에는 시작점이 행으로 나온다.
+| 어떻게 왔나 | 제목 | 행 |
+|---|---|---|
+| 로컬 브랜치 행의 `enter` | `'x' has no worktree yet` | `create worktree` |
+| 원격 브랜치 행의 `enter` | `'x' is only on the remote (origin/x)` | `create x tracking origin/x` |
+| missing 행의 `enter` | `the worktree of 'x' is missing` | `recreate worktree` (detached 였으면 `prune the missing worktree`) |
+| `alt-enter`, 새 이름 | `new branch 'x'` | `create from main`, `create from origin/main · …` |
+| `alt-enter`, 이미 있는 브랜치 | `branch 'x' already exists · no worktree yet` | `create worktree` |
+| `alt-enter`, 원격에만 있는 브랜치 | `'x' already exists on the remote (origin/x)` | `create x tracking origin/x` |
+| `alt-enter`, 워크트리가 있는 이름 | `'x' already has a worktree` | `open window` (만드는 것이 없다) |
+
+새 브랜치의 시작점:
 
 | 행 | 새 브랜치가 갈라지는 곳 |
 |---|---|

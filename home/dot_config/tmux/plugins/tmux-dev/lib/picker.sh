@@ -9,10 +9,13 @@
 #   - 화면 모양 (picker_tabs, style_opts: tmux 의 떠 있는 창 테두리와 같은 fzf 테두리)
 #   - 실행 화면 (frame_on, frame_title, frame_hold: 피커가 끝난 뒤 같은 패널에 tmux 테두리. 실패하면 붙잡는다)
 #   - 알림함과 결과 시트 (notice_*: 요청과 다르게 끝난 일을 겹쳐 뜨는 목록으로. docs/tmux-dev/design/feedback.md)
-#   - 겹쳐 뜨는 목록: 위치 피커(choose_location_step, alt-enter 로 새로 만들 때)와 레이아웃 설정 화면(choose_layout_step, alt-l)
+#   - 겹쳐 뜨는 목록: 확인 목록(choose_confirm_step), 위치 피커(choose_location_step, alt-enter 로 새로 만들 때),
+#     레이아웃 설정 화면(choose_layout_step, alt-l)
 # 을 둔다. 겹쳐 뜨는 목록의 콜백은 부른 쪽 스크립트($SELF)의 인자 처리로 돌아온다. 그래서 그 스크립트는 다음을 이 lib 의
 # 함수로 넘겨야 한다 (picker_dispatch 가 한꺼번에 받는다):
 #   --on loc-enter <경로> → on_loc_enter   --choose-location → choose_location_step   --loc-preview <경로> → loc_preview
+#   --on confirm-pick <id> → on_confirm_pick   --choose-confirm → choose_confirm_step
+#   (확인 목록의 내용은 부른 쪽이 정의한다: confirm_title, confirm_rows, confirm_preview <id>, on_after_confirm)
 #   --on layout-pick|layout-save|layout-after-scope|layout-scope-pick|after-layout → on_layout_*
 #   --choose-layout → choose_layout_step   --choose-layout-scope → choose_layout_scope_step   --layout-preview <이름> → layout_preview
 #   --notice-sheet → notice_sheet   --notice-preview <파일> → notice_preview   --notice-pick <세션> <경로> → notice_pick
@@ -318,6 +321,32 @@ search_action() {  # 경로 모양 검색어 → 경로 접두 일치. /Users/<�
   q=${q// /\\ }
   printf 'search:^%s' "$q"    # search: 꼴은 액션 줄의 맨 끝이어야 한다
 }
+
+# --- 확인 목록 (실행 전에 한 번 겹쳐 뜬다) ----------------------------------------------
+# 규칙 (session-picker.md "확인 목록"):
+#   - 키는 대상을 정한다: enter 는 고른 항목, alt-enter 는 친 것.
+#   - 디스크에 무언가 남는 동작(디렉토리·저장소·워크트리·브랜치)은 어느 키로 왔든 실행 전에 겹친 목록을 정확히 한 번 거친다.
+#     물을 것이 있으면(위치) 그 목록이 확인을 겸하고, 없으면 이 목록이 뜬다. 두 번 묻지 않는다.
+#   - alt-enter 는 늘 한 번 거친다. 친 것은 이미 있을 수도, 새로 만들어야 할 수도 있어서 무슨 일이 일어날지 먼저 보인다.
+# 행은 "할 수 있는 일" 들(대개 하나, 새 브랜치는 시작점마다 하나)과 맨 끝의 back. 제목이 상황을, 미리보기가 만들 것을 말한다.
+# 고르는 행이 할 일을 다 말하므로 고르는 것이 곧 확인이다 ("정말요?" 를 다시 묻지 않는다). esc 와 back 은 한 단계 뒤로.
+# 부른 쪽이 정의한다: confirm_title · confirm_rows("<표시>\t<id>" 줄들. back 은 여기서 붙인다) · confirm_preview <id> ·
+#   on_after_confirm(메인 목록으로 돌아왔을 때. 상태 confirm_pick 이 있으면 결정한다)
+# 상태: target(대상. 부른 쪽이 쓴다) · confirm_pick(고른 행의 id. esc·back 이면 없다)
+confirm_open() { st_del confirm_pick; printf 'execute(%s --choose-confirm)+transform(%s --on after-confirm)' "$SELF" "$SELF"; }
+choose_confirm_step() {  # execute 안에서 돈다
+  style_opts
+  fzf --ansi --delimiter '\t' --with-nth 1 --no-sort "${STYLE[@]}" --border-label " $(confirm_title) " \
+      --prompt 'confirm> ' --footer "${D}enter choose · esc back${R}" --footer-border line \
+      --preview "$SELF --confirm-preview {2}" --preview-window 'right,55%,border-left' \
+      --bind 'esc:abort' \
+      --bind "enter:transform($SELF --on confirm-pick {2})" \
+      --bind "double-click:transform($SELF --on confirm-pick {2})" \
+      --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,55%,border-left)' \
+      < <(confirm_rows; printf '%s\t%s\n' "back ${D}· do nothing${R}" back) > /dev/null || true
+}
+on_confirm_pick() { case ${1:-} in ''|back) printf 'abort' ;; *) st_set confirm_pick "$1"; printf 'accept' ;; esac; }
+confirm_back_preview() { echo "${D}nothing happens: back to the list (esc does the same)${R}"; }
 
 # --- 레이아웃 설정 화면 (메인 목록의 alt-l 로 겹쳐 뜬다) ----------------------------------
 # 레이아웃은 동작이 아니라 설정이다 (session-picker.md "레이아웃은 설정이다"). 이 화면은 아무것도 열지 않는다:
