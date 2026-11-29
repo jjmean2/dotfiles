@@ -52,7 +52,7 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 | 키 | 동작 |
 |---|---|
 | `enter` | 커서 항목의 세션으로 (없으면 만든다). 걸리는 항목이 없으면 벨과 안내. 경로를 쳤고 그 경로가 있으면 연다 |
-| `alt-enter` | 친 이름으로 새 디렉토리(`repository` 모드는 `git init` 까지) → [위치 목록](#겹쳐-뜨는-목록). 경로를 쳤으면 그 자리에 바로 |
+| `alt-enter` | 친 것으로. 이름이면 새 디렉토리(`repository` 모드는 `git init` 까지) → [위치 목록](#겹쳐-뜨는-목록). 경로면 [확인 목록](#겹쳐-뜨는-목록): 없으면 `create <경로>`, 이미 있으면 `open <경로>` |
 | `ctrl-]` | 커서 항목의 경로를 검색어에 채운다 |
 | 더블클릭 | `enter` 와 같다 |
 
@@ -64,7 +64,7 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 |---|---|---|
 | `enter` | 전부 | 커서 항목의 윈도우로. 창은 바로 만든다. 워크트리를 새로 만들어야 하면 확인 목록이 먼저 뜬다 |
 | `alt-enter` | `worktree` | 친 이름으로. 늘 확인 목록이 먼저 뜬다: 새 이름이면 새 브랜치 + 워크트리, 이미 있는 브랜치면 그 워크트리, 워크트리가 있으면 그 창 |
-| `alt-enter` | `subdirectory`, `directory` | 친 이름으로 새 디렉토리 → 위치 목록 |
+| `alt-enter` | `subdirectory`, `directory` | 친 것으로. 이름이면 새 디렉토리 → 위치 목록. 경로면 확인 목록 (`prefix S` 와 같다) |
 | `ctrl-x` | `worktree` | 커서 항목 정리. 선택이 있으면 선택 전체 |
 | `tab` / `shift-tab` | `worktree` | 선택 / 해제 (정리에만 쓴다) |
 | `ctrl-t` | `worktree` | 선택이 없으면 `merged` 항목 모두 선택, 있으면 모두 해제 |
@@ -78,7 +78,7 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 |---|---|---|---|---|
 | 레이아웃 설정 | `alt-l` | 이 피커 동안 이 레이아웃을 쓴다 | 기본값으로 저장 (저장소 / 전역) | 돌아가기 |
 | 위치 | `alt-enter` | 여기에 만들고 열기 | – | 돌아가기 |
-| 확인 | 디스크에 무언가 남는 `enter`(워크트리를 만들어야 하는 행), `worktree` 모드의 `alt-enter` | 고른 행대로 한다 (`back` 은 돌아가기) | – | 돌아가기 |
+| 확인 | 디스크에 무언가 남는 `enter`(워크트리를 만들어야 하는 행), `worktree` 모드의 `alt-enter`, 경로를 친 `alt-enter` | 고른 행대로 한다 (`back` 은 돌아가기) | – | 돌아가기 |
 | 정리 | `ctrl-x` | 고른 방법으로 정리 | – | 돌아가기 |
 
 목록 하나는 한 가지만 묻는다. 레이아웃은 어느 목록에서도 묻지 않는다: 메인 목록의 `alt-l` 로 따로 정한다.
@@ -105,6 +105,16 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 | `alt-enter`, 이미 있는 브랜치 | `branch 'x' already exists · no worktree yet` | `create worktree` |
 | `alt-enter`, 원격에만 있는 브랜치 | `'x' already exists on the remote (origin/x)` | `create x tracking origin/x` |
 | `alt-enter`, 워크트리가 있는 이름 | `'x' already has a worktree` | `open window` (만드는 것이 없다) |
+
+경로를 친 `alt-enter` 의 확인 목록 (prefix S, prefix W 의 `subdirectory`·`directory` 모드):
+
+| 친 경로 | 제목 | 행 |
+|---|---|---|
+| 없다 | `new repository <경로>` (`repository` 모드) · `new directory <경로>` | `create <경로>` (`repository` 모드는 `· git init`) |
+| 있다 | `<경로> already exists` (워크트리면 `· a worktree`) | `open <경로>` (만드는 것이 없다) |
+| 파일이거나, 중간 경로가 파일이거나, 쓸 수 없다 | – | 목록이 뜨지 않는다. 푸터에 이유가 나온다 |
+
+이름을 친 `alt-enter` 는 위치 목록이 확인을 겸하므로 확인 목록이 뜨지 않는다.
 
 새 브랜치의 시작점:
 

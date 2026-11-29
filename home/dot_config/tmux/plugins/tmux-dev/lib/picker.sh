@@ -114,10 +114,11 @@ dir_rows() {  # SCAN_ROOT 아래 디렉토리 전부를 행으로 (표시 없음
 
 # --- 판정: 경로 모양 검색어 ----------------------------------------------------------
 # 결과: J_KIND (block | open | worktree | create), J_PATH (실제 경로, create 면 만들 경로), J_CREATE (dir | repo),
-#       J_SAY (푸터에 보여 줄 판정). 있는 디렉토리는 목록에 있었든 없었든 묻지 않고 연다(생성이 아니므로).
+#       J_SAY (푸터에 보여 줄 판정), J_EXTRA (create 일 때 덧붙는 사정: git init, 없는 부모, 다른 저장소 안).
+#       있는 디렉토리의 enter 는 목록에 있었든 없었든 묻지 않고 연다(생성이 아니므로).
 classify() {  # $1 경로 글자 $2 모드
   local p a rest="" top d extra=""
-  J_KIND=block J_PATH="" J_CREATE="" J_SAY=""
+  J_KIND=block J_PATH="" J_CREATE="" J_SAY="" J_EXTRA=""
   p=$(norm_path "$1") || { J_SAY="${Y}not an absolute path${R}"; return; }
   d=$(home_disp "$p")
   if [ -e "$p" ] && [ ! -d "$p" ]; then J_SAY="${Y}a file already exists: $d${R}"; return; fi
@@ -141,6 +142,7 @@ classify() {  # $1 경로 글자 $2 모드
     J_CREATE=repo; extra=" (git init)$extra"
     [ -n "$top" ] && extra+=" · ${Y}inside repository $(home_disp "$top")${R}"
   else J_CREATE=dir; fi
+  J_EXTRA=${extra# }
   J_SAY="${D}does not exist${R} · alt-enter create: $d$extra"
 }
 # 새로 만들 이름 (경로 모양이 아닌 검색어). 위치 피커에서 고른 디렉토리 아래에 붙는다. a/b 처럼 / 를 넣어도 된다
@@ -347,6 +349,53 @@ choose_confirm_step() {  # execute 안에서 돈다
 }
 on_confirm_pick() { case ${1:-} in ''|back) printf 'abort' ;; *) st_set confirm_pick "$1"; printf 'accept' ;; esac; }
 confirm_back_preview() { echo "${D}nothing happens: back to the list (esc does the same)${R}"; }
+# 경로를 쳐서 alt-enter 를 눌렀을 때의 확인 목록 내용. prefix S 와 prefix W 의 디렉토리 모드가 같이 쓴다.
+#   대상: 종류 pathnew(없는 경로 → 만든다) | pathopen(있는 경로 → 연다), 경로, 사정(dir | repo | open | worktree)
+# 이름을 쳤을 때는 위치 목록이 확인을 겸하므로 이 목록이 뜨지 않는다. 경로를 치면 물을 것이 없어서, 전에는 푸터가 미리
+# 알리고 바로 만들었다. 디스크에 남는 것은 목록을 한 번 거친다는 규칙에 맞춰 여기를 거친다. 있는 경로도 거친다:
+# alt-enter 는 "친 것" 이라 무엇이 될지(만든다 / 이미 있어서 연다) 먼저 알린다. 있는 경로를 묻지 않고 여는 길은 enter 다.
+path_confirm_title() {  # $1 종류 $2 경로 $3 사정
+  local d; d=$(home_disp "$2")
+  case $1:$3 in
+    pathnew:repo)      printf 'new repository %s' "$d" ;;
+    pathnew:*)         printf 'new directory %s' "$d" ;;
+    pathopen:worktree) printf '%s already exists · a worktree' "$d" ;;
+    pathopen:*)        printf '%s already exists' "$d" ;;
+  esac
+}
+path_confirm_rows() {  # $1 종류 $2 경로 $3 사정
+  local d; d=$(home_disp "$2")
+  case $1:$3 in
+    pathnew:repo) printf '%s\t%s\n' "create $d ${D}· git init${R}" create ;;
+    pathnew:*)    printf '%s\t%s\n' "create $d" create ;;
+    pathopen:*)   printf '%s\t%s\n' "open $d" open ;;
+  esac
+}
+path_confirm_preview() {  # $1 종류 $2 경로 $3 사정 $4 행 id $5 모드(repo | dir: 다시 판정할 때 쓴다)
+  [ "${4:-}" = back ] && { confirm_back_preview; return 0; }
+  if [ "$1" = pathopen ]; then
+    echo "${D}nothing to create: it opens${R}"; echo
+    dir_preview "$2"; return 0
+  fi
+  classify "$2" "${5:-dir}"   # 목록을 보는 사이에 바뀌었을 수 있다
+  case $J_KIND in
+    create)
+      if [ "$J_CREATE" = repo ]; then echo "${B}creates a repository${R} ${D}· a new directory on disk${R}"
+      else echo "${B}creates a directory${R} ${D}· stays on disk${R}"; fi
+      echo
+      echo "path     $(home_disp "$J_PATH")"
+      [ -n "$J_EXTRA" ] && echo "         ${D}$J_EXTRA${R}"
+      # 쓸 레이아웃은 만든 뒤 그 디렉토리에서 정한다 (resolve_layout). 새 저장소는 자기 설정이 비어 있어 전역 값이고,
+      # 디렉토리는 어느 저장소 안에 만들면 그 저장소의 값을 물려받는다. 아직 없는 경로이므로 있는 가장 가까운 조상으로 본다
+      local at=$J_PATH
+      if [ "$J_CREATE" = dir ]; then while [ ! -d "$at" ] && [ "$at" != / ]; do at=${at%/*}; [ -n "$at" ] || at=/; done; fi
+      st_get layout; layout_effective "$ST" "$at"
+      echo "layout   $LAYOUT_NAME ${D}($LAYOUT_SRC)${R}" ;;
+    open|worktree) echo "${Y}it exists now${R} ${D}· it will be opened, nothing is created${R}" ;;
+    *) echo "$J_SAY" ;;
+  esac
+  return 0
+}
 
 # --- 레이아웃 설정 화면 (메인 목록의 alt-l 로 겹쳐 뜬다) ----------------------------------
 # 레이아웃은 동작이 아니라 설정이다 (session-picker.md "레이아웃은 설정이다"). 이 화면은 아무것도 열지 않는다:
@@ -473,7 +522,7 @@ loc_preview() {  # $1 고를 부모 → 만들어질 경로와 판정, 그 아�
   [ -d "${1:-}" ] || return 0
   classify "$1/$name" "$mode"
   case $J_KIND in
-    create)  printf '%swill create%s  %s\n' "$B" "$R" "$(home_disp "$J_PATH")"; printf '%s\n' "${J_SAY#*: }" | sed 's/^[^ ]* *//' ;;
+    create)  printf '%swill create%s  %s\n' "$B" "$R" "$(home_disp "$J_PATH")"; printf '%s\n' "$J_EXTRA" ;;
     open|worktree) printf '%salready exists%s  %s  %s(enter opens it)%s\n' "$Y" "$R" "$(home_disp "$J_PATH")" "$D" "$R" ;;
     *) printf '%s\n' "$J_SAY" ;;
   esac
