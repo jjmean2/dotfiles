@@ -140,7 +140,7 @@ expect "enter [worktree] worktree row: accepts" 'accept'
 if [ -f "$st/decision" ]; then ok "enter [worktree] worktree row: writes the decision"; else no "enter [worktree] worktree row: writes the decision"; fi
 run "$st" '' 3 --on enter branch '' feat
 alive "enter [worktree] branch row"; no_spawn "enter [worktree] branch row"
-expect "enter [worktree] branch row: opens the create confirmation" '--choose-create'
+expect "enter [worktree] branch row: opens the confirmation" '--choose-confirm'
 run "$st" abc 0 --on enter '' '' ''
 alive "enter [worktree] no match"; no_spawn "enter [worktree] no match"
 expect "enter [worktree] no match: says so" 'no match'
@@ -149,59 +149,95 @@ run "$st" '' 3 --on enter dir "$T/home/proj" ''
 alive "enter [directory]"; no_spawn "enter [directory]"
 expect "enter [directory]: accepts" 'accept'
 
-# --- 만들기 확인 목록: 어디서 가를지 (로컬 베이스 / 원격 쪽) ----------------------------
+# --- 확인 목록 (lib/picker.sh 의 choose_confirm_step, 내용은 tmux-dev-worktree) ------------------
 # 원격이 있는 저장소. 로컬 main 은 origin/main 보다 1 앞서고 2 뒤처져 있다 (어느 쪽에서 갈랐는지 커밋으로 드러난다)
 GITC() { "$REAL_GIT" -c user.name=t -c user.email=t@example.invalid "$@"; }
 GITC init -q -b main "$T/up"
 GITC -C "$T/up" commit -q --allow-empty -m init
+GITC -C "$T/up" branch onremote
 "$REAL_GIT" clone -q "$T/up" "$T/clone"
 GITC -C "$T/up" commit -q --allow-empty -m up1
 GITC -C "$T/up" commit -q --allow-empty -m up2
 GITC -C "$T/clone" commit -q --allow-empty -m local1
+GITC -C "$T/clone" branch topic
+GITC -C "$T/clone" worktree add -q -b haswt "$T/clone-haswt" main
 "$REAL_GIT" -C "$T/clone" fetch -q
 LOCAL=$("$REAL_GIT" -C "$T/clone" rev-parse main); REMOTE=$("$REAL_GIT" -C "$T/clone" rev-parse origin/main)
+field() { cut -d $'\037' -f "$1" "$2" 2>/dev/null; }
 mkstate_clone() {  # 상태의 root = 원격이 있는 저장소, base = main, 대상 = 새 브랜치 feat-x
   local s; s=$(mkstate worktree)
   printf '%s\n' "$T/clone" > "$s/root"; printf '%s\n' main > "$s/base"
-  printf 'new\037\037feat-x\n' > "$s/target"
+  printf 'new\037\037feat-x\037\n' > "$s/target"
   printf '%s\n' "$s"
 }
 st=$(mkstate_clone)
-run "$st" '' 3 --create-preview create
-alive "create preview [local row]"
-expect "create preview [local row]: starts from the local base" 'local1'
-expect "create preview [local row]: shows how the remote side differs" 'origin/main: 2 ahead of main, 1 behind it'
-run "$st" '' 3 --create-preview create-remote
-alive "create preview [remote row]"; expect "create preview [remote row]: starts from the remote side" 'origin/main'
-if has "$OUT" 'up2'; then ok "create preview [remote row]: shows the remote commit"; else no "create preview [remote row]: shows the remote commit" "$OUT"; fi
-run "$st" '' 3 --on create-pick create-remote
-alive "create-pick remote row"; expect "create-pick remote row: accepts" 'accept'
-if [ "$(cat "$st/create_from" 2>/dev/null)" = origin/main ]; then ok "create-pick remote row: remembers origin/main"; else no "create-pick remote row: remembers origin/main" "$(cat "$st/create_from" 2>&1)"; fi
-run "$st" '' 3 --on after-create
-alive "after-create [remote row]"; expect "after-create [remote row]: accepts" 'accept'
-if [ "$(cut -d $'\037' -f 7 "$st/decision" 2>/dev/null)" = origin/main ]; then ok "after-create [remote row]: the decision carries origin/main"
-else no "after-create [remote row]: the decision carries origin/main" "$(cat -v "$st/decision" 2>&1)"; fi
-# 원격 쪽을 골랐다가 로컬 행을 고르면 로컬에서 가른다: 앞의 선택이 남지 않는다
-printf '%s\n' origin/main > "$st/create_from"
-run "$st" '' 3 --on create-pick create
-alive "create-pick local row"
-if [ ! -e "$st/create_from" ]; then ok "create-pick local row: forgets an earlier remote choice"; else no "create-pick local row: forgets an earlier remote choice" "$(cat "$st/create_from")"; fi
-run "$st" '' 3 --on after-create
-if [ -z "$(cut -d $'\037' -f 7 "$st/decision" 2>/dev/null)" ]; then ok "after-create [local row]: the decision names no other start"
-else no "after-create [local row]: the decision names no other start" "$(cat -v "$st/decision" 2>&1)"; fi
-# 새로 띄운 확인 목록은 앞의 선택을 지운다 (피커는 esc 뒤에도 열려 있다)
-printf '%s\n' origin/main > "$st/create_from"
-run "$st" feat-y 0 --on create ''
-alive "alt-enter after an earlier remote choice"; expect "alt-enter after an earlier remote choice: opens the create confirmation" '--choose-create'
-if [ ! -e "$st/create_from" ]; then ok "alt-enter after an earlier remote choice: starts clean"; else no "alt-enter after an earlier remote choice: starts clean"; fi
+# 새 브랜치: 시작점마다 한 행 (그것이 확인을 겸한다)
+run "$st" '' 3 --confirm-preview create
+alive "confirm preview [new, local row]"
+expect "confirm preview [new, local row]: starts from the local base" 'local1'
+expect "confirm preview [new, local row]: shows how the remote side differs" 'origin/main: 2 ahead of main, 1 behind it'
+expect "confirm preview [new]: says a directory will be created" 'new directory'
+run "$st" '' 3 --confirm-preview create-remote
+alive "confirm preview [new, remote row]"; expect "confirm preview [new, remote row]: starts from the remote side" 'origin/main'
+if has "$OUT" 'up2'; then ok "confirm preview [new, remote row]: shows the remote commit"; else no "confirm preview [new, remote row]: shows the remote commit" "$OUT"; fi
+run "$st" '' 3 --confirm-preview back
+alive "confirm preview [back]"; expect "confirm preview [back]: says nothing happens" 'nothing happens'
+run "$st" '' 3 --on confirm-pick create-remote
+alive "confirm-pick"; no_spawn "confirm-pick"; expect "confirm-pick: accepts" 'accept'
+if [ "$(cat "$st/confirm_pick" 2>/dev/null)" = create-remote ]; then ok "confirm-pick: remembers the row"; else no "confirm-pick: remembers the row" "$(cat "$st/confirm_pick" 2>&1)"; fi
+run "$st" '' 3 --on after-confirm
+alive "after-confirm [remote row]"; expect "after-confirm [remote row]: accepts" 'accept'
+if [ "$(field 7 "$st/decision")" = origin/main ]; then ok "after-confirm [remote row]: the decision carries origin/main"
+else no "after-confirm [remote row]: the decision carries origin/main" "$(cat -v "$st/decision" 2>&1)"; fi
+if [ ! -e "$st/confirm_pick" ]; then ok "after-confirm: the pick is consumed"; else no "after-confirm: the pick is consumed"; fi
+/bin/rm -f "$st/decision"
+run "$st" '' 3 --on after-confirm
+if [ ! -e "$st/decision" ] && [ -z "$OUT" ]; then ok "after-confirm with no pick (esc): nothing happens"; else no "after-confirm with no pick (esc): nothing happens" "$OUT"; fi
+run "$st" '' 3 --on confirm-pick back
+expect "confirm-pick back: leaves the list like esc" 'abort'
+if [ ! -e "$st/confirm_pick" ]; then ok "confirm-pick back: picks nothing"; else no "confirm-pick back: picks nothing"; fi
+run "$st" '' 3 --on confirm-pick create; run "$st" '' 3 --on after-confirm
+if [ "$(field 1 "$st/decision")" = new ] && [ -z "$(field 7 "$st/decision")" ]; then ok "after-confirm [local row]: a new branch from the base, no other start"
+else no "after-confirm [local row]: a new branch from the base, no other start" "$(cat -v "$st/decision" 2>&1)"; fi
+# alt-enter 는 늘 확인 목록을 거친다. 무엇이 될지는 이름에 달렸다
+confirm_kind() { cut -d $'\037' -f 1,4 "$1/target" 2>/dev/null | tr '\037' ':'; }
+for case in 'feat-y|new:|a new name' 'topic|branch:typed|an existing branch' 'onremote|remote:typed|a remote-only branch' 'haswt|worktree:typed|a branch that has a worktree'; do
+  IFS='|' read -r name want what <<< "$case"
+  /bin/rm -f "$st/decision" "$st/target"
+  run "$st" "$name" 0 --on create ''
+  alive "alt-enter with $what"; expect "alt-enter with $what: opens the confirmation" '--choose-confirm'
+  if [ "$(confirm_kind "$st")" = "$want" ]; then ok "alt-enter with $what: target is $want"; else no "alt-enter with $what: target is $want" "$(cat -v "$st/target" 2>&1)"; fi
+  if [ ! -e "$st/decision" ]; then ok "alt-enter with $what: decides nothing yet"; else no "alt-enter with $what: decides nothing yet"; fi
+done
+# 이미 있는 이름: 제목이 알리고, 워크트리가 있으면 만들 것 없이 연다
+printf 'branch\037\037topic\037typed\n' > "$st/target"
+run "$st" '' 3 --confirm-preview create
+alive "confirm preview [existing branch]"; expect "confirm preview [existing branch]: the branch exists" 'existing'
+printf 'worktree\037%s\037haswt\037typed\n' "$T/clone-haswt" > "$st/target"
+run "$st" '' 3 --confirm-preview open
+alive "confirm preview [has a worktree]"; expect "confirm preview [has a worktree]: nothing to create" 'nothing to create'
+run "$st" '' 3 --on confirm-pick open; run "$st" '' 3 --on after-confirm
+if [ "$(field 1 "$st/decision")" = worktree ] && [ "$(field 2 "$st/decision")" = "$T/clone-haswt" ]; then ok "after-confirm [has a worktree]: opens that worktree"
+else no "after-confirm [has a worktree]: opens that worktree" "$(cat -v "$st/decision" 2>&1)"; fi
+/bin/rm -f "$st/decision"
+run "$st" '' 3 --on confirm-pick create; run "$st" '' 3 --on after-confirm   # 그 대상에 없는 행
+expect "after-confirm with a row the target does not have: refuses" 'bell'
+if [ ! -e "$st/decision" ]; then ok "after-confirm with a row the target does not have: decides nothing"; else no "after-confirm with a row the target does not have: decides nothing"; fi
+# 행을 고른 enter: 워크트리가 있으면 바로, 만들어야 하면 확인 목록 (typed 가 아니다)
+run "$st" '' 3 --on enter worktree "$T/clone-haswt" haswt
+alive "enter on a worktree row"; no_spawn "enter on a worktree row"; expect "enter on a worktree row: opens at once" 'accept'
+/bin/rm -f "$st/decision"
+run "$st" '' 3 --on enter branch '' topic
+alive "enter on a branch row"; no_spawn "enter on a branch row"; expect "enter on a branch row: opens the confirmation" '--choose-confirm'
+if [ "$(confirm_kind "$st")" = 'branch:' ]; then ok "enter on a branch row: target is the picked branch"; else no "enter on a branch row: target is the picked branch" "$(cat -v "$st/target" 2>&1)"; fi
 # 원격이 없는 저장소: 원격 쪽 행이 없고, 그 id 로 불려도 만들지 않는다
-st=$(mkstate worktree); printf '%s\n' main > "$st/base"; printf 'new\037\037feat-x\n' > "$st/target"
-run "$st" '' 3 --on create-pick create-remote
-alive "create-pick remote row without a remote"; expect "create-pick remote row without a remote: refuses" 'bell'
-if [ ! -e "$st/create_choice" ]; then ok "create-pick remote row without a remote: decides nothing"; else no "create-pick remote row without a remote: decides nothing"; fi
-run "$st" '' 3 --create-preview create
-alive "create preview without a remote"
-if has "$OUT" 'origin/'; then no "create preview without a remote: says nothing about a remote" "$OUT"; else ok "create preview without a remote: says nothing about a remote"; fi
+st=$(mkstate worktree); printf '%s\n' main > "$st/base"; printf 'new\037\037feat-x\037\n' > "$st/target"
+run "$st" '' 3 --on confirm-pick create-remote; run "$st" '' 3 --on after-confirm
+alive "after-confirm [remote row] without a remote"; expect "after-confirm [remote row] without a remote: refuses" 'bell'
+if [ ! -e "$st/decision" ]; then ok "after-confirm [remote row] without a remote: decides nothing"; else no "after-confirm [remote row] without a remote: decides nothing"; fi
+run "$st" '' 3 --confirm-preview create
+alive "confirm preview without a remote"
+if has "$OUT" 'origin/'; then no "confirm preview without a remote: says nothing about a remote" "$OUT"; else ok "confirm preview without a remote: says nothing about a remote"; fi
 # 실제로 만든다 (tmux 밖 = 워크트리만 만들고 경로를 출력). 원격 브랜치에서 가르면 그 커밋에서 시작하고 업스트림은 잡지 않는다
 WAS=$PWD; cd "$T/clone" || exit 1
 run '' '' 0 --base origin/main feat-remote <<< y
@@ -217,7 +253,6 @@ cd "$WAS" || exit 1
 
 # --- 레이아웃은 설정이다 (alt-l 의 설정 화면) ------------------------------------------
 # 고른 레이아웃은 피커가 떠 있는 동안 남아 그 뒤의 enter·alt-enter 에 쓰이고, 저장은 저장만 한다 (이번에 쓸 값은 그대로)
-field() { cut -d $'\037' -f "$1" "$2" 2>/dev/null; }
 st=$(mkstate_clone)
 run "$st" '' 3 --on layout
 alive "W alt-l"; expect "W alt-l: opens the layout settings" '--choose-layout'
@@ -228,14 +263,14 @@ alive "layout pick"; expect "layout pick: closes the settings" 'accept'
 if [ "$(cat "$st/layout" 2>/dev/null)" = ide ]; then ok "layout pick: remembers the layout for this picker"; else no "layout pick: remembers the layout for this picker"; fi
 run "$st" '' 3 --on after-layout
 alive "after layout"; expect "after layout: the title shows the layout" 'layout: ide'
-run "$st" '' 3 --create-preview create
-expect "create preview: shows the layout chosen for this picker" 'ide'
-expect "create preview: says where the layout comes from" 'this time'
+run "$st" '' 3 --confirm-preview create
+expect "confirm preview: shows the layout chosen for this picker" 'ide'
+expect "confirm preview: says where the layout comes from" 'this time'
 run "$st" '' 3 --on enter worktree "$T/clone" main
 alive "enter after a layout pick"; no_spawn "enter after a layout pick"
 if [ "$(field 4 "$st/decision")" = ide ]; then ok "enter after a layout pick: the decision carries the layout"; else no "enter after a layout pick: the decision carries the layout" "$(cat -v "$st/decision" 2>&1)"; fi
 /bin/rm -f "$st/decision"
-run "$st" '' 3 --on create-pick create; run "$st" '' 3 --on after-create
+run "$st" '' 3 --on confirm-pick create; run "$st" '' 3 --on after-confirm
 if [ "$(field 4 "$st/decision")" = ide ]; then ok "create after a layout pick: the decision carries the layout"; else no "create after a layout pick: the decision carries the layout" "$(cat -v "$st/decision" 2>&1)"; fi
 run "$st" '' 3 --on layout-pick nosuch
 expect "layout pick of an unknown name: refuses" 'bell'
@@ -258,15 +293,15 @@ expect "layout save: closes the settings too" 'accept'
 run "$st" '' 3 --on after-layout
 expect "after a save: the footer says what was saved" 'saved'
 /bin/rm -f "$st/layout"
-run "$st" '' 3 --create-preview create
-expect "create preview: the repository default shows up" 'repository'
+run "$st" '' 3 --confirm-preview create
+expect "confirm preview: the repository default shows up" 'repository'
 run "$st" '' 3 --on layout-scope-pick global   # 저장하려던 이름이 없으면(앞의 저장이 끝났다) 아무것도 쓰지 않는다
 expect "layout scope pick with nothing to save: refuses" 'bell'
 run "$st" '' 3 --on layout-save ide; run "$st" '' 3 --on layout-scope-pick global
 if [ "$(env HOME="$T/home" "$REAL_GIT" config --global --get tmux-dev.layout)" = ide ]; then ok "layout save to global: written to the global git config"; else no "layout save to global: written to the global git config"; fi
 "$REAL_GIT" -C "$T/clone" config --local --unset tmux-dev.layout
-run "$st" '' 3 --create-preview create
-expect "create preview: the global default shows up when the repository has none" 'global'
+run "$st" '' 3 --confirm-preview create
+expect "confirm preview: the global default shows up when the repository has none" 'global'
 # 저장소가 없으면 묻지 않고 전역에 쓴다
 env HOME="$T/home" "$REAL_GIT" config --global --unset tmux-dev.layout
 /bin/rm -f "$st/layout_repo" "$st/layout_said"
