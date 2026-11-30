@@ -297,6 +297,15 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
   구조가 그대로다(명령을 브랜치마다 부르면 느리다). 의존은 tmux-dev → git-merged 한쪽이다. 캐시도 따라갔다:
   `~/.cache/git-merged/{merged,patchids,prs}`. 피커에는 피커만의 것이 남는다: `new` 상태, 행 상태 캐시(`marks`), dirty 수.
   판정 테스트는 `test/git-merged/run` (피커의 목록이 같은 답을 내는지도 본다).
+- **캐시를 베이스 끝 커밋에 묶지 않는다 (2026-11-30).** 전에는 patch-id 집합(`patchids/<베이스 커밋>`)도 판정도 베이스 끝
+  커밋이 같을 때만 다시 썼다. squash 머지 환경에서는 머지된 브랜치가 조상이 되지 않아 로컬에 쌓이고, 가장 오래된 브랜치가
+  집합의 범위를 정하는데, main 이 한 커밋만 움직여도(fetch 마다) 그 범위 전체를 `git log -p` 로 다시 훑고 모든 브랜치를 다시
+  판정했다. 값마다 실제로 달린 것에 묶는다. (1) 커밋의 patch-id 는 안 바뀌므로 인덱스 `index/<저장소·베이스 이름 해시>` 하나에
+  `<patch-id> <커밋>` 을 쌓고, 베이스가 나아가면 새 커밋의 것만 덧붙인다(이력이 바뀌면 새로 만든다). 커밋을 같이 두어
+  squash 로 맞은 커밋을 찾는 데 로그를 다시 훑지 않는다. (2) "머지됨" 은 베이스가 앞으로만 가는 동안 그대로 쓴다. "아님" 은
+  브랜치 쪽 값(merge-base, squash id, 커밋별 patch-id)을 판정 파일 둘째 줄에 두었다가 인덱스만 다시 보고, merge-tree 한 번만
+  다시 돌린다. (3) 인덱스의 하한은 `GIT_MERGED_MAX_COMMITS`(기본 5000)개 안쪽으로 자른다. 그보다 전에 갈라진 브랜치는
+  patch-id 로 못 찾아도 tree·pr 로 넘어간다. 자세한 형식은 `git-merged` 머리말.
 - **merge-tree 는 임시 오브젝트 디렉토리에 쓴다.** `--write-tree` 는 결과 블롭·트리를 저장소에 써서, 머지 안 된 브랜치마다 참조
   없는 루즈 오브젝트가 gc 전까지 쌓인다. `GIT_OBJECT_DIRECTORY=<임시>` + `GIT_ALTERNATE_OBJECT_DIRECTORIES=<저장소 objects>`
   로 새 것은 임시 디렉토리에만 쓰고 바로 지운다. 죽어서 남은 `$TMPDIR/tmux-dev.mt.*` 는 기존 `tmux-dev.*` 1시간 정리가 치운다.
