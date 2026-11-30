@@ -18,6 +18,8 @@
 #         <브랜치>  unmerged  +<N>    <기준>  <빈칸>
 #         --explain --porcelain: "<브랜치> <방법> <yes|no|n/a|skipped> <이유>" 다섯 줄, 끝에 "<브랜치> result <merged|unmerged> <방법|+N>"
 #   N = 기준에 없는 커밋 수
+#   진행 상황: 오래 걸리는 일(인덱스 만들기, fetch, 1초 넘게 걸리는 판정)은 stderr 가 터미널일 때 stderr 한 줄에 덮어쓰며 보여 주고
+#         끝나면 지운다. -q 면 안 보인다. GIT_MERGED_PROGRESS=1 이면 늘 보이고 0 이면 안 보인다
 #
 # 판정 방법 (위에서부터, 처음 맞는 것이 답이다)
 #   ancestor  고유 커밋이 없다 (fast-forward, merge commit)
@@ -70,6 +72,9 @@ GIT_MERGED_MAX_COMMITS="${GIT_MERGED_MAX_COMMITS:-5000}"   # patch-id 인덱스�
 IDX_TIP=""; IDX_LOW=""; CACHED=""; CACHED_X=""; SQUASH_ID=""; SQUASH_MB=""; REBASE_IDS=""
 MERGE_READY=""; MERGED_SET=""; PATCHIDS=""; MERGED_HOW=""; MT_OBJECTS=""; PR_FILE=""; PR_BASE=""; PR_NUM=""
 MERGED_BASE=""   # --base (CLI). source 하는 쪽은 자기 base() 를 쓴다
+MERGED_PROGRESS=""   # 1 이면 진행 상황을 stderr 에 쓴다 (CLI 가 켠다. source 하는 쪽은 켜지 않으면 조용하다)
+progress() { [ -z "$MERGED_PROGRESS" ] || printf '\r\033[Kgit-merged: %s' "$*" >&2; }
+progress_done() { [ -z "$MERGED_PROGRESS" ] || printf '\r\033[K' >&2; }
 
 # 베이스 브랜치. source 하는 쪽이 이미 정의했으면 그것을 쓴다
 if ! declare -F base >/dev/null; then
@@ -145,6 +150,13 @@ pr_merged() {
 # --- 베이스 쪽 준비 -------------------------------------------------------------------
 # 커밋 범위 → "<patch-id> <커밋>" 줄 (git log 인자를 그대로 받는다). 머지 커밋은 diff 가 없어 빠진다
 patch_ids() { git log -p --format=%H "$@" 2>/dev/null | git patch-id --stable; }
+# patch_ids 와 같되 진행 상황을 보인다 (100 커밋마다. 전체 수는 머지 커밋을 뺀 것)
+patch_ids_p() {
+  [ -n "$MERGED_PROGRESS" ] || { patch_ids "$@"; return; }
+  local n; n=$(git rev-list --count --no-merges "$@" 2>/dev/null) || n='?'
+  progress "indexing base commits 0/$n"
+  patch_ids "$@" | awk -v n="$n" '{ print } NR % 100 == 0 { printf "\r\033[Kgit-merged: indexing base commits %d/%s", NR, n > "/dev/stderr" }'
+}
 is_anc() { [ "$1" = "$2" ] || git merge-base --is-ancestor "$1" "$2" 2>/dev/null; }   # $1 이 $2 의 조상이거나 같다
 # 인덱스 파일 $1 의 머리줄 → IDX_TIP IDX_LOW. 없거나 모르는 형식이면 실패
 index_head() {
@@ -186,12 +198,13 @@ index_update() {
     printf '# %s %s 1\n' "$bsha" "$low"
     if [ -n "$keep" ]; then
       tail -n +2 "$PATCHIDS"
-      [ "$tip" = "$bsha" ] || patch_ids "$bsha" --not "$tip"
+      [ "$tip" = "$bsha" ] || patch_ids_p "$bsha" --not "$tip"
       # shellcheck disable=SC2086  # down 은 "<커밋>" 또는 "<커밋> --not <커밋>"
-      [ -z "$down" ] || patch_ids $down
-    elif [ "$low" = - ]; then patch_ids "$bsha"
-    else patch_ids "$bsha" --not "$low"; fi
-  } > "$PATCHIDS.$$" 2>/dev/null && { mv -f "$PATCHIDS.$$" "$PATCHIDS" 2>/dev/null || rm -f "$PATCHIDS.$$"; }
+      [ -z "$down" ] || patch_ids_p $down
+    elif [ "$low" = - ]; then patch_ids_p "$bsha"
+    else patch_ids_p "$bsha" --not "$low"; fi
+  } > "$PATCHIDS.$$" && { mv -f "$PATCHIDS.$$" "$PATCHIDS" 2>/dev/null || rm -f "$PATCHIDS.$$"; }
+  progress_done
   IDX_LOW=$low
 }
 merge_prepare() {  # $1 베이스 커밋, $2… 판정할 커밋(인덱스의 범위에 넣는다. 로컬 브랜치는 늘 들어간다). 한 번만.
@@ -465,9 +478,20 @@ gm_main() {
   if [ -t 1 ] && [ -z "$PORCELAIN" ]; then B=$'\033[1m'; D=$'\033[2m'; G=$'\033[32m'; Y=$'\033[33m'; M=$'\033[35m'; R=$'\033[0m'
   else B=""; D=""; G=""; Y=""; M=""; R=""; fi
 
+  # 진행 상황: stderr 가 터미널이고 -q 가 아닐 때. GIT_MERGED_PROGRESS 로 켜고(1: 늘, 판정도 1초를 안 기다린다) 끈다(0)
+  local force=""
+  case ${GIT_MERGED_PROGRESS:-} in
+    1) MERGED_PROGRESS=1; force=1 ;;
+    0) ;;
+    *) if [ -t 2 ] && [ -z "$quiet" ]; then MERGED_PROGRESS=1; fi ;;
+  esac
+  SECONDS=0
   if [ -n "$fetch" ]; then
-    git fetch --quiet --prune origin 2>/dev/null || echo "git-merged: fetch failed (using what is here)" >&2
-    pr_refresh || echo "git-merged: could not refresh the PR list (needs gh, logged in)" >&2
+    progress "fetching origin"
+    git fetch --quiet --prune origin 2>/dev/null || { progress_done; echo "git-merged: fetch failed (using what is here)" >&2; }
+    progress "refreshing the list of merged PRs"
+    pr_refresh || { progress_done; echo "git-merged: could not refresh the PR list (needs gh, logged in)" >&2; }
+    progress_done
   fi
   b=$(judge_ref)
   bsha=$(git rev-parse -q --verify "$b^{commit}" 2>/dev/null) || gm_die "no base branch '$b' (use --base <ref>)"
@@ -498,15 +522,19 @@ gm_main() {
     [ -n "$quiet" ] || [ -n "$explain" ] || printf 'base: %s%s%s @ %s%s\n\n' "$B" "$b" "$R" "$(gm_short "$bsha")" "$(gm_behind_note "$b")"
   fi
 
-  local i=0
+  local i=0 pshown=""
   for ref in "${refs[@]}"; do
     rsha=${shas[$i]}; i=$((i + 1))
+    # 금방 끝나는 실행에서는 깜빡이지 않게 1초가 지난 뒤부터 보인다. 결과 줄을 쓰기 전에 지운다
+    if [ -n "$MERGED_PROGRESS" ] && [ ${#refs[@]} -gt 1 ] && { [ -n "$force" ] || [ "$SECONDS" -ge 1 ]; }; then pshown=1; progress "checking $i/${#refs[@]} $ref"; fi
     if [ -n "$explain" ]; then
+      [ -z "$pshown" ] || progress_done
       if [ -n "$quiet" ]; then gm_explain "$ref" "$b" "$rsha" "$bsha" >/dev/null || rc=1
       else [ -n "$first" ] || [ -n "$PORCELAIN" ] || echo; first=""; gm_explain "$ref" "$b" "$rsha" "$bsha" || rc=1; fi
       continue
     fi
     if is_merged "$ref" "$b" "$rsha" "$bsha"; then r=0; merged=$((merged + 1)); else r=1; rc=1; unmerged=$((unmerged + 1)); fi
+    [ -z "$pshown" ] || progress_done
     [ -n "$quiet" ] || gm_report "$ref" "$b" "$rsha" "$bsha" "$r"
   done
   if [ "$GM_MODE" = list ] && [ -z "$quiet" ] && [ -z "$explain" ]; then

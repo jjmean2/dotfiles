@@ -136,6 +136,10 @@ merge\-base 와 브랜치 끝의 diff 전체와 같은 패치의 커밋 하나�
 베이스 쪽 patch\-id 인덱스가 담는 커밋 수의 상한 (대략). 기본 5000. 그보다 전에 갈라진 브랜치는
 rebase·squash 로 못 찾아도 아니라고 하지 않고 tree·pr 로 판정한다.
 .TP
+.B GIT_MERGED_PROGRESS
+진행 상황(인덱스 만들기, fetch, 1초 넘게 걸리는 판정)을 stderr 한 줄에 덮어쓰며 보여 준다. 기본은 stderr 가
+터미널이고 \fB\-q\fR 가 아닐 때만. 1 이면 늘 보이고 0 이면 안 보인다.
+.TP
 .B GIT_MERGED_PR_LIMIT
 받아 둘 머지된 PR 의 수. 기본 300.
 .SH EXAMPLES

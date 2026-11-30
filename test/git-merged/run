@@ -206,6 +206,17 @@ a=$(bash "$GM" --no-cache --all 2>&1)
 if [ "$(cat "$T/par.1")" = "$a" ] && [ "$(cat "$T/par.4")" = "$a" ] && [ "$(IDX | grep -c .)" = 1 ] && [ "$(tail -n +2 "$(IDX)" | sort | uniq -d | grep -c .)" = 0 ]; then
   ok "concurrent runs: same answers, one sound index"; else no "concurrent runs: same answers, one sound index" "$(cat "$T/par.1")"$'\n---\n'"$a"; fi
 
+# 진행 상황: stderr 가 터미널이 아니면 안 쓴다. 켜면 stderr 에만 쓰고 stdout 은 그대로다
+/bin/rm -rf "$GIT_MERGED_CACHE/merged" "$GIT_MERGED_CACHE/index"
+a=$(bash "$GM" --all 2> "$T/err"); [ ! -s "$T/err" ] && ok "progress: nothing when stderr is not a terminal" || no "progress: nothing when stderr is not a terminal" "$(cat "$T/err")"
+/bin/rm -rf "$GIT_MERGED_CACHE/merged" "$GIT_MERGED_CACHE/index"
+b=$(GIT_MERGED_PROGRESS=1 bash "$GM" --all 2> "$T/err")
+if [ "$a" = "$b" ] && grep -q 'indexing base commits' "$T/err" && grep -q 'checking 1/' "$T/err" && [ "$(tail -c 4 "$T/err")" = $'\r\033[K' ]; then
+  ok "progress: on stderr only, erased at the end"; else no "progress: on stderr only, erased at the end" "$(cat -v "$T/err")"; fi
+/bin/rm -rf "$GIT_MERGED_CACHE/merged" "$GIT_MERGED_CACHE/index"
+out=$(GIT_MERGED_PROGRESS=0 tty_out --all)
+grep -q '^base: main @ ' <<< "$out" && ! grep -q 'git-merged:' <<< "$out" && ok "progress: off with GIT_MERGED_PROGRESS=0" || no "progress: off with GIT_MERGED_PROGRESS=0" "$out"
+
 # 예전 형식의 캐시 디렉토리는 치운다
 mkdir -p "$GIT_MERGED_CACHE/patchids"; : > "$GIT_MERGED_CACHE/patchids/x"; bash "$GM" --all > /dev/null
 [ ! -e "$GIT_MERGED_CACHE/patchids" ] && ok "old patchids/ is removed" || no "old patchids/ is removed"
