@@ -111,7 +111,11 @@ if [ "$rc" = 1 ] && [ "$(grep -c . <<< "$out")" = 12 ] && [ "$(awk -F'\t' 'NF !=
 
 # 터미널 모양 (script 로 tty 를 준다). 색은 지우고 본다
 # (macOS script 는 입력 끝의 ^D 를 글자로 되돌려 쓴다)
-tty_out() { script -q /dev/null bash "$GM" "$@" < /dev/null 2>&1 | tr -d '\r\004\010' | sed -e $'s/\033\\[[0-9;]*m//g' -e 's/^\^D//'; }
+# (util-linux script 는 명령을 -c 로 받는다)
+tty_out() {
+  if script --version 2>/dev/null | grep -q util-linux; then script -qec "bash $GM $*" /dev/null < /dev/null 2>&1
+  else script -q /dev/null bash "$GM" "$@" < /dev/null 2>&1; fi | tr -d '\r\004\010' | sed -e $'s/\033\\[[0-9;]*m//g' -e 's/^\^D//'
+}
 out=$(tty_out squashed)
 grep -qx '✓ squashed  merged into main  (squash: the whole diff matches [0-9a-f]* "squashed (#1)")' <<< "$out" \
   && ok "tty: one branch, squash shows the matching commit" || no "tty: one branch, squash shows the matching commit" "$out"
@@ -144,6 +148,67 @@ chk 'context' 'merged·t '
 chk 'prmain' 'merged·p '
 chk 'prstack' '+1 '
 chk 'mode' '+1 '
+
+# --- 베이스가 움직여도 캐시를 버리지 않는다 ---------------------------------------------
+# patch-id 인덱스는 저장소·베이스마다 파일 하나. 베이스가 나아가면 새 커밋의 것만 덧붙인다
+IDX() { find "$GIT_MERGED_CACHE/index" -type f ! -name '*.*' 2>/dev/null; }
+idx_n() { tail -n +2 "$(IDX)" | grep -c .; }
+/bin/rm -rf "$GIT_MERGED_CACHE/merged" "$GIT_MERGED_CACHE/index"
+bash "$GM" --all > /dev/null
+[ "$(IDX | grep -c .)" = 1 ] && ok "index: one file for the repository" || no "index: one file for the repository" "$(IDX)"
+n0=$(idx_n); ino0=$(ls -i "$(IDX)" | cut -d' ' -f1)
+bash "$GM" --all > /dev/null
+[ "$(ls -i "$(IDX)" | cut -d' ' -f1)" = "$ino0" ] && ok "index: not rewritten when the base has not moved" || no "index: not rewritten when the base has not moved"
+[ -n "$(sed -n 2p "$GIT_MERGED_CACHE/merged/$(git rev-parse open)")" ] && ok "cache: an unmerged branch keeps its own patch-ids" || no "cache: an unmerged branch keeps its own patch-ids" "$(cat "$GIT_MERGED_CACHE/merged/$(git rev-parse open)")"
+
+# main 이 나아간다: open 이 squash 로 들어가고(커밋이 하나라 rebase 로 잡힌다), 상관없는 커밋이 둘 더 생긴다
+git merge -q --squash open > /dev/null 2>&1; git commit -qm 'open (#3)'
+echo n1 > n1.txt; ci 'main moves on 2'; echo n2 > n2.txt; ci 'main moves on 3'
+# 로그를 다시 훑지 않는지 본다: git 을 감싸 log -p 호출의 범위를 적는다
+mkdir -p "$T/bin"; REAL_GIT=$(command -v git)
+printf '#!/bin/bash\ncase "$1 $2" in "log -p") echo "$*" >> "%s/gitlog";; esac\nexec "%s" "$@"\n' "$T" "$REAL_GIT" > "$T/bin/git"; chmod +x "$T/bin/git"
+: > "$T/gitlog"; a=$(PATH=$T/bin:$PATH bash "$GM" --all 2>&1); c=$(bash "$GM" --no-cache --all 2>&1)
+[ "$a" = "$c" ] && ok "base moved: same answer as with no cache" || no "base moved: same answer as with no cache" "$a"$'\n---\n'"$c"
+[ "$(grep $'^open\t' <<< "$a" | cut -f2,3)" = "merged"$'\t'"rebase" ] && ok "base moved: a branch that was not merged is found by its saved ids" || no "base moved: a branch that was not merged is found by its saved ids" "$a"
+[ "$(idx_n)" = $((n0 + 3)) ] && ok "base moved: the index grows by the new commits only" || no "base moved: the index grows by the new commits only" "$n0 → $(idx_n)"
+[ "$(grep -c . "$T/gitlog")" = 1 ] && grep -q -- '--not' "$T/gitlog" && ok "base moved: one log over the new commits, none per branch" || no "base moved: one log over the new commits, none per branch" "$(cat "$T/gitlog")"
+: > "$T/gitlog"; out=$(PATH=$T/bin:$PATH bash "$GM" squashed open 2>&1)
+[ ! -s "$T/gitlog" ] && ok "warm: no log at all" || no "warm: no log at all" "$(cat "$T/gitlog")"
+: > "$T/gitlog"; out=$(PATH=$T/bin:$PATH tty_out squashed)
+grep -q 'squash: the whole diff matches [0-9a-f]* "squashed (#1)"' <<< "$out" && [ ! -s "$T/gitlog" ] \
+  && ok "tty: the matching squash commit comes from the index" || no "tty: the matching squash commit comes from the index" "$out"$'\n'"$(cat "$T/gitlog")"
+out=$(bash "$GM" --explain squashed 2>&1)
+grep -q '^  squash  *yes .*squashed (#1)' <<< "$out" && [ -z "$(find "$TMPDIR" -name 'git-merged.*' | head -1)" ] \
+  && ok "--explain: uses the index" || no "--explain: uses the index" "$out"
+
+# 베이스 이력이 바뀌면(force-push) 인덱스를 새로 만들고 머지됐다는 판정도 다시 한다: 없어진 커밋으로 머지됐다고 하면 안 된다
+keep=$(git rev-parse main)
+git reset -q --hard "$(git log --format=%H --grep='open (#3)' main)~1"; echo z > z.txt; ci 'rewritten'
+a=$(bash "$GM" --all 2>&1); c=$(bash "$GM" --no-cache --all 2>&1)
+[ "$a" = "$c" ] && [ "$(grep $'^open\t' <<< "$a" | cut -f2)" = unmerged ] && ok "base rewritten: rebuilt, nothing merged by a commit that is gone" || no "base rewritten: rebuilt, nothing merged by a commit that is gone" "$a"$'\n---\n'"$c"
+git reset -q --hard "$keep"
+
+# 상한(GIT_MERGED_MAX_COMMITS): 인덱스가 시작하기 전에 갈라진 브랜치는 patch-id 로 못 찾아도 tree 로 넘어가고, 아니라고 단정하지 않는다
+/bin/rm -rf "$GIT_MERGED_CACHE/merged" "$GIT_MERGED_CACHE/index"
+a=$(GIT_MERGED_MAX_COMMITS=2 bash "$GM" --all 2>&1); b=$(bash "$GM" --no-cache --all 2>&1)
+[ "$(cut -f1,2 <<< "$a")" = "$(cut -f1,2 <<< "$b")" ] && [ "$(idx_n)" -le 3 ] && [ "$(grep $'^squashed\t' <<< "$a" | cut -f3)" = tree ] \
+  && ok "horizon: a short index, same verdicts (by tree)" || no "horizon: a short index, same verdicts (by tree)" "$(idx_n)"$'\n'"$a"$'\n---\n'"$b"
+out=$(GIT_MERGED_MAX_COMMITS=2 bash "$GM" --explain squashed 2>&1)
+grep -q '^  squash  *skipped .*GIT_MERGED_MAX_COMMITS' <<< "$out" && grep -q '^→ merged (tree)' <<< "$out" \
+  && ok "horizon: --explain says the index does not reach" || no "horizon: --explain says the index does not reach" "$out"
+a=$(bash "$GM" --all 2>&1)   # 상한을 풀면 아래쪽만 덧붙여 채운다 (머지된 판정은 그대로 둔다)
+[ "$(idx_n)" -gt 3 ] && [ "$(tail -n +2 "$(IDX)" | sort | uniq -d | grep -c .)" = 0 ] && [ "$(cut -f1,2 <<< "$a")" = "$(cut -f1,2 <<< "$b")" ] && ok "horizon: lifted, the index is filled in" || no "horizon: lifted, the index is filled in" "$(idx_n)"$'\n'"$a"
+
+# 동시에 불러도 인덱스가 깨지지 않는다
+/bin/rm -rf "$GIT_MERGED_CACHE/merged" "$GIT_MERGED_CACHE/index"
+for i in 1 2 3 4; do bash "$GM" --all > "$T/par.$i" 2>&1 & done; wait
+a=$(bash "$GM" --no-cache --all 2>&1)
+if [ "$(cat "$T/par.1")" = "$a" ] && [ "$(cat "$T/par.4")" = "$a" ] && [ "$(IDX | grep -c .)" = 1 ] && [ "$(tail -n +2 "$(IDX)" | sort | uniq -d | grep -c .)" = 0 ]; then
+  ok "concurrent runs: same answers, one sound index"; else no "concurrent runs: same answers, one sound index" "$(cat "$T/par.1")"$'\n---\n'"$a"; fi
+
+# 예전 형식의 캐시 디렉토리는 치운다
+mkdir -p "$GIT_MERGED_CACHE/patchids"; : > "$GIT_MERGED_CACHE/patchids/x"; bash "$GM" --all > /dev/null
+[ ! -e "$GIT_MERGED_CACHE/patchids" ] && ok "old patchids/ is removed" || no "old patchids/ is removed"
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]

@@ -4,7 +4,7 @@
 #   git merged [<브랜치>...]      기본: 현재 브랜치. origin/<이름> 같은 원격 브랜치도 된다
 #     --base <ref>     베이스 브랜치 (기본: origin/HEAD 가 가리키는 이름의 로컬 브랜치 → main → master)
 #     --all            로컬 브랜치 전부 (베이스 자신은 뺀다)
-#     --explain        다섯 방법을 모두 돌려 각각의 결과와 이유를 보여 준다 (캐시를 쓰지 않는다)
+#     --explain        다섯 방법을 모두 돌려 각각의 결과와 이유를 보여 준다 (판정 캐시를 쓰지 않는다)
 #     --no-cache       캐시를 읽지도 쓰지도 않는다
 #     --fetch          판정 전에 git fetch --prune origin 과 머지된 PR 목록 갱신(gh)
 #     --porcelain      스크립트용 탭 형식 (터미널에서도). --explain 과 함께 쓰면 방법마다 한 줄
@@ -33,13 +33,22 @@
 #   기준은 로컬 베이스이고, 로컬 베이스가 업스트림보다 뒤처져 있으면 업스트림(origin/main 등)이다 (judge_ref)
 #
 # 비용을 "베이스 쪽은 한 번, 브랜치 쪽은 작게" 로 나눈다. git cherry 는 호출마다 베이스 쪽 커밋 전부의 patch-id 를
-# 다시 계산해서 브랜치 수만큼 비쌌다. 같은 일을 한 번만 한다 (merge_prepare).
+# 다시 계산해서 브랜치 수만큼 비쌌다. 같은 일을 한 번만 하고(merge_prepare), 베이스가 움직여도 버리지 않는다:
+# 값마다 그것이 실제로 달린 것에 묶어 캐시한다 (베이스 끝 커밋에 묶으면 fetch 할 때마다 전부 다시 계산한다).
 #   MERGED_SET  `for-each-ref --merged <베이스>`: 조상 관계로 들어간 로컬 브랜치 전부를 프로세스 하나로
-#   PATCHIDS    베이스 커밋들의 patch-id 집합 (모든 로컬 브랜치와의 공통 조상 이후). 베이스 커밋당 한 번 계산해 캐시 파일로
+#   PATCHIDS    베이스 커밋들의 patch-id 인덱스 파일. 커밋의 patch-id 는 안 바뀌므로 베이스가 나아가면 새 커밋의 것만 덧붙인다
+#   판정        "머지됨" 은 베이스가 앞으로만 가는 동안 참이다. "아님" 은 베이스가 나아가면 저장해 둔 브랜치 쪽 id 로 다시 본다
 #
 # 캐시 ($GIT_MERGED_CACHE, 기본 $XDG_CACHE_HOME/git-merged. 지워도 다시 계산된다)
-#   merged/<브랜치 커밋>     "<베이스 커밋> <0|방법>". 0 이어도 PR 목록은 다시 본다(값싸다). 60일 지나면 치운다
-#   patchids/<베이스 커밋>   patch-id 집합. 다른 베이스 커밋의 것은 바로 치운다
+#   merged/<브랜치 커밋>     첫 줄 "<판정한 베이스 커밋> <0|방법>". 0 이면 둘째 줄 "x <merge-base> <squash id|-> <커밋별 patch-id>..."
+#                            (브랜치 쪽 값. 베이스가 나아간 뒤 git 을 거의 안 부르고 다시 판정하는 데 쓴다).
+#                            0 이어도 PR 목록은 다시 본다(값싸다). 60일 지나면 치운다
+#   index/<저장소·베이스 이름의 해시>   patch-id 인덱스. 첫 줄 "# <끝 커밋 T> <하한 L|-> 1", 그 뒤 "<patch-id> <커밋>" 줄.
+#                            담는 범위는 "T 에서 닿고 L 에서 안 닿는 커밋"(- 는 처음부터). 베이스가 나아가면(T 가 새 끝의 조상)
+#                            새 커밋만, 더 오래된 브랜치가 생기면 아래쪽만 덧붙인다. 베이스 이력이 바뀌면(force-push) 새로 만든다.
+#                            하한은 모든 로컬 브랜치와의 공통 조상이되 GIT_MERGED_MAX_COMMITS(기본 5000)개 안쪽으로 자른다:
+#                            그보다 전에 갈라진 브랜치는 patch-id 로 못 찾아도 아니라고 하지 않고 tree·pr 로 넘긴다.
+#                            60일 동안 안 갱신된 것은 치운다
 #   prs/<origin URL 의 해시> "<head 커밋> <PR 번호> <머지된 곳(base 브랜치)> <head 브랜치>" 줄. pr_refresh 가 gh 로 통째로
 #                            다시 쓴다(저장소당 파일 하나). gh 가 없거나 실패하면 예전 파일을 그대로 둔다.
 #                            GIT_MERGED_PR_LIMIT(기본 300)개까지. 60일 동안 안 쓴 저장소의 파일은 치운다
@@ -56,7 +65,9 @@
 # set -u · set -e · pipefail 아래에서도, 없이도 돈다. bash 3.2 에서 돈다.
 
 GIT_MERGED_CACHE="${GIT_MERGED_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/git-merged}"
-GIT_MERGED_NO_CACHE="${GIT_MERGED_NO_CACHE:-}"   # 1 이면 판정 캐시를 읽지도 쓰지도 않고, patch-id 집합도 임시 파일에 새로 만든다
+GIT_MERGED_NO_CACHE="${GIT_MERGED_NO_CACHE:-}"   # 1 이면 판정 캐시를 읽지도 쓰지도 않고, patch-id 인덱스도 임시 파일에 새로 만든다
+GIT_MERGED_MAX_COMMITS="${GIT_MERGED_MAX_COMMITS:-5000}"   # patch-id 인덱스가 담는 베이스 커밋 수의 상한 (대략)
+IDX_TIP=""; IDX_LOW=""; CACHED=""; CACHED_X=""; SQUASH_ID=""; SQUASH_MB=""; REBASE_IDS=""
 MERGE_READY=""; MERGED_SET=""; PATCHIDS=""; MERGED_HOW=""; MT_OBJECTS=""; PR_FILE=""; PR_BASE=""; PR_NUM=""
 MERGED_BASE=""   # --base (CLI). source 하는 쪽은 자기 base() 를 쓴다
 
@@ -134,62 +145,116 @@ pr_merged() {
 # --- 베이스 쪽 준비 -------------------------------------------------------------------
 # 커밋 범위 → "<patch-id> <커밋>" 줄 (git log 인자를 그대로 받는다). 머지 커밋은 diff 가 없어 빠진다
 patch_ids() { git log -p --format=%H "$@" 2>/dev/null | git patch-id --stable; }
-merge_prepare() {  # $1 베이스 커밋, $2… 판정할 커밋(집합의 범위에 넣는다. 로컬 브랜치는 늘 들어간다). 한 번만.
+is_anc() { [ "$1" = "$2" ] || git merge-base --is-ancestor "$1" "$2" 2>/dev/null; }   # $1 이 $2 의 조상이거나 같다
+# 인덱스 파일 $1 의 머리줄 → IDX_TIP IDX_LOW. 없거나 모르는 형식이면 실패
+index_head() {
+  local a b c d; IDX_TIP=""; IDX_LOW=""
+  [ -s "$1" ] || return 1
+  read -r a b c d < "$1" || return 1
+  [ "$a" = "#" ] && [ -n "$c" ] && [ "$d" = 1 ] || return 1
+  IDX_TIP=$b; IDX_LOW=$c
+}
+# 인덱스(PATCHIDS)가 베이스 커밋 $1 과 판정할 커밋들($2…)을 덮게 한다. 덮고 있으면 아무것도 안 쓴다.
+# 범위 계산: 담은 것이 T∖L 일 때 (T'∖T) 와 (L∖M) 을 덧붙이면 T'∖M 이다 (M 은 L 의 조상, T 는 T' 의 조상).
+# 쓰기는 임시 파일에 통째로 쓰고 mv 한다: 목록의 마커와 미리보기가 동시에 불러도 같은 내용을 쓰고, 읽는 쪽은 늘 온전한 파일을 본다.
+index_update() {
+  local bsha=$1 mb want n have tip="" low="" keep="" down="" m; shift
+  mb=$({ git for-each-ref refs/heads --format='%(objectname)'; [ $# -eq 0 ] || printf '%s\n' "$@"; } | xargs git merge-base --octopus "$bsha" 2>/dev/null) || mb=""
+  if index_head "$PATCHIDS"; then
+    tip=$IDX_TIP; low=$IDX_LOW
+    if [ "$tip" = "$bsha" ] && { [ "$low" = - ] || { [ -n "$mb" ] && is_anc "$low" "$mb"; }; }; then return 0; fi
+  fi
+  # 바라는 하한: 공통 조상(없으면 처음부터). 범위가 상한을 넘으면 first-parent 로 상한만큼 거슬러 간 커밋에서 자른다
+  want=${mb:--}
+  n=$(git rev-list --count "$bsha" ${mb:+--not "$mb"} 2>/dev/null) || n=0
+  if [ "${n:-0}" -gt "$GIT_MERGED_MAX_COMMITS" ] 2>/dev/null; then
+    m=$(git rev-list --first-parent --skip="$GIT_MERGED_MAX_COMMITS" -1 "$bsha" 2>/dev/null) || m=""
+    if [ -n "$m" ]; then want=$m; n=$(git rev-list --count "$bsha" --not "$want" 2>/dev/null) || n=0; fi
+  fi
+  if [ -n "$tip" ] && is_anc "$tip" "$bsha"; then   # 이어 쓸 수 있다
+    keep=1
+    if [ "$low" = - ] || { [ "$want" != - ] && is_anc "$low" "$want"; }; then :   # 아래쪽은 이미 덮는다
+    elif [ "$want" = - ]; then down=$low; low=-
+    elif m=$(git merge-base "$low" "$want" 2>/dev/null) && [ -n "$m" ]; then down="$low --not $m"; low=$m
+    else keep=""; fi
+    if [ -n "$keep" ] && [ "$tip" = "$bsha" ] && [ -z "$down" ]; then IDX_LOW=$low; return 0; fi
+    # 하한은 스스로 올라가지 않으므로 바라는 범위보다 훨씬 커지면 새로 만든다
+    if [ -n "$keep" ]; then have=$(wc -l < "$PATCHIDS" 2>/dev/null) || have=0; have=$((${have:-0} + 0)); [ "$have" -le $((2 * ${n:-0} + 1000)) ] || keep=""; fi
+  fi
+  [ -n "$keep" ] || low=$want
+  {
+    printf '# %s %s 1\n' "$bsha" "$low"
+    if [ -n "$keep" ]; then
+      tail -n +2 "$PATCHIDS"
+      [ "$tip" = "$bsha" ] || patch_ids "$bsha" --not "$tip"
+      # shellcheck disable=SC2086  # down 은 "<커밋>" 또는 "<커밋> --not <커밋>"
+      [ -z "$down" ] || patch_ids $down
+    elif [ "$low" = - ]; then patch_ids "$bsha"
+    else patch_ids "$bsha" --not "$low"; fi
+  } > "$PATCHIDS.$$" 2>/dev/null && { mv -f "$PATCHIDS.$$" "$PATCHIDS" 2>/dev/null || rm -f "$PATCHIDS.$$"; }
+  IDX_LOW=$low
+}
+merge_prepare() {  # $1 베이스 커밋, $2… 판정할 커밋(인덱스의 범위에 넣는다. 로컬 브랜치는 늘 들어간다). 한 번만.
   # 행 작업을 fork 하기 전에 불러 자식이 결과를 상속받게 한다
   [ "$MERGE_READY" = "$1" ] && return 0
-  local bsha=$1 mb; shift
+  local bsha=$1 dirs common; shift
   MERGE_READY=$bsha
   MERGED_SET=$(git for-each-ref --merged "$bsha" refs/heads --format='%(refname:short)' 2>/dev/null || true)
-  MT_OBJECTS=$(git rev-parse --path-format=absolute --git-path objects 2>/dev/null || true)   # merged_by_tree 가 읽기만 할 곳
+  dirs=$(git rev-parse --path-format=absolute --git-path objects --git-common-dir 2>/dev/null || true)
+  MT_OBJECTS=${dirs%%$'\n'*}; common=${dirs#*$'\n'}   # merged_by_tree 가 읽기만 할 곳 · 저장소(워크트리들이 함께 쓰는 .git)
   pr_file || true
   if [ -n "$GIT_MERGED_NO_CACHE" ]; then PATCHIDS=$(mktemp "${TMPDIR:-/tmp}/git-merged.ids.XXXXXX") || { PATCHIDS=""; return 0; }
   else
-    PATCHIDS="$GIT_MERGED_CACHE/patchids/$bsha"
-    [ -s "$PATCHIDS" ] && return 0
+    PATCHIDS="$GIT_MERGED_CACHE/index/$(printf '%s\n%s' "$common" "$(base)" | git hash-object --stdin)"
     mkdir -p "${PATCHIDS%/*}"
   fi
-  mb=$({ git for-each-ref refs/heads --format='%(objectname)'; [ $# -eq 0 ] || printf '%s\n' "$@"; } | xargs git merge-base --octopus "$bsha" 2>/dev/null) || mb=""
-  { if [ -n "$mb" ]; then patch_ids "$bsha" --not "$mb"; else patch_ids --max-count=2000 "$bsha"; fi; } \
-    | cut -d' ' -f1 > "$PATCHIDS.$$" && { mv -f "$PATCHIDS.$$" "$PATCHIDS" 2>/dev/null || rm -f "$PATCHIDS.$$"; }
-  [ -n "$GIT_MERGED_NO_CACHE" ] && return 0
-  # 다른 베이스 커밋의 집합은 더 안 쓴다. 단 임시 파일(<커밋>.<pid>)은 건드리지 않는다: 목록의 마커와 미리보기가 같은 집합을
-  # 동시에 계산하는데, 먼저 끝난 쪽이 아직 쓰는 중인 쪽의 임시 파일을 지우면 그쪽 mv 가 실패했다 (그래서 mv 실패도 죽지 않게).
-  # 집합 파일이 없으면 is_merged 는 patch-id 비교 없이 조상 관계·tree·pr 로만 판정한다. 남은 임시 파일은 1시간 뒤 치운다.
-  find "${PATCHIDS%/*}" -type f ! -name "$bsha" ! -name '*.*' -delete 2>/dev/null || true
-  find "${PATCHIDS%/*}" -type f -name '*.*' -mmin +60 -delete 2>/dev/null || true
+  index_update "$bsha" "$@" || true
+  # 인덱스 파일이 없으면 is_merged 는 patch-id 비교 없이 조상 관계·tree·pr 로만 판정한다
+}
+# 브랜치 커밋 $1 이 기준 $2 에서 갈라진 곳을 인덱스가 덮나. 아니면 patch-id 로 못 찾은 것이 "없다" 는 뜻이 아니다
+index_covers() {
+  local mb
+  [ "$IDX_LOW" = - ] && return 0
+  [ -n "$IDX_LOW" ] && mb=$(git merge-base "$2" "$1" 2>/dev/null) && is_anc "$IDX_LOW" "$mb"
 }
 in_merged_set() { local x; while IFS= read -r x; do [ "$x" = "$1" ] && return 0; done <<< "$MERGED_SET"; return 1; }
 cache_file()  { printf '%s/merged/%s' "$GIT_MERGED_CACHE" "$1"; }
-cache_get()   { local f; CACHED=""; [ -z "$GIT_MERGED_NO_CACHE" ] || return 1; f=$(cache_file "$1"); [ -f "$f" ] && IFS= read -r CACHED < "$f"; }
-cache_put()   { local f; [ -z "$GIT_MERGED_NO_CACHE" ] || return 0; f=$(cache_file "$1"); mkdir -p "${f%/*}"; printf '%s\n' "$2" > "$f.$$" && mv -f "$f.$$" "$f"; }
+# 판정 캐시. 첫 줄 → CACHED, 둘째 줄(브랜치 쪽 값, 없을 수 있다) → CACHED_X
+cache_get()   { local f; CACHED=""; CACHED_X=""; [ -z "$GIT_MERGED_NO_CACHE" ] || return 1; f=$(cache_file "$1"); [ -f "$f" ] || return 1; { IFS= read -r CACHED; IFS= read -r CACHED_X || true; } < "$f"; }
+cache_put()   { local f; [ -z "$GIT_MERGED_NO_CACHE" ] || return 0; f=$(cache_file "$1"); mkdir -p "${f%/*}"; printf '%s\n' "$2" ${3:+"$3"} > "$f.$$" && mv -f "$f.$$" "$f"; }
 # 60일 지난 판정·PR 목록과, 중간에 죽어 남은 임시 파일(1시간 지난 것)을 치운다
 merged_cache_prune() {
-  local d; for d in merged prs; do
+  local d; for d in merged prs index; do
     [ -d "$GIT_MERGED_CACHE/$d" ] && find "$GIT_MERGED_CACHE/$d" -type f -mtime +60 -delete 2>/dev/null || true
   done
+  [ -d "$GIT_MERGED_CACHE/index" ] && find "$GIT_MERGED_CACHE/index" -type f -name '*.*' -mmin +60 -delete 2>/dev/null || true
+  [ ! -d "$GIT_MERGED_CACHE/patchids" ] || /bin/rm -rf "$GIT_MERGED_CACHE/patchids"   # 예전 형식 (베이스 커밋마다 집합 하나)
   find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'git-merged.*' -mmin +60 -exec /bin/rm -rf {} + 2>/dev/null || true
 }
 
 # --- 방법별 판정 ($1 브랜치 커밋 $2 베이스 커밋. merge_prepare 뒤에 부른다) ------------------------
 by_ancestor() { [ -z "$(git rev-list -1 "$1" --not "$2" 2>/dev/null)" ]; }
-# 고유 커밋의 patch-id 가 모두 집합에 있나. 집합에 없는 id 가 하나라도 있거나 id 가 하나도 없으면 아니다
-by_rebase() {
-  local ids
+# id 들($1, 공백·줄바꿈으로 나눈 것)이 모두 인덱스에 있나. 하나도 없으면 아니다
+ids_in_index() {
   [ -n "$PATCHIDS" ] && [ -s "$PATCHIDS" ] || return 1
-  ids=$(patch_ids "$1" --not "$2" | cut -d' ' -f1)
-  [ -n "$ids" ] && [ -z "$(grep -vxF -f "$PATCHIDS" <<< "$ids")" ]
+  printf '%s\n' $1 | awk 'NR == FNR { if (FNR > 1) s[$1] = 1; next } NF { n++; if (!($1 in s)) bad = 1 } END { exit !(n > 0 && !bad) }' "$PATCHIDS" -
 }
-# merge-base 와 브랜치 끝의 diff 하나의 patch-id → SQUASH_ID (빈 값일 수 있다)
+# 고유 커밋의 patch-id 가 모두 인덱스에 있나 (id 는 REBASE_IDS 에 남긴다). 없는 id 가 하나라도 있거나 id 가 하나도 없으면 아니다
+by_rebase() {
+  REBASE_IDS=$(patch_ids "$1" --not "$2" | cut -d' ' -f1 | tr '\n' ' ') || REBASE_IDS=""
+  REBASE_IDS=${REBASE_IDS% }
+  [ -n "$REBASE_IDS" ] && ids_in_index "$REBASE_IDS"
+}
+# merge-base 와 브랜치 끝의 diff 하나의 patch-id → SQUASH_ID (빈 값일 수 있다), merge-base → SQUASH_MB
 # --no-ext-diff: diff.external(difft) 출력은 patch 가 아니라 patch-id 가 빈다
 squash_id() {
-  local mb; SQUASH_ID=""
-  mb=$(git merge-base "$2" "$1" 2>/dev/null) || return 1
-  SQUASH_ID=$(git diff --no-ext-diff "$mb" "$1" 2>/dev/null | git patch-id --stable | cut -d' ' -f1)
+  SQUASH_ID=""; SQUASH_MB=""
+  SQUASH_MB=$(git merge-base "$2" "$1" 2>/dev/null) || { SQUASH_MB=""; return 1; }
+  SQUASH_ID=$(git diff --no-ext-diff "$SQUASH_MB" "$1" 2>/dev/null | git patch-id --stable | cut -d' ' -f1) || SQUASH_ID=""
 }
 # 빈 id 는 squash 의 증거가 아니다 (diff 실패·모드만 바뀜·변경 없음). 변경이 정말 없으면 tree 가 잡는다
 by_squash() {
-  [ -n "$PATCHIDS" ] && [ -s "$PATCHIDS" ] || return 1
-  squash_id "$1" "$2" && [ -n "$SQUASH_ID" ] && grep -qxF "$SQUASH_ID" "$PATCHIDS"
+  squash_id "$1" "$2" && [ -n "$SQUASH_ID" ] && [ -n "$PATCHIDS" ] && [ -s "$PATCHIDS" ] && grep -q "^$SQUASH_ID " "$PATCHIDS"
 }
 # 베이스 커밋에 브랜치 커밋을 머지해 본 결과가 베이스 트리 그대로인가 (= 브랜치의 변경이 이미 다 들어 있다).
 # merge-tree --write-tree 는 작업 트리·인덱스를 건드리지 않지만 결과 오브젝트(블롭·트리)를 저장소에 쓴다. 머지 안 된 브랜치마다
@@ -217,19 +282,39 @@ is_merged() {
   merge_prepare "$bsha"
   in_merged_set "$ref" && { MERGED_HOW=ancestor; return 0; }
   [ -n "$rsha" ] || rsha=$(git rev-parse -q --verify "$ref^{commit}" 2>/dev/null) || return 1
-  if cache_get "$rsha" && [ "${CACHED%% *}" = "$bsha" ]; then
-    case ${CACHED##* } in
-      0) pr_merged "$ref" "$rsha" || return 1; MERGED_HOW=pr; cache_put "$rsha" "$bsha pr"; return 0 ;;
-      ancestor|rebase|squash|tree|pr) MERGED_HOW=${CACHED##* }; return 0 ;;
-    esac   # 그 밖(방법을 적지 않던 예전 형식의 1)은 다시 계산한다
+  local cb="" ch="" x="" xm xs xr
+  if cache_get "$rsha"; then cb=${CACHED%% *}; ch=${CACHED##* }; fi
+  case $ch in 0|ancestor|rebase|squash|tree|pr) ;; *) cb="" ;; esac   # 그 밖(방법을 적지 않던 예전 형식의 1)은 다시 계산한다
+  if [ -n "$cb" ] && [ "$cb" = "$bsha" ]; then
+    [ "$ch" != 0 ] && { MERGED_HOW=$ch; return 0; }
+    pr_merged "$ref" "$rsha" || return 1; MERGED_HOW=pr; cache_put "$rsha" "$bsha pr"; return 0
   fi
+  if [ -n "$cb" ] && is_anc "$cb" "$bsha"; then   # 베이스가 그때부터 앞으로만 갔다
+    if [ "$ch" != 0 ]; then MERGED_HOW=$ch; cache_put "$rsha" "$bsha $ch"; return 0; fi   # 머지된 것은 계속 머지된 것이다
+    # 아니었던 것: 브랜치 쪽 값(둘째 줄)이 아직 맞으면(merge-base 가 그대로) 그것으로 인덱스만 다시 본다
+    read -r x xm xs xr <<< "$CACHED_X" || true
+    if [ "$x" = x ] && [ -n "$xm" ] && [ "$(git merge-base "$bsha" "$rsha" 2>/dev/null || true)" = "$xm" ]; then
+      [ "$xs" != - ] || xs=""
+      if [ -n "$xr" ] && ids_in_index "$xr"; then how=rebase
+      elif [ -n "$xs" ] && [ -n "$PATCHIDS" ] && [ -s "$PATCHIDS" ] && grep -q "^$xs " "$PATCHIDS"; then how=squash
+      elif by_tree "$rsha" "$bsha"; then how=tree
+      elif pr_merged "$ref" "$rsha"; then how=pr
+      fi
+      if [ -n "$how" ]; then cache_put "$rsha" "$bsha $how"; else cache_put "$rsha" "$bsha 0" "$CACHED_X"; fi
+      MERGED_HOW=$how
+      [ -n "$how" ]; return
+    fi
+  fi
+  SQUASH_ID=""; SQUASH_MB=""; REBASE_IDS=""
   if by_ancestor "$rsha" "$bsha"; then how=ancestor   # 원격 ref 처럼 MERGED_SET 밖의 조상
   elif by_rebase "$rsha" "$bsha"; then how=rebase
   elif by_squash "$rsha" "$bsha"; then how=squash
   elif by_tree "$rsha" "$bsha"; then how=tree
   elif pr_merged "$ref" "$rsha"; then how=pr
   fi
-  cache_put "$rsha" "$bsha ${how:-0}"
+  if [ -n "$how" ]; then cache_put "$rsha" "$bsha $how"
+  elif [ -n "$SQUASH_MB" ]; then cache_put "$rsha" "$bsha 0" "x $SQUASH_MB ${SQUASH_ID:--} $REBASE_IDS"
+  else cache_put "$rsha" "$bsha 0"; fi
   MERGED_HOW=$how
   [ -n "$how" ]
 }
@@ -255,13 +340,11 @@ gm_subject() { git log -1 --format=%s "$1" 2>/dev/null || true; }
 # 기준이 로컬 베이스가 아니면(뒤처져 업스트림으로 판정한다) 그 이유를 붙인다
 gm_behind_note() { local lb; lb=$(base); [ "$1" = "$lb" ] || printf '   %s(local %s is behind)%s' "$D" "$lb" "$R"; }
 
-# squash 로 맞은 베이스 커밋 (집합 파일에는 id 만 있어 다시 찾는다. 베이스 쪽 patch-id 를 한 번 더 계산하므로 한 브랜치에만 쓴다).
-# $1 브랜치 커밋 $2 기준 커밋. SQUASH_HIT 에 커밋, 못 찾으면 빈 값
+# squash 로 맞은 베이스 커밋을 인덱스에서 찾는다. $1 브랜치 커밋 $2 기준 커밋. SQUASH_HIT 에 커밋, 못 찾으면 빈 값
 gm_squash_hit() {
-  local mb hit; SQUASH_HIT=""
-  squash_id "$1" "$2" && [ -n "$SQUASH_ID" ] || return 0
-  mb=$(git merge-base "$2" "$1" 2>/dev/null) || return 0
-  hit=$(patch_ids "$2" --not "$mb" | grep -m1 "^$SQUASH_ID " || true); SQUASH_HIT=${hit#* }
+  local hit; SQUASH_HIT=""
+  squash_id "$1" "$2" && [ -n "$SQUASH_ID" ] && [ -n "$PATCHIDS" ] && [ -s "$PATCHIDS" ] || return 0
+  hit=$(grep "^$SQUASH_ID " "$PATCHIDS" | tail -1 || true); SQUASH_HIT=${hit#* }
 }
 gm_commit_text() { printf '%s "%s"' "$(gm_short "$1")" "$(gm_subject "$1")"; }
 
@@ -274,7 +357,7 @@ gm_line() {
 # --explain: 다섯 방법을 모두 돌린다. $1 브랜치 $2 기준 ref $3 브랜치 커밋 $4 기준 커밋. 머지됐으면 0, MERGED_HOW 에 첫 방법.
 # 고유 커밋이 없으면(ancestor) rebase·squash 는 비교할 것이 없으니 no 가 아니라 n/a 로 적는다
 gm_explain() {
-  local ref=$1 b=$2 rsha=$3 bsha=$4 n pairs miss mn c hit
+  local ref=$1 b=$2 rsha=$3 bsha=$4 n pairs miss mn c hit far="forked before the patch-id index begins (GIT_MERGED_MAX_COMMITS=$GIT_MERGED_MAX_COMMITS)"
   GM_REF=$ref; GM_FIRST=""
   [ -n "$PORCELAIN" ] || printf '%s%s%s @ %s  vs  %s%s%s @ %s%s\n' "$B" "$ref" "$R" "$(gm_short "$rsha")" "$B" "$b" "$R" "$(gm_short "$bsha")" "$(gm_behind_note "$b")"
 
@@ -287,11 +370,13 @@ gm_explain() {
   elif [ -z "$PATCHIDS" ] || [ ! -s "$PATCHIDS" ]; then
     gm_line rebase "$D" skipped "no patch-ids for the base"; gm_line squash "$D" skipped "no patch-ids for the base"
   else
+    index_covers "$rsha" "$bsha" && far=""   # 덮지 못하면 "못 찾았다" 는 no 가 아니라 skipped 다
     pairs=$(patch_ids "$rsha" --not "$bsha")
     if [ -z "$pairs" ]; then gm_line rebase "$Y" no "no commits with a patch to compare"
     else
-      miss=$(grep -vF -f "$PATCHIDS" <<< "$pairs" || true)   # 집합에 없는 "<id> <커밋>" 줄
+      miss=$(awk 'NR == FNR { if (FNR > 1) s[$1] = 1; next } !($1 in s)' "$PATCHIDS" - <<< "$pairs" || true)   # 인덱스에 없는 "<id> <커밋>" 줄
       if [ -z "$miss" ]; then gm_line rebase "$G" yes "every commit has a same-patch commit in the base"; GM_FIRST=${GM_FIRST:-rebase}
+      elif [ -n "$far" ]; then gm_line rebase "$D" skipped "$far"
       else
         mn=$(grep -c . <<< "$miss"); c=${miss%%$'\n'*}; c=${c#* }
         gm_line rebase "$Y" no "$mn of $(grep -c . <<< "$pairs") commit(s) have no same-patch commit, e.g. $(gm_commit_text "$c")"
@@ -299,9 +384,10 @@ gm_explain() {
     fi
     if ! squash_id "$rsha" "$bsha"; then gm_line squash "$Y" no "no merge base"
     elif [ -z "$SQUASH_ID" ]; then gm_line squash "$Y" no "the diff has no patch-id (no change, or only file modes)"
-    elif grep -qxF "$SQUASH_ID" "$PATCHIDS"; then
+    elif grep -q "^$SQUASH_ID " "$PATCHIDS"; then
       gm_squash_hit "$rsha" "$bsha"
       gm_line squash "$G" yes "the whole diff matches ${SQUASH_HIT:+$(gm_commit_text "$SQUASH_HIT")}"; GM_FIRST=${GM_FIRST:-squash}
+    elif [ -n "$far" ]; then gm_line squash "$D" skipped "$far"
     else gm_line squash "$Y" no "no base commit has the same patch as the whole diff"; fi
   fi
 
@@ -360,7 +446,7 @@ gm_main() {
       --base) [ $# -ge 2 ] || gm_die "--base needs a ref"; MERGED_BASE=$2; shift ;;
       --base=*) MERGED_BASE=${1#--base=} ;;
       --all) all=1 ;;
-      --explain) explain=1; GIT_MERGED_NO_CACHE=1 ;;
+      --explain) explain=1 ;;
       --no-cache) GIT_MERGED_NO_CACHE=1 ;;
       --fetch) fetch=1 ;;
       --porcelain) PORCELAIN=1 ;;
