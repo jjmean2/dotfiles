@@ -1,5 +1,5 @@
 #!/bin/sh
-# tmux-resurrect 에 얹는 두 가지: 주기적 자동 저장과, 저장본을 골라 복원하는 메뉴.
+# tmux-resurrect 에 얹는 것: 주기적 자동 저장, 저장본을 골라 복원하는 메뉴, 저장본을 들여다보는 명령.
 # tmux.conf 의 "resurrect" 절이 부른다. 왜 이렇게 하는지는 그 절에 있다.
 #
 # 사용: resurrect autosave            상태바의 #() 가 status-interval 마다 부른다. 때가 됐으면 저장하고, 아무것도 출력하지 않는다
@@ -7,6 +7,10 @@
 #       resurrect restore <파일 이름>  메뉴의 항목이 부른다. 그 저장본을 last 로 가리키게 한 뒤 플러그인의 restore.sh 를 돌린다
 #       resurrect scrub <파일 경로>    플러그인의 저장 훅(@resurrect-hook-post-save-layout)이 부른다. 저장본에서 패널의
 #                                    명령줄을 지우고, 저장 디렉토리를 나만 읽게(700) 한다
+#       resurrect list                사람이 부른다. 저장본을 최근 것부터 한 줄씩 보인다 (번호, 시각, 세션·창·패널 수, 파일 이름)
+#       resurrect show [번호|파일]     사람이 부른다. 저장본 하나를 세션 > 창 > 패널 트리로 보인다. 번호는 list 의 번호,
+#                                    생략하면 가장 최근 저장본(last)
+#   list 와 show 는 읽기만 하고, tmux 서버가 없어도 돈다. tmux 안에서는 prefix : resurrect-list / resurrect-show.
 #
 # 저장본: @resurrect-dir 아래 tmux_resurrect_<YYYYmmddTHHMMSS>.txt (플러그인의 save.sh 가 쓴다. 시각은 로컬 시각).
 #       last 는 가장 최근 저장본을 가리키는 심볼릭 링크이고, 플러그인의 restore.sh 는 늘 last 를 읽는다.
@@ -18,7 +22,7 @@
 
 plugin="$HOME/.local/share/tmux/plugins/tmux-resurrect"
 self="$HOME/.config/tmux/scripts/resurrect"
-dir=$(tmux show-option -gqv @resurrect-dir)
+dir=$(tmux show-option -gqv @resurrect-dir 2>/dev/null)
 [ -n "$dir" ] || dir="$HOME/.local/state/tmux/resurrect"
 
 # 저장본 파일 이름에서 "MM-DD HH:MM" 을 뽑는다.
@@ -34,7 +38,58 @@ counts() {
         END { printf "세션 %d  창 %d  패널 %d", n, w, p }' "$1"
 }
 
+# 저장본 파일 이름을 최근 것부터.
+saves() {
+    ls "$dir" 2>/dev/null | grep '^tmux_resurrect_[0-9T]*\.txt$' | sort -r
+}
+
 case "${1:-}" in
+list)
+    all=$(saves)
+    if [ -z "$all" ]; then
+        echo "저장본이 없다 ($dir)"
+        exit 0
+    fi
+    latest=$(readlink "$dir/last" 2>/dev/null)
+    echo "$dir"
+    n=1
+    for f in $all; do
+        mark=" "
+        [ "$f" = "$latest" ] && mark="*"
+        printf '%s %2d  %s  %s  %s\n' "$mark" "$n" "$(stamp "$f")" "$(counts "$dir/$f")" "$f"
+        n=$((n + 1))
+    done
+    echo "* = last (prefix C-s 와 자동 저장이 비교하는 저장본).  resurrect show <번호> 로 내용을 본다"
+    ;;
+
+show)
+    arg=${2:-}
+    case "$arg" in
+    "") file=$(readlink "$dir/last" 2>/dev/null) ;;
+    *[!0-9]*) file=$(basename "$arg") ;;
+    *) file=$(saves | sed -n "${arg}p") ;;
+    esac
+    if [ -z "$file" ] || [ ! -f "$dir/$file" ]; then
+        echo "저장본이 없다: ${arg:-last} ($dir). resurrect list 로 번호를 본다" >&2
+        exit 1
+    fi
+    echo "$file  ($(stamp "$file"), $(counts "$dir/$file"))"
+    # 저장본은 pane 줄이 먼저, window 줄이 나중에 온다. 다 읽은 뒤 창 순서대로 그 창의 패널을 찍는다.
+    # * 는 그 세션에서 보고 있던 창, 그 창에서 활성이던 패널. 디렉토리의 홈은 ~ 로 줄인다.
+    awk -F '\t' -v home="$HOME" '
+        $1 == "pane" {
+            w = $2 SUBSEP $3
+            path = substr($8, 2)
+            if (index(path, home) == 1) path = "~" substr(path, length(home) + 1)
+            panes[w] = panes[w] sprintf("      %s %s  %s  %s\n", ($9 == 1 ? "*" : " "), $6, path, $10)
+        }
+        $1 == "window" {
+            if ($2 != session) { session = $2; print session }
+            printf "  %s %s: %s\n", ($6 ~ /\*/ ? "*" : " "), $3, substr($4, 2)
+            printf "%s", panes[$2 SUBSEP $3]
+        }' "$dir/$file"
+    ;;
+
 autosave)
     [ -x "$plugin/scripts/save.sh" ] || exit 0
     # 기본 소켓의 서버만 저장한다. tmux -L <이름> 으로 띄운 서버(테스트 등)가 같은 설정을 읽어도 저장본을 덮지 않는다.
@@ -55,7 +110,7 @@ autosave)
 
 menu)
     client=${2:-}
-    all=$(ls "$dir" 2>/dev/null | grep '^tmux_resurrect_[0-9T]*\.txt$' | sort -r)
+    all=$(saves)
     if [ -z "$all" ]; then
         tmux display-message "resurrect: 저장본이 없다 ($dir). prefix C-s 로 저장한다"
         exit 0
@@ -107,7 +162,7 @@ scrub)
     ;;
 
 *)
-    echo "사용: resurrect autosave | menu [client] | restore <파일 이름> | scrub <파일 경로>" >&2
+    echo "사용: resurrect list | show [번호|파일] | autosave | menu [client] | restore <파일 이름> | scrub <파일 경로>" >&2
     exit 2
     ;;
 esac
