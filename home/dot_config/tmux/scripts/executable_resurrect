@@ -11,8 +11,9 @@
 # 저장본: @resurrect-dir 아래 tmux_resurrect_<YYYYmmddTHHMMSS>.txt (플러그인의 save.sh 가 쓴다. 시각은 로컬 시각).
 #       last 는 가장 최근 저장본을 가리키는 심볼릭 링크이고, 플러그인의 restore.sh 는 늘 last 를 읽는다.
 #       save.sh 는 직전 저장본과 내용이 같으면 새 파일을 남기지 않고, 30일 지난 것은 지운다 (최근 5개는 남긴다).
-# 서버 옵션: @my-resurrect-interval  자동 저장 주기(분). 기본 15. 0 이면 자동 저장을 끈다
-#           @my-resurrect-last      마지막으로 자동 저장을 건 시각(유닉스 초). 이 스크립트가 쓴다
+# 서버 옵션: @my-resurrect-autosave  on 일 때만 자동 저장한다. prefix M-s 가 켜고 끈다 (기본은 값 없음 = 끔)
+#           @my-resurrect-interval  자동 저장 주기(분). 기본 15
+#           @my-resurrect-last      마지막으로 자동 저장을 건 시각(유닉스 초). 이 스크립트가 쓰고, 켤 때 prefix M-s 가 지운다
 #       이름이 @resurrect- 로 시작하지 않는 것은 플러그인의 옵션과 섞이지 않게 하려는 것이다.
 
 plugin="$HOME/.local/share/tmux/plugins/tmux-resurrect"
@@ -38,11 +39,13 @@ autosave)
     [ -x "$plugin/scripts/save.sh" ] || exit 0
     # 기본 소켓의 서버만 저장한다. tmux -L <이름> 으로 띄운 서버(테스트 등)가 같은 설정을 읽어도 저장본을 덮지 않는다.
     [ "$(tmux display-message -p '#{b:socket_path}')" = default ] || exit 0
+    # 상태바는 켜져 있을 때만 이 스크립트를 부르지만, 끈 직후 남은 호출이 저장하지 않게 여기서도 본다.
+    [ "$(tmux show-option -gqv @my-resurrect-autosave)" = on ] || exit 0
     interval=$(tmux show-option -gqv @my-resurrect-interval)
     [ "${interval:=15}" -gt 0 ] 2>/dev/null || exit 0
     now=$(date +%s)
     last=$(tmux show-option -gqv @my-resurrect-last)
-    # 서버가 뜬 뒤 처음 불린 것이면 시각만 적는다. 막 뜬 빈 서버를 바로 저장해 봐야 쓸모가 없다.
+    # 켠 뒤 처음 불린 것이면 시각만 적는다. 첫 저장은 그로부터 한 주기 뒤다.
     if [ -n "$last" ] && [ "$now" -lt $((last + interval * 60)) ]; then exit 0; fi
     tmux set-option -g @my-resurrect-last "$now"
     [ -n "$last" ] || exit 0
