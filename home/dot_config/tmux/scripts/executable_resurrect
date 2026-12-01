@@ -2,24 +2,25 @@
 # tmux-resurrect 에 얹는 것: 주기적 자동 저장, 저장본을 골라 복원하는 메뉴, 저장본을 들여다보는 명령.
 # tmux.conf 의 "resurrect" 절이 부른다. 왜 이렇게 하는지는 그 절에 있다.
 #
-# 사용: resurrect autosave            상태바의 #() 가 status-interval 마다 부른다. 때가 됐으면 저장하고, 아무것도 출력하지 않는다
+# 사용: resurrect save [quiet]        prefix C-s 와 autosave 가 부른다. 지금 배치를 저장본으로 쓴다 (플러그인의 save.sh 를 대신한다)
+#       resurrect autosave            상태바의 #() 가 status-interval 마다 부른다. 때가 됐으면 저장하고, 아무것도 출력하지 않는다
 #       resurrect menu [client]       prefix C-r 이 부른다. 저장본 목록을 메뉴로 띄운다
 #       resurrect restore <파일 이름>  메뉴의 항목이 부른다. 그 저장본을 last 로 가리키게 한 뒤 플러그인의 restore.sh 를 돌리고,
 #                                    새로 생긴 패널에 에이전트·프로세스를 다시 띄울 명령을 입력한다
-#       resurrect scrub <파일 경로>    플러그인의 저장 훅(@resurrect-hook-post-save-layout)이 부른다. 저장본에서 패널의
+#       resurrect scrub <파일 경로>    플러그인의 save.sh 가 저장할 때(묶인 세션이 있을 때만) 훅으로 부른다. 저장본에서 패널의
 #                                    명령줄을 지우고(되살릴 것만 남긴다), 에이전트의 대화 ID 를 덧붙이고, 저장 디렉토리를
 #                                    나만 읽게(700) 한다
-#       resurrect saved               플러그인의 저장 훅(@resurrect-hook-post-save-all)이 부른다. 상태바에 띄울 저장 시각을 적는다
+#       resurrect saved               위와 같은 때 플러그인의 저장 끝 훅이 부른다. 상태바에 띄울 저장 시각을 적는다
 #       resurrect init                tmux.conf 가 읽힐 때 부른다. 이 서버가 뜨기 전의 마지막 저장본 시각을 적는다
 #       resurrect list                사람이 부른다. 저장본을 최근 것부터 한 줄씩 보인다 (번호, 시각, 세션·창·패널 수, 파일 이름)
 #       resurrect show [번호|파일]     사람이 부른다. 저장본 하나를 세션 > 창 > 패널 트리로 보인다. 번호는 list 의 번호,
 #                                    생략하면 가장 최근 저장본(last)
 #   list 와 show 는 읽기만 하고, tmux 서버가 없어도 돈다. tmux 안에서는 prefix : resurrect-list / resurrect-show.
 #
-# 저장본: @resurrect-dir 아래 tmux_resurrect_<YYYYmmddTHHMMSS>.txt (플러그인의 save.sh 가 쓴다. 시각은 로컬 시각).
+# 저장본: @resurrect-dir 아래 tmux_resurrect_<YYYYmmddTHHMMSS>.txt (save 가 쓴다. 형식은 플러그인의 save.sh 것 그대로. 시각은 로컬 시각).
 #       last 는 가장 최근 저장본을 가리키는 심볼릭 링크이고, 플러그인의 restore.sh 는 늘 last 를 읽는다.
-#       save.sh 는 직전 저장본과 내용이 같으면 새 파일을 남기지 않고, 30일 지난 것은 지운다 (최근 5개는 남긴다).
-#       scrub 이 덧붙이는 줄 (탭 구분): agent <세션 이름> <창 번호> <패널 번호> <에이전트: claude|cursor> <대화 ID>
+#       직전 저장본과 내용이 같으면 새 파일을 남기지 않고, 30일 지난 것은 지운다 (최근 5개는 남긴다).
+#       저장할 때 덧붙이는 줄 (탭 구분): agent <세션 이름> <창 번호> <패널 번호> <에이전트: claude|cursor> <대화 ID>
 #       플러그인의 restore.sh 는 첫 칸이 pane·window·state·grouped_session 인 줄만 읽어 이 줄을 건너뛴다.
 #       설계: docs/resurrect-restore.md
 # 서버 옵션: @my-resurrect-autosave  on 일 때만 자동 저장한다. prefix M-s 가 켜고 끈다 (기본은 값 없음 = 끔)
@@ -120,6 +121,33 @@ agent_lines() {
         END { for (k in line) print line[k] }' | sort
 }
 
+# 저장본($1)을 다듬는다: 되살릴 것이 아닌 명령줄을 지우고, 에이전트 줄을 덧붙이고, 디렉토리를 나만 읽게 한다.
+#   pane 줄의 열한째 칸이 ":<전체 명령줄>" 이다. 되살릴 프로그램(commands)의 것만 남기고 나머지는 ":" 만 남긴다.
+#   명령줄에 탭이 들어 있으면 칸이 더 늘어나므로 그런 줄은 남기지 않는다. 견줄 때는 첫 낱말의 디렉토리를 뗀다.
+#   다른 줄(window, state 등)은 그대로 둔다. 끝에 지금 떠 있는 에이전트의 agent 줄을 덧붙인다.
+#   임시 파일 이름은 메뉴가 저장본으로 세지 않는 꼴(.tmp)이다. 실패하면 원래 파일을 건드리지 않는다.
+scrub_file() {
+    chmod 700 "$(dirname "$1")"
+    {
+        KEEP=$(commands) awk -F '\t' '
+            BEGIN { nk = split(ENVIRON["KEEP"], keep, "\n") }
+            $1 == "pane" {
+                out = ":"
+                if (NF == 11) {
+                    c = substr($11, 2); first = c; rest = ""
+                    if ((sp = index(c, " ")) > 0) { first = substr(c, 1, sp - 1); rest = substr(c, sp) }
+                    sub(/.*\//, "", first); norm = first rest
+                    for (i = 1; i <= nk; i++)
+                        if (keep[i] != "" && (norm == keep[i] || index(norm, keep[i] " ") == 1)) { out = ":" norm; break }
+                }
+                for (i = 1; i <= 10; i++) printf "%s\t", $i
+                print out; next
+            }
+            $1 == "agent" { next }
+            { print }' "$1" && agent_lines
+    } > "$1.tmp" && mv "$1.tmp" "$1" || rm -f "$1.tmp"
+}
+
 case "${1:-}" in
 saved)
     # 직전 저장본과 같아 새 파일이 남지 않았을 때도 불린다. 그 시각의 배치가 디스크에 있다는 뜻으로는 같다.
@@ -199,7 +227,6 @@ show)
     ;;
 
 autosave)
-    [ -x "$plugin/scripts/save.sh" ] || exit 0
     # 기본 소켓의 서버만 저장한다. tmux -L <이름> 으로 띄운 서버(테스트 등)가 같은 설정을 읽어도 저장본을 덮지 않는다.
     [ "$(tmux display-message -p '#{b:socket_path}')" = default ] || exit 0
     # 상태바는 켜져 있을 때만 이 스크립트를 부르지만, 끈 직후 남은 호출이 저장하지 않게 여기서도 본다.
@@ -212,8 +239,8 @@ autosave)
     if [ -n "$last" ] && [ "$now" -lt $((last + interval * 60)) ]; then exit 0; fi
     tmux set-option -g @my-resurrect-last "$now"
     [ -n "$last" ] || exit 0
-    # quiet: 상태 줄에 "Saving..." 을 띄우지 않는다. 출력을 끊어야 #() 가 저장이 끝나기를 기다리지 않는다.
-    "$plugin/scripts/save.sh" quiet >/dev/null 2>&1 &
+    # quiet: 상태 줄에 메시지를 띄우지 않는다. 출력을 끊어야 #() 가 저장이 끝나기를 기다리지 않는다.
+    "$self" save quiet >/dev/null 2>&1 &
     ;;
 
 menu)
@@ -286,37 +313,86 @@ EOF
     tmux display-message -d 5000 "resurrect: 에이전트 $agents, 프로세스 $procs $did"
     ;;
 
+save)
+    # 플러그인의 save.sh 와 같은 저장본을 쓰되, 패널마다가 아니라 통틀어 한 번씩만 묻는다.
+    #   save.sh 는 패널 하나에 프로세스를 8개쯤 띄운다 (옵션 읽기, 명령줄을 찾는 스크립트, ps, sed, grep, cut …).
+    #   macOS 의 ps 는 한 번에 40ms 남짓이라 패널 60개면 저장에 몇 초가 걸린다.
+    #   여기서는 tmux list-panes 한 번, ps 한 번, 창마다 tmux 한 번이다.
+    # 형식은 save.sh 의 것 그대로다 (복원은 플러그인의 restore.sh 가 읽는다). 맞춘 것:
+    #   - pane 줄의 디렉토리는 첫 공백만 "\ " 로 바꾼다 (save.sh 가 그렇게 한다. restore.sh 는 read 로 되돌린다)
+    #   - 명령줄은 패널 셸의 자식 가운데 ps 에 먼저 나온 것 하나 (save.sh 는 ps -ao ppid,args 에서 부모가 패널 pid 인 줄)
+    #   - window 줄 끝은 그 창에 automatic-rename 을 따로 정했으면 그 값, 아니면 ":"
+    #   - state 줄은 부른 쪽에 클라이언트가 없으면(자동 저장) 세션 이름이 빈다. save.sh 도 같다
+    # 묶인 세션(new-session -t 로 만든 것)이 있으면 save.sh 에 맡긴다. 그 경우의 줄(grouped_session)은 여기서 만들지 않는다.
+    # save.sh 가 훅으로 부르던 scrub 과 saved 는 여기서 직접 한다.
+    quiet=${2:-}
+    if tmux list-sessions -F '#{session_grouped}' 2>/dev/null | grep -qx 1; then
+        exec "$plugin/scripts/save.sh" $quiet
+    fi
+    mkdir -p "$dir" || exit 1
+    name="tmux_resurrect_$(date +%Y%m%dT%H%M%S).txt"
+    new="$dir/$name.new"
+    panes=$(tmux list-panes -a -F 'pane	#{session_name}	#{window_index}	#{window_active}	:#{window_flags}	#{pane_index}	#{pane_title}	:#{pane_current_path}	#{pane_active}	#{pane_current_command}	#{pane_pid}') || exit 1
+    {
+        # ps 의 줄(부모 pid, 명령줄)을 먼저 읽고, 구분 줄 뒤에 pane 줄을 읽어 명령줄을 붙인다.
+        { ps -ao ppid=,args= 2>/dev/null; printf '\001\n%s\n' "$panes"; } | awk '
+            !second {
+                if ($0 == "\001") { second = 1; next }
+                line = $0; sub(/^ +/, "", line)
+                if ((sp = index(line, " ")) == 0) next
+                p = substr(line, 1, sp - 1); a = substr(line, sp + 1); sub(/^ +/, "", a)
+                if (!(p in cmd)) cmd[p] = a
+                next
+            }
+            {
+                n = split($0, f, "\t")
+                if (n < 11) next
+                sub(/ /, "\\ ", f[8])
+                for (i = 1; i <= 10; i++) printf "%s\t", f[i]
+                print ":" cmd[f[11]]
+            }'
+        tmux list-windows -a -F '#{window_id}	window	#{session_name}	#{window_index}	:#{window_name}	#{window_active}	:#{window_flags}	#{window_layout}' |
+            while IFS='	' read -r id rest; do
+                rename=$(tmux show-window-options -v -t "$id" automatic-rename 2>/dev/null)
+                printf '%s\t%s\n' "$rest" "${rename:-:}"
+            done
+        tmux display-message -p 'state	#{client_session}	#{client_last_session}'
+    } > "$new" || exit 1
+    scrub_file "$new"
+
+    # 직전 저장본과 같으면 새 파일을 남기지 않는다. 다르면 last 를 옮긴다 (플러그인이 쓰는 것과 같은 상대 링크).
+    if [ -f "$dir/last" ] && cmp -s "$new" "$dir/last"; then
+        rm -f "$new"
+        kept=""
+    else
+        mv "$new" "$dir/$name" && (cd "$dir" && ln -sfn "$name" last) || exit 1
+        kept=$name
+    fi
+    # 오래된 저장본 지우기: @resurrect-delete-backup-after 일(기본 30)이 지난 것. 최근 5개는 날짜와 상관없이 남긴다.
+    days=$(tmux show-option -gqv @resurrect-delete-backup-after)
+    newest=$(saves | head -n 5)
+    find "$dir" -maxdepth 1 -type f -name 'tmux_resurrect_*.txt' -mtime "+${days:-30}" 2>/dev/null |
+        while IFS= read -r old; do
+            printf '%s\n' "$newest" | grep -qxF "$(basename "$old")" || rm -f "$old"
+        done
+    tmux set-option -g @my-resurrect-saved "$(date +%H:%M)"
+    tmux refresh-client -S 2>/dev/null
+    [ "$quiet" = quiet ] && exit 0
+    if [ -n "$kept" ]; then
+        tmux display-message -d 3000 "resurrect: 저장했다 ($(counts "$dir/$kept"))"
+    else
+        tmux display-message -d 3000 "resurrect: 직전 저장본과 같다 (새 파일을 남기지 않았다)"
+    fi
+    ;;
+
 scrub)
     file=${2:-}
     [ -f "$file" ] || exit 0
-    chmod 700 "$(dirname "$file")"
-    # pane 줄의 열한째 칸이 ":<전체 명령줄>" 이다 (플러그인이 ps 로 읽어 적는다). 되살릴 프로그램(commands)의 것만
-    # 남기고 나머지는 ":" 만 남긴다. 명령줄에 탭이 들어 있으면 칸이 더 늘어나므로 그런 줄은 남기지 않는다.
-    # 견줄 때는 첫 낱말의 디렉토리를 뗀다. 다른 줄(window, state 등)은 그대로 둔다.
-    # 끝에 지금 떠 있는 에이전트의 agent 줄을 덧붙인다. 임시 파일 이름은 메뉴가 저장본으로 세지 않는 꼴(.tmp)이다.
-    # 실패하면 원래 파일을 건드리지 않는다.
-    {
-        KEEP=$(commands) awk -F '\t' '
-            BEGIN { nk = split(ENVIRON["KEEP"], keep, "\n") }
-            $1 == "pane" {
-                out = ":"
-                if (NF == 11) {
-                    c = substr($11, 2); first = c; rest = ""
-                    if ((sp = index(c, " ")) > 0) { first = substr(c, 1, sp - 1); rest = substr(c, sp) }
-                    sub(/.*\//, "", first); norm = first rest
-                    for (i = 1; i <= nk; i++)
-                        if (keep[i] != "" && (norm == keep[i] || index(norm, keep[i] " ") == 1)) { out = ":" norm; break }
-                }
-                for (i = 1; i <= 10; i++) printf "%s\t", $i
-                print out; next
-            }
-            $1 == "agent" { next }
-            { print }' "$file" && agent_lines
-    } > "$file.tmp" && mv "$file.tmp" "$file" || rm -f "$file.tmp"
+    scrub_file "$file"
     ;;
 
 *)
-    echo "사용: resurrect list | show [번호|파일] | autosave | menu [client] | restore <파일 이름> | scrub <파일 경로> | saved | init" >&2
+    echo "사용: resurrect save [quiet] | list | show [번호|파일] | autosave | menu [client] | restore <파일 이름> | scrub <파일 경로> | saved | init" >&2
     exit 2
     ;;
 esac

@@ -47,7 +47,7 @@
 
 | 단계 | 하는 일 |
 |---|---|
-| 저장 (`post-save-layout` 훅, 지금 `scrub` 이 도는 자리) | `agent-state dir` 의 레코드 중 주인 프로세스가 살아 있고 `tmux_pane` 이 있는 것을 골라, 패널 ID 를 "세션:창.패널" 자리로 바꿔 저장본 끝에 `agent` 줄로 덧붙인다 |
+| 저장 (`resurrect save`. 명령줄을 지우는 `scrub_file` 자리) | `agent-state dir` 의 레코드 중 주인 프로세스가 살아 있고 `tmux_pane` 이 있는 것을 골라, 패널 ID 를 "세션:창.패널" 자리로 바꿔 저장본 끝에 `agent` 줄로 덧붙인다 |
 | 복원 (`restore.sh` 가 끝난 뒤) | `agent` 줄마다 그 자리의 패널에 이어 가기 명령을 입력한다 |
 
 저장본에 덧붙는 줄 (탭 구분):
