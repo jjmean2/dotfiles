@@ -33,21 +33,25 @@ DIM="${ESC}[2m"
 SEP="${DIM} · ${R}"
 
 # 경로: ~ 로 줄이고 마지막 $1 단계만 남긴다 (PROMPT_DIRTRIM 과 같은 동작).
+# 기준점(~ 또는 /)은 자르지 않는다: ~/a/b/c/d → ~/.../c/d, /a/b/c/d → /.../c/d
 path_disp() {
-  local keep=$1 disp=$cwd n i out
+  local keep=$1 anchor="" rest n i out
   case "$cwd" in
-    "$HOME") disp="~" ;;
-    "$HOME"/*) disp="~/${cwd#"$HOME"/}" ;;
+    "$HOME") printf '~'; return ;;
+    "$HOME"/*) anchor="~"; rest=${cwd#"$HOME"/} ;;
+    *) rest=${cwd#/} ;;
   esac
+  [ -z "$rest" ] && { printf '/'; return; }
   local -a parts
-  IFS='/' read -r -a parts <<<"${disp#/}"
+  IFS='/' read -r -a parts <<<"$rest"
   n=${#parts[@]}
   if [ "$n" -gt "$keep" ]; then
-    out="..."
+    out="${anchor}/..."
     for ((i = n - keep; i < n; i++)); do out+="/${parts[i]}"; done
-    disp=$out
+  else
+    out="${anchor}/${rest}"
   fi
-  printf '%s' "$disp"
+  printf '%s' "$out"
 }
 
 # user@host 는 SSH 접속일 때만
