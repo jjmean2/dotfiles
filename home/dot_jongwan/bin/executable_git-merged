@@ -259,7 +259,7 @@ by_rebase() {
   [ -n "$REBASE_IDS" ] && ids_in_index "$REBASE_IDS"
 }
 # merge-base 와 브랜치 끝의 diff 하나의 patch-id → SQUASH_ID (빈 값일 수 있다), merge-base → SQUASH_MB
-# --no-ext-diff: diff.external(difft) 출력은 patch 가 아니라 patch-id 가 빈다
+# --no-ext-diff: diff.external(difft 등)이 켜져 있으면 출력이 patch 가 아니라 patch-id 가 빈다
 squash_id() {
   SQUASH_ID=""; SQUASH_MB=""
   SQUASH_MB=$(git merge-base "$2" "$1" 2>/dev/null) || { SQUASH_MB=""; return 1; }
