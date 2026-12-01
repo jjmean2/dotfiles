@@ -28,7 +28,7 @@ packages:
       - tmux
       # tmux 상태바의 git 상태 표시 (tmux.conf 의 status-right 가 호출)
       - gitmux
-      # 구문 단위 diff (dot_config/git/config.darwin 의 diff.external)
+      # 구문 단위 diff (dot_config/git/config.darwin 의 ddiff·dshow·dlog alias)
       - difftastic
       # 프로세스·자원 모니터. htop 은 프로세스를 다룰 때(정렬·kill·트리), btop 은 시스템 전체를 그래프로 볼 때
       # (tmux prefix b 가 floating pane 으로 띄운다)

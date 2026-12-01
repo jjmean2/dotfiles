@@ -1,10 +1,14 @@
-# git diff 를 difftastic(구문 단위 비교)으로 본다. show / log -p 는 --ext-diff 를 붙여야 쓰고,
-# 한 번만 끄려면 --no-ext-diff. patch 를 파싱하는 스크립트(patch-id, apply)는 반드시 --no-ext-diff 를 붙인다.
-# add -p 와 commit -v 는 external diff 를 쓰지 않는다.
+# git diff / show / log -p 는 git 기본 patch 를 그대로 낸다 (스크립트·add -p·patch-id 가 안전하다).
+# 구문 단위 비교(difftastic)는 원할 때만 alias 로 부른다: git ddiff / dshow / dlog.
+# alias 는 그 명령에만 diff.external 을 켠다. difftool 과 달리 이름 변경·권한 변경 정보도 difft 에 넘어간다.
+[alias]
+	ddiff = -c diff.external=difft diff
+	dshow = -c diff.external=difft show --ext-diff
+	dlog = -c diff.external=difft log -p --ext-diff
+# git difftool 은 GUI 로 볼 때 쓴다. vscode 는 git 내장 도구라 cmd 를 따로 정의하지 않는다
+# (code --wait --diff "$LOCAL" "$REMOTE"). 이번만 다른 도구는 -t <도구>, 목록은 --tool-help.
 [diff]
-	external = difft
-[difftool "vscode"]
-	cmd = code --wait --diff $LOCAL $REMOTE
+	tool = vscode
 # diffFilter 는 페이저가 아니라 줄 수를 그대로 두는 변환 필터다 (git 이 출력을 받아 hunk 로 나눈다).
 # 페이저를 붙여도 출력이 tty 가 아니라 그냥 통과할 뿐이다. 긴 hunk 는 add -p 안에서 P 로 페이저에 띄운다.
 [interactive]
