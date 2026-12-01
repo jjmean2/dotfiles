@@ -5,8 +5,10 @@
 	external = difft
 [difftool "vscode"]
 	cmd = code --wait --diff $LOCAL $REMOTE
+# diffFilter 는 페이저가 아니라 줄 수를 그대로 두는 변환 필터다 (git 이 출력을 받아 hunk 로 나눈다).
+# 페이저를 붙여도 출력이 tty 가 아니라 그냥 통과할 뿐이다. 긴 hunk 는 add -p 안에서 P 로 페이저에 띄운다.
 [interactive]
-	diffFilter = diff-highlight | less
+	diffFilter = diff-highlight
 [pager]
 	log = diff-highlight | less
 	show = diff-highlight | less
