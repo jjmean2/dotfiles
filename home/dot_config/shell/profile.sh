@@ -57,6 +57,8 @@ if command -v mise >/dev/null 2>&1; then
 	esac
 fi
 
+# 여기서 넣는 것은 profile.d 조각이 이 안의 도구(mise 등)를 찾을 수 있게 하기 위해서다.
+# 최종 우선순위는 profile.d 를 읽은 뒤 아래 '사용자 bin 끌어올리기' 에서 정한다.
 PATH="$HOME/.local/bin:$PATH"
 
 # 임시 서버 래퍼(저장소 루트의 jw-ephemeral)가 sudo 없이 설치한 필수 도구. 래퍼로 설치한 서버에만 있고,
@@ -86,6 +88,28 @@ fi
 # PATH 는 나중에 넣은 것이 앞에 오므로, 나중에 읽힌 파일의 도구가 같은 이름의 명령에서 이긴다.
 _jw_dir="$HOME/.config/shell/profile.d"
 . "$HOME/.config/shell/load-dir.sh"
+
+# ==================================================
+# 🛠️ 사용자 bin 끌어올리기: ~/.local/bin, jw-ephemeral/bin
+# ==================================================
+# ~/.local/bin 은 직접 건 심링크, pipx·uv tool, 자체 설치기(claude, mise 등)가 쓰는 자리라 사용자가 고른 것이
+# 모인다. 그래서 언어별 전역 설치 디렉터리(profile.d: go/bin, bun, pnpm, pixi 등)보다 앞에 오게 한다.
+# 위에서 이미 넣었으므로 그 자리를 빼고 맨 앞으로 옮긴다 (PATH 에 같은 항목이 두 번 들어가지 않게).
+# 순서: jw-ephemeral/bin > ~/.local/bin > profile.d 도구들. 개인 도구(~/.jongwan/bin)는 아래에서 이보다 더 앞에 들어간다.
+_jw_path_front() {
+	case ":$PATH:" in
+	*":$1:"*)
+		_jw_p=":$PATH:"
+		_jw_p="${_jw_p%%:"$1":*}:${_jw_p#*:"$1":}"
+		_jw_p="${_jw_p#:}"
+		PATH="$1${_jw_p:+:${_jw_p%:}}"
+		unset _jw_p
+		;;
+	esac
+}
+_jw_path_front "$HOME/.local/bin"
+_jw_path_front "${XDG_STATE_HOME:-$HOME/.local/state}/jw-ephemeral/bin"
+unset -f _jw_path_front
 
 # ==================================================
 # 🛠️ 개인 도구 PATH 설정
