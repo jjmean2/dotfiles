@@ -83,8 +83,9 @@ dotfiles 없이 설치하는 방법은 [작업별 안내의 "다른 tmux 설정�
    확인 목록이 겹쳐 뜬다. `alt-enter` 는 친 이름이 무엇이 될지 늘 먼저 보여 준다. 여기서는 제목이 `new branch 'try-tmux-dev'`
    이고, 미리보기에 베이스 브랜치(보통 `main`)에서 새 브랜치를 만든다는 내용과 워크트리 경로가 나온다.
 
-4. `create from main` 에서 `enter` 를 누른다. 그만두려면 `back` 을 고르거나 `esc` 로 목록에 돌아간다.
-   (원격이 있는 저장소면 `create from origin/main` 행도 보인다. 로컬 `main` 대신 원격 쪽에서 가르는 선택이다.)
+4. 첫 행에서 `enter` 를 누른다. 원격이 있는 저장소면 첫 행은 `create from origin/main` 이고(원격 쪽에서 가른다), 그 아래
+   `create from main` 이 로컬 `main` 에서 가르는 선택이다. 원격이 없으면 `create from main` 하나다.
+   그만두려면 `back` 을 고르거나 `esc` 로 목록에 돌아간다.
 
 **결과:**
 

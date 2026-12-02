@@ -335,12 +335,13 @@ git config tmux-dev.worktree.setup 'cp "$TMUX_WORKTREE_MAIN/.env" . && pnpm inst
 
 ### 베이스 브랜치 바꾸기
 
-새 브랜치는 로컬 기본 브랜치에서 갈라진다 (`origin/HEAD` 가 가리키는 이름, 없으면 `main` → `master`).
+새 브랜치는 기본 브랜치(`origin/HEAD` 가 가리키는 이름, 없으면 `main` → `master`)의 원격 쪽에서, 원격 쪽이 없으면 로컬에서 갈라진다.
 
-**원격 쪽에서 가르기.** 로컬 `main` 을 pull 하지 않았거나, 로컬 `main` 에 아직 푸시하지 않은 커밋이 있을 때 쓴다.
+**원격 쪽과 로컬 중 고르기.** 원격 브랜치가 있으면 확인 목록의 첫 행(기본)은 `create from origin/main` 이다. 로컬 `main` 을
+pull 하지 않았어도 최신에서 시작한다. 로컬 `main` 에 아직 푸시하지 않은 커밋까지 담고 싶으면 둘째 행 `create from main` 을 고른다.
 
 1. `prefix W` 에서 새 브랜치 이름을 치고 `alt-enter` 를 누른다.
-2. 확인 목록에서 `create from origin/main` 을 고른다. 행 뒤에 로컬과의 차이가 붙는다.
+2. 확인 목록의 첫 행 `create from origin/main` 에 로컬과의 차이가 붙는다.
 
    | 표시 | 뜻 |
    |---|---|
