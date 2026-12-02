@@ -30,6 +30,8 @@ packages:
       - gitmux
       # 구문 단위 diff (dot_config/git/config.darwin 의 ddiff·dshow·dlog alias)
       - difftastic
+      # 문법 하이라이팅 diff 페이저 (dot_config/git/config.darwin 의 vdiff·vshow·vlog·vsdiff alias)
+      - git-delta
       # 프로세스·자원 모니터. htop 은 프로세스를 다룰 때(정렬·kill·트리), btop 은 시스템 전체를 그래프로 볼 때
       # (tmux prefix b 가 floating pane 으로 띄운다)
       - htop
