@@ -101,7 +101,7 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 | 로컬 브랜치 행의 `enter` | `'x' has no worktree yet` | `create worktree` |
 | 원격 브랜치 행의 `enter` | `'x' is only on the remote (origin/x)` | `create x tracking origin/x` |
 | missing 행의 `enter` | `the worktree of 'x' is missing` | `recreate worktree` (detached 였으면 `prune the missing worktree`) |
-| `alt-enter`, 새 이름 | `new branch 'x'` | `create from main`, `create from origin/main · …` |
+| `alt-enter`, 새 이름 | `new branch 'x'` | `create from origin/main · …`, `create from main` |
 | `alt-enter`, 이미 있는 브랜치 | `branch 'x' already exists · no worktree yet` | `create worktree` |
 | `alt-enter`, 원격에만 있는 브랜치 | `'x' already exists on the remote (origin/x)` | `create x tracking origin/x` |
 | `alt-enter`, 워크트리가 있는 이름 | `'x' already has a worktree` | `open window` (만드는 것이 없다) |
@@ -120,8 +120,8 @@ tmux-dev 의 키, 명령줄, 설정, 파일, 화면 표시를 찾아보는 문�
 
 | 행 | 새 브랜치가 갈라지는 곳 |
 |---|---|
-| `create from main` | 로컬 베이스 브랜치 (기본, 첫 행) |
-| `create from origin/main · …` | 베이스의 원격 쪽(업스트림, 없으면 `origin/<베이스>`). 그런 원격 브랜치가 있을 때만 나온다. 뒤에 로컬과의 차이(`same commit as main` · `N ahead of main` · `N behind main`)가 붙는다. 업스트림은 잡지 않는다 |
+| `create from origin/main · …` | 베이스의 원격 쪽(업스트림, 없으면 `origin/<베이스>`). 그런 원격 브랜치가 있을 때만 나오고, 나오면 첫 행(기본)이다. 뒤에 로컬과의 차이(`same commit as main` · `N ahead of main` · `N behind main`)가 붙는다. 업스트림은 잡지 않는다 |
+| `create from main` | 로컬 베이스 브랜치 (원격 쪽이 없으면 첫 행) |
 
 정리 목록의 항목:
 

@@ -95,8 +95,8 @@ tmux 세션 (세션 디렉토리 = session_path)
 ```
 워크트리가 없는 브랜치 행의 enter          alt-enter 로 친 새 이름                    alt-enter 로 친, 워크트리가 있는 이름
 ┌ 'topic' has no worktree yet ─┐          ┌ new branch 'foo' ───────────────┐        ┌ 'topic' already has a worktree ─┐
-│ > create worktree            │          │ > create from main              │        │ > open window                   │
-│   back · do nothing          │          │   create from origin/main · …   │        │   back · do nothing             │
+│ > create worktree            │          │ > create from origin/main · …   │        │ > open window                   │
+│   back · do nothing          │          │   create from main              │        │   back · do nothing             │
 └ enter choose · esc back ─────┘          │   back · do nothing             │        └ enter choose · esc back ────────┘
                                           └ enter choose · esc back ────────┘
 미리보기: 디스크에 남는 것(creates a worktree · a new directory on disk) · branch · worktree 경로 · layout · setup · 커밋
@@ -116,9 +116,10 @@ tmux 세션 (세션 디렉토리 = session_path)
   `alt-l` 로 고른 것). 2026-11-29 까지는 `create with layout…` 행과 `alt-l` 이 있었다.
 - 제목이 상황을 말한다: `new branch 'x'` · `'x' has no worktree yet` · `'x' is only on the remote (origin/x)` ·
   `the worktree of 'x' is missing` · (친 이름) `branch 'x' already exists · no worktree yet` · `'x' already has a worktree`.
-- **새 브랜치를 어디서 가를지 (2026-11-29).** 기본은 그대로 로컬 베이스다(첫 행 `create from main`). 그 아래에
-  `create from origin/main · 2 ahead of main` 처럼 베이스의 원격 쪽 행을 둔다. 로컬 main 을 pull 하지 않은 채 최신에서
-  시작하고 싶을 때, 반대로 로컬에 아직 푸시하지 않은 커밋이 있어 그것을 빼고 시작하고 싶을 때 쓴다.
+- **새 브랜치를 어디서 가를지 (2026-11-29, 기본은 2026-12-02 에 바꿨다).** `create from origin/main · 2 ahead of main` 처럼
+  베이스의 원격 쪽 행과 로컬 베이스 행(`create from main`)을 둔다. 원격 쪽이 있으면 그것이 첫 행 = 기본이다(사용자 결정
+  2026-12-02: 로컬 main 은 pull 하지 않아 뒤처져 있기 쉽다). 로컬에 아직 푸시하지 않은 커밋을 담고 시작하고 싶을 때 둘째 행을 고른다.
+  처음(2026-11-29)에는 로컬 베이스가 첫 행이었다.
   - 원격 쪽 = 로컬 베이스의 업스트림, 없으면 `origin/<베이스>` (`base_remote`. 머지 판정의 `judge_ref` 와 같은 방식).
     그런 원격 브랜치가 없거나 베이스가 로컬 브랜치가 아니면(`--base origin/x`) 행이 없다.
   - 행 뒤와 미리보기에 로컬과의 차이를 붙인다(`same commit as main` · `N ahead of main` · `N behind main`). 원격 쪽이

@@ -33,8 +33,8 @@
 #                     디스크에 남는 것(워크트리)을 만들어야 하는 행(브랜치, 원격 브랜치, 사라진 워크트리)은 확인 목록이
 #                     겹쳐 뜬다: create worktree / back (미리보기에 만들 브랜치·경로·레이아웃·setup). esc 는 메인 목록으로
 #   alt-enter         worktree: 친 이름으로 (친 것을 연다). 늘 확인 목록을 한 번 거친다. 무엇이 될지는 이름에 달렸다:
-#                       새 이름            create from main · create from origin/main(베이스의 원격 쪽이 있을 때. 행에
-#                                          로컬과의 차이가 붙는다) / back → 새 브랜치 + 워크트리
+#                       새 이름            create from origin/main(베이스의 원격 쪽이 있을 때. 첫 행 = 기본. 행에
+#                                          로컬과의 차이가 붙는다) · create from main / back → 새 브랜치 + 워크트리
 #                       이미 있는 브랜치   create worktree / back (제목이 "already exists" 라고 알린다)
 #                       워크트리가 있다    open window / back
 #                     subdirectory / directory: 친 것으로 (prefix S 와 같다). 이름이면 위치 피커, 경로면 확인 목록:
@@ -928,10 +928,10 @@ confirm_rows() {  # "<표시>\t<id>" 줄들 (back 은 lib 이 붙인다)
   st_get target; IFS=$US read -r kind path branch via <<< "$ST"
   case $kind in
     pathnew|pathopen) path_confirm_rows "$kind" "$path" "$branch" ;;
-    new)
-      printf '%s\t%s\n' "create from $(base)" create
+    new)   # 원격 쪽이 있으면 그것이 첫 행 = 기본 (로컬 베이스는 뒤처져 있기 쉽다)
       remote=$(base_remote)
-      [ -n "$remote" ] && printf '%s\t%s\n' "create from $remote ${D}· $(base_gap "$remote")${R}" create-remote ;;
+      [ -n "$remote" ] && printf '%s\t%s\n' "create from $remote ${D}· $(base_gap "$remote")${R}" create-remote
+      printf '%s\t%s\n' "create from $(base)" create ;;
     branch)   printf '%s\t%s\n' "create worktree" create ;;
     remote)   printf '%s\t%s\n' "create $branch tracking $path" create ;;
     prunable) # 브랜치가 없으면(detached 였다) 기록만 지운다 (open_target 이 prune 뒤 끝난다)
