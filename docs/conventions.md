@@ -68,5 +68,8 @@ man 페이지는 `home/dot_jongwan/share/man/man1/` → `~/.jongwan/share/man/ma
 찾으므로 MANPATH 설정이 없어도 된다. `git-<이름>` 도구는 man 페이지가 있어야 `git <이름> --help` 가 된다 (git 이 `--help` 를
 명령에 넘기지 않고 man 페이지를 연다. `-h` 는 넘긴다).
 
+`impact-docs` 는 여기 있지 않고 Claude Code 플러그인 `lean-agent` 의 `bin/` 에 있다 (스킬도 부르고, 플러그인을 저장소로 떼어 낼 때
+같이 간다). `home/dot_jongwan/bin/symlink_impact-docs.tmpl` 이 그 파일로 심볼릭 링크만 건다.
+
 `git-merged` 는 명령이면서 라이브러리다: tmux-dev 의 워크트리 피커가 source 해서 함수로 쓴다 (파일 머리말).
 그래서 자리(`~/.jongwan/bin/git-merged`)를 옮기면 `tmux-dev-worktree` 의 source 줄도 같이 고친다. 테스트는 `test/git-merged/run`.

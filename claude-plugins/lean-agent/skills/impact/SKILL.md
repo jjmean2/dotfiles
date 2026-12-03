@@ -2,6 +2,9 @@
 name: impact
 description: 코드를 수정하기 전에 영향 범위를 조사하고 수정 계획 문서를 만든다. 수정은 하지 않는다.
 argument-hint: <변경하려는 내용>
+allowed-tools:
+  - Bash(impact-docs:*)
+  - Bash(${CLAUDE_PLUGIN_ROOT}/bin/impact-docs *)
 disable-model-invocation: true
 ---
 
@@ -14,12 +17,13 @@ disable-model-invocation: true
 
 ## 1. 문서 위치 정하기
 
-- 저장소 이름: `git worktree list`의 첫 줄에 나오는 주 worktree 경로의 마지막 디렉터리 이름
-- 문서 디렉터리: `${XDG_DATA_HOME:-$HOME/.local/share}/lean-agent/<저장소 이름>/` (`XDG_DATA_HOME` 이 비어 있으면 `~/.local/share`. 셸에서 실제 경로를 확인해 절대 경로로 쓴다)
-- 파일 이름: `YYYY-MM-DD-<주제-슬러그>.md`
+문서가 쌓이는 자리는 `impact-docs` 가 정한다 (PATH 에 없으면 `${CLAUDE_PLUGIN_ROOT}/bin/impact-docs`). 경로를 직접 짓지 않는다.
 
-같은 디렉터리에 이 변경과 관련 있어 보이는 이전 문서가 있으면 제목만 훑어 보고,
-관련 문서의 경로를 3단계에서 출발점 힌트로 넘긴다. 이전 문서의 내용은 직접 읽지 않는다.
+- 새 문서의 경로: `impact-docs new <주제-슬러그>` 가 낸 경로를 그대로 쓴다. 슬러그는 짧게, 띄어쓰기 대신 `-`.
+- 이전 문서: `impact-docs ls` 로 이 저장소의 문서 목록(날짜 · 제목 · 기준 커밋 · 경로)을 본다. 문서가 없으면 1 로 끝나는데 오류가 아니다.
+
+목록에서 이 변경과 관련 있어 보이는 문서가 있으면 그 경로를 3단계에서 출발점 힌트로 넘긴다.
+이전 문서의 내용은 직접 읽지 않는다.
 
 ## 2. 변경 요청 확인
 
