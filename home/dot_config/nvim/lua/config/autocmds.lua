@@ -11,7 +11,7 @@
 
 -- 터미널 버퍼의 셸 프롬프트 마크 (OSC 133).
 --
--- 셸이 프롬프트·출력 경계에 OSC 133 을 찍으면 (~/.config/shell/terminal/osc133.zsh, nvim 안에서는 $NVIM 으로 켜진다)
+-- 셸이 프롬프트·출력 경계에 OSC 133 을 찍으면 (~/.config/shell/terminal/osc133.{zsh,bash}, nvim 안에서는 $NVIM 으로 켜진다)
 -- nvim 은 그 시퀀스를 버퍼 텍스트에 넣지 않고 TermRequest 이벤트로 넘긴다. 그래서 / 로는 찾을 수 없고, 받은 자리에
 -- extmark 를 남겨 두고 그 extmark 로 이동한다. 받은 순간의 커서 위치(ev.data.cursor)는 nvim 0.11 부터 온다.
 --
