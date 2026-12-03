@@ -1,0 +1,9 @@
+{
+  "name": "lean-agent",
+  "version": "0.1.0",
+  "description": "탐색과 수정을 나눠 토큰을 줄이는 영향 분석 흐름: 수집용 서브에이전트(impact-scout, test-runner)와 스킬(impact, implement)",
+  "author": {
+    "name": "jjmean2"
+  },
+  "license": "MIT"
+}
