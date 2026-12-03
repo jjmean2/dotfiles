@@ -4,6 +4,7 @@
   "description": "dotfiles 에 함께 두는 개인 Claude Code 플러그인",
   "plugins": [
     { "name": "jw", "source": "./claude-plugins/jw" },
-    { "name": "agent-state", "source": "./claude-plugins/agent-state" }
+    { "name": "agent-state", "source": "./claude-plugins/agent-state" },
+    { "name": "lean-agent", "source": "./claude-plugins/lean-agent" }
   ]
 }
