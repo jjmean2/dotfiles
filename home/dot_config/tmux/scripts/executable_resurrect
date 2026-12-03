@@ -2,7 +2,9 @@
 # tmux-resurrect 에 얹는 것: 주기적 자동 저장, 저장본을 골라 복원하는 메뉴, 저장본을 들여다보는 명령.
 # tmux.conf 의 "resurrect" 절이 부른다. 왜 이렇게 하는지는 그 절에 있다.
 #
-# 사용: resurrect autosave            상태바의 #() 가 status-interval 마다 부른다. 때가 됐으면 저장하고, 아무것도 출력하지 않는다
+# 사용: resurrect save [quiet]        prefix C-s 가 부른다 (run-shell -b, 키 입력을 막지 않는다). 플러그인의 save.sh 를 잠금 안에서
+#                                    돌린다. 이미 저장 중이면 건너뛴다. quiet 는 스피너와 알림을 띄우지 않는다 (자동 저장)
+#       resurrect autosave            상태바의 #() 가 status-interval 마다 부른다. 때가 됐으면 저장하고, 아무것도 출력하지 않는다
 #       resurrect menu [client]       prefix C-r 이 부른다. 저장본 목록을 메뉴로 띄운다 (끝에 지우기 항목)
 #       resurrect menu <client> delete  지울 저장본을 고르는 메뉴. prefix C-r 의 d, prefix : resurrect-delete
 #       resurrect restore <파일 이름>  메뉴의 항목이 부른다. 그 저장본을 last 로 가리키게 한 뒤 플러그인의 restore.sh 를 돌리고,
@@ -28,6 +30,8 @@
 #       scrub 이 덧붙이는 줄 (탭 구분): agent <세션 이름> <창 번호> <패널 번호> <에이전트: claude|cursor> <대화 ID>
 #       플러그인의 restore.sh 는 첫 칸이 pane·window·state·grouped_session 인 줄만 읽어 이 줄을 건너뛴다.
 #       설계: docs/resurrect-restore.md
+# 저장 잠금: @resurrect-dir 아래 .save.lock 디렉토리 (안에 쥔 프로세스의 pid). save 가 잡고, 끝나면 지운다.
+#       save.sh 를 직접 부르면 잠금을 거치지 않는다. 저장은 save 하위 명령으로만 건다 (prefix C-s, 자동 저장 모두).
 # 서버 옵션: @my-resurrect-autosave  on 일 때만 자동 저장한다. prefix M-s 가 켜고 끈다 (기본은 값 없음 = 끔)
 #           @my-resurrect-interval  자동 저장 주기(분). 기본 15
 #           @my-resurrect-last      마지막으로 자동 저장을 건 시각(유닉스 초). 이 스크립트가 쓰고, 켤 때 prefix M-s 가 지운다
@@ -148,12 +152,55 @@ sync_status() {
     return 0
 }
 
+# 저장 잠금을 잡는다. 잡으면 0, 다른 저장이 쥐고 있으면 1.
+# mkdir 은 있으면 실패하므로 둘이 동시에 잡을 수 없다. 쥔 프로세스가 죽어 남은 잠금은 치우고 한 번 더 잡는다:
+#   pid 가 적혀 있고 그 프로세스가 없으면 남은 것이다. pid 가 비었으면 방금 잡혀 아직 적기 전일 수 있으므로,
+#   1분 넘게 비어 있을 때만 남은 것으로 본다 (SIGKILL 로 죽으면 trap 이 돌지 않아 잠금이 남는다).
+lock_save() {
+    lock="$dir/.save.lock"
+    mkdir -p "$dir" || return 1
+    for _ in 1 2; do
+        if mkdir "$lock" 2>/dev/null; then
+            echo $$ > "$lock/pid"
+            trap 'rm -rf "$lock"' EXIT
+            trap 'exit 1' HUP INT TERM
+            return 0
+        fi
+        holder=$(cat "$lock/pid" 2>/dev/null)
+        if [ -n "$holder" ]; then
+            kill -0 "$holder" 2>/dev/null && return 1
+        else
+            [ -n "$(find "$lock" -prune -mmin +1 2>/dev/null)" ] || return 1
+        fi
+        rm -rf "$lock"
+    done
+    return 1
+}
+
 # 지운 결과를 알린다. tmux 안에서 불렸으면(메뉴·별칭) 상태 줄에, 아니면 표준 출력에.
 say() {
     if [ -n "${TMUX-}" ]; then tmux display-message "resurrect: $1"; else echo "$1"; fi
 }
 
 case "${1:-}" in
+save)
+    # 왜 잠그는가: prefix C-s 를 뒤에서(-b) 돌리면 저장 중에 다시 누를 수 있고, 자동 저장과도 겹칠 수 있다.
+    #   save.sh 는 한 파일에 여러 번 나눠 덧붙이므로, 둘이 같은 파일을 쓰면 줄이 겹친 저장본이 남는다.
+    # 왜 초가 바뀔 때까지 쥐고 있는가: save.sh 는 뜰 때의 시각(초)으로 파일 이름을 정한다. 앞 저장이 끝난 그 초에
+    #   다음 저장이 뜨면 같은 이름을 받아 앞 저장본을 비우고 다시 쓴 뒤, last(= 그 파일 자신)와 견줘 "같다" 며 지운다.
+    #   그러면 두 저장이 모두 사라지고 last 는 없는 파일을 가리킨다. 기다림은 1초 미만이고 잠금 안에서만이다.
+    [ -x "$plugin/scripts/save.sh" ] || exit 0
+    mode=${2:-}
+    if ! lock_save; then
+        [ "$mode" = quiet ] || tmux display-message "resurrect: 이미 저장 중이다. 이번 것은 건너뛴다"
+        exit 0
+    fi
+    # 표준 출력은 버린다. run-shell 은 출력이 있으면 패널 위에 띄운다. 오류(표준 오류)는 그대로 둔다.
+    "$plugin/scripts/save.sh" $mode >/dev/null
+    end=$(date +%s)
+    while [ "$(date +%s)" -le "$end" ]; do sleep 0.2; done
+    ;;
+
 saved)
     # 직전 저장본과 같아 새 파일이 남지 않았을 때도 불린다. 그 시각의 배치가 디스크에 있다는 뜻으로는 같다.
     tmux set-option -g @my-resurrect-saved "$(date +%H:%M)"
@@ -246,7 +293,8 @@ autosave)
     tmux set-option -g @my-resurrect-last "$now"
     [ -n "$last" ] || exit 0
     # quiet: 상태 줄에 "Saving..." 을 띄우지 않는다. 출력을 끊어야 #() 가 저장이 끝나기를 기다리지 않는다.
-    "$plugin/scripts/save.sh" quiet >/dev/null 2>&1 &
+    # save 가 잠금을 잡는다. prefix C-s 의 저장이 돌고 있으면 이번 차례는 건너뛰고 다음 주기에 저장한다.
+    "$self" save quiet >/dev/null 2>&1 &
     ;;
 
 menu)
@@ -410,7 +458,7 @@ scrub)
     ;;
 
 *)
-    echo "사용: resurrect list | show [번호|파일] | delete <번호|파일> | clear | autosave | menu [client] | restore <파일 이름> | scrub <파일 경로> | saved | init" >&2
+    echo "사용: resurrect save [quiet] | list | show [번호|파일] | delete <번호|파일> | clear | autosave | menu [client] | restore <파일 이름> | scrub <파일 경로> | saved | init" >&2
     exit 2
     ;;
 esac
