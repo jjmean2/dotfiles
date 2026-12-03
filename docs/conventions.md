@@ -41,7 +41,7 @@
 | `profile.d/<도구>.sh` | 도구 하나의 환경 (PATH 한 줄, 환경변수) | 로그인 셸. brew·mise 뒤, 개인 도구 PATH 앞 |
 | `rc.d/<도구>.sh` | 도구 하나의 대화형 초기화 (fzf, zoxide 등) | 대화형 셸. 프롬프트와 완성 시스템이 준비된 뒤 |
 | `plugins.zsh` | zsh 플러그인. 서로 순서가 있어 파일 하나에 순서대로 적는다 ([`zsh-plugins.md`](zsh-plugins.md)) | zsh 대화형 셸. `rc.d/` 다음 |
-| `terminal/<터미널>.<셸>` | 터미널 하나의 셸 통합 (iTerm2, 그리고 tmux·nvim `:terminal` 이 함께 쓰는 `osc133.zsh`) | 대화형 셸. 맨 나중 |
+| `terminal/<터미널>.<셸>` | 터미널 하나의 셸 통합 (iTerm2, 그리고 tmux·nvim `:terminal` 이 함께 쓰는 `osc133.zsh` / `osc133.bash`) | 대화형 셸. 맨 나중 |
 | `functions.d/` | 함수 모음 | 대화형 셸. 프롬프트보다 앞 |
 
 각 파일은 자기 조건(도구가 깔렸는지, 그 터미널 안인지)을 스스로 확인하므로 없는 머신에서는 아무 일도 하지 않는다.

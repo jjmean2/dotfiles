@@ -83,7 +83,7 @@ if [ -r "$HOME/.config/shell/inputrc" ]; then
 	bind -f "$HOME/.config/shell/inputrc"
 fi
 
-# 터미널별 셸 통합(iTerm2)은 여기가 아니라 terminal/ 에 있고, rc.sh 가 맨 나중에 읽는다.
+# 터미널별 셸 통합(iTerm2, tmux·nvim)은 여기가 아니라 terminal/ 에 있고, rc.sh 가 맨 나중에 읽는다.
 
 # ==================================================
 # 🪄 Bash 자동 완성 및 Readline 바인딩 초기화

@@ -1,10 +1,13 @@
 # shellcheck shell=bash disable=SC1091
 # iTerm2 셸 통합 (bash). iTerm2 안에서만 적용한다.
-# LC_TERMINAL 은 iTerm2 가 심는 변수로 ssh 와 tmux 너머로도 전해진다.
+# LC_TERMINAL 은 iTerm2 가 심는 변수로 ssh 와 tmux 너머로도 전해진다. tmux 안에서는 아래 배포본이
+# 스스로 물러난다(TERM 이 tmux-256color / screen 이면 건너뛴다).
+# nvim 의 :terminal 안($NVIM)에서도 배포본은 읽지 않는다. 그 셸의 터미널은 iTerm2 가 아니라 nvim 이고
+# (TERM=xterm-256color 라 배포본이 스스로 물러나지 않는다), 마크는 osc133.bash 가 찍는다. 둘 다 읽으면 A 가 두 번 찍힌다.
 [ "$TERM_PROGRAM" = "iTerm.app" ] || [ "$LC_TERMINAL" = "iTerm2" ] || return 0
 
 # iterm2.com 이 배포하는 스크립트 그대로 (../iterm2/)
-if [ -e "$HOME/.config/shell/iterm2/iterm2_shell_integration.bash" ]; then
+if [ -z "$NVIM" ] && [ -e "$HOME/.config/shell/iterm2/iterm2_shell_integration.bash" ]; then
 	. "$HOME/.config/shell/iterm2/iterm2_shell_integration.bash"
 fi
 
