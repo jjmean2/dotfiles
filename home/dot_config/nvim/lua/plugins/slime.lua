@@ -8,6 +8,7 @@
 --   tmux 밖   → nvim 안의 터미널 버퍼(<C-/>, <C-M-/> 로 연 snacks 터미널 등). 처음 보낼 때 열린 터미널
 --               목록이 번호로 뜨고, 고른 것을 기억한다. 바꾸려면 gzc.
 -- tmux 안에서도 gzt 로 지금 버퍼의 대상을 nvim 터미널로 바꿀 수 있다(다시 누르면 tmux 패널로 돌아간다).
+-- gzc 로 tmux 패널을 고정해 뒀다면, 메뉴를 취소하거나 nvim 터미널에서 돌아올 때 그 패널이 유지된다.
 -- 대상과 그 설정은 버퍼마다 따로 기억하고, nvim 을 다시 띄우면 기본값으로 돌아간다.
 -- 고른 터미널이 닫히면 그 설정도 지워져서 다음에 보낼 때 다시 고른다.
 --
@@ -77,24 +78,44 @@ local function toggle_target()
   end
   if current_target() == "neovim" then
     vim.b.slime_target = "tmux"
-    unlet("b:slime_config") -- 다음에 보낼 때 tmux 기본 설정({last})을 쓴다
+    -- nvim 터미널로 가기 전에 gzc 로 고정해 둔 tmux 패널이 있으면 되살린다. 없으면 기본 설정({last})을 쓴다.
+    local saved = vim.b.slime_tmux_config
+    unlet("b:slime_tmux_config")
+    if saved then
+      vim.b.slime_config = saved
+    else
+      unlet("b:slime_config")
+    end
     sync_globals()
-    notify("보낼 곳: tmux 직전 패널")
+    notify("보낼 곳: tmux " .. (saved and ("패널 " .. saved.target_pane) or "직전 패널"))
     return
   end
   if not has_terminal() then
     notify("열린 nvim 터미널이 없다. <C-/> 로 먼저 연다", vim.log.levels.WARN)
     return
   end
+  -- 지금의 tmux 설정(gzc 로 고정한 패널일 수 있다)을 남겨 두고, 취소하면 그대로, 돌아올 때 되살린다.
+  local prev_target = vim.b.slime_target
+  local prev_config = vim.b.slime_config
   vim.b.slime_target = "neovim"
   unlet("b:slime_config")
   sync_globals()
   vim.cmd("SlimeConfig") -- 터미널 목록에서 고른다
   if vim.b.slime_config == nil then -- 고르지 않고 취소했다
-    unlet("b:slime_target")
+    if prev_target then
+      vim.b.slime_target = prev_target
+    else
+      unlet("b:slime_target")
+    end
+    if prev_config then
+      vim.b.slime_config = prev_config
+    end
     sync_globals()
-    notify("취소했다. 보낼 곳은 그대로 tmux 직전 패널")
+    notify("취소했다. 보낼 곳은 그대로")
     return
+  end
+  if prev_config then
+    vim.b.slime_tmux_config = prev_config
   end
   notify("보낼 곳: nvim 터미널 (jobid " .. vim.b.slime_config.jobid .. ")")
 end
