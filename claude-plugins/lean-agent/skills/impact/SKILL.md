@@ -15,7 +15,7 @@ disable-model-invocation: true
 ## 1. 문서 위치 정하기
 
 - 저장소 이름: `git worktree list`의 첫 줄에 나오는 주 worktree 경로의 마지막 디렉터리 이름
-- 문서 디렉터리: `~/.impact/<저장소 이름>/`
+- 문서 디렉터리: `${XDG_DATA_HOME:-$HOME/.local/share}/lean-agent/<저장소 이름>/` (`XDG_DATA_HOME` 이 비어 있으면 `~/.local/share`. 셸에서 실제 경로를 확인해 절대 경로로 쓴다)
 - 파일 이름: `YYYY-MM-DD-<주제-슬러그>.md`
 
 같은 디렉터리에 이 변경과 관련 있어 보이는 이전 문서가 있으면 제목만 훑어 보고,
