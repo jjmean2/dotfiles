@@ -218,7 +218,7 @@ _jw_prompt_format_duration() {
 }
 
 # precmd: RPROMPT 를 새로 만든다. 종료 코드를 보므로 add-zsh-hook 으로 걸어도 된다 (zsh 는 precmd 함수마다 $? 를
-# 직전 명령의 값으로 되돌려 준다. terminal/tmux.zsh 머리말 참고).
+# 직전 명령의 값으로 되돌려 준다. terminal/osc133.zsh 머리말 참고).
 _jw_prompt_right_update() {
 	local -i code=$?
 	local s=
