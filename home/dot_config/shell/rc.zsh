@@ -236,7 +236,7 @@ bindkey '^G^G' jw-git-status
 autoload -Uz bracketed-paste-url-magic
 zle -N bracketed-paste bracketed-paste-url-magic
 
-# 터미널별 셸 통합(iTerm2, tmux)은 여기가 아니라 terminal/ 에 있고, rc.sh 가 맨 나중에 읽는다.
+# 터미널별 셸 통합(iTerm2, tmux·nvim)은 여기가 아니라 terminal/ 에 있고, rc.sh 가 맨 나중에 읽는다.
 
 # ==================================================
 # 🪄 Zsh 자동 완성 시스템 초기화 (compinit)
