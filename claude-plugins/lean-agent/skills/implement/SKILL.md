@@ -2,6 +2,9 @@
 name: implement
 description: /lean-agent:impact가 만든 영향 분석 문서를 읽고 그 계획대로 수정한다.
 argument-hint: <영향 분석 문서 경로>
+allowed-tools:
+  - Bash(impact-docs:*)
+  - Bash(${CLAUDE_PLUGIN_ROOT}/bin/impact-docs *)
 disable-model-invocation: true
 ---
 
@@ -9,7 +12,7 @@ disable-model-invocation: true
 
 영향 분석 문서: $ARGUMENTS
 
-경로가 비어 있으면 `${XDG_DATA_HOME:-$HOME/.local/share}/lean-agent/<저장소 이름>/` (저장소 이름은 `git worktree list` 첫 줄의 주 워크트리 디렉터리 이름) 에서 가장 최근 문서를 찾아 사용자에게 그 문서가 맞는지 확인한다.
+경로가 비어 있으면 `impact-docs latest` (PATH 에 없으면 `${CLAUDE_PLUGIN_ROOT}/bin/impact-docs latest`) 로 이 저장소의 가장 최근 문서를 찾아 사용자에게 그 문서가 맞는지 확인한다.
 
 ## 원칙
 

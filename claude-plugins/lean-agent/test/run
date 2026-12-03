@@ -1,0 +1,90 @@
+#!/bin/bash
+# test/run — bin/impact-docs 를 임시 저장소와 임시 문서 디렉터리로 확인한다. fzf 와 편집기는 띄우지 않는다
+# (터미널이 아니면 고르기가 ls 로 바뀌는 것만 본다). 실패한 항목이 있으면 종료 코드 1.
+#
+#   claude-plugins/lean-agent/test/run
+ID=$(cd "$(dirname "$0")/../bin" && pwd)/impact-docs
+T=$(mktemp -d "${TMPDIR:-/tmp}/impact-docs-test.XXXXXX"); T=$(cd "$T" && pwd -P)
+trap '/bin/rm -rf "$T"' EXIT
+pass=0; fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/       | /'; }
+has() { case $1 in *"$2"*) return 0 ;; esac; return 1; }
+# eq <이름> <얻은 것> <기대> / inc <이름> <얻은 것> <있어야 할 글자>… / code <이름> <얻은 코드> <기대 코드>
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "want: $3
+got:  $2"; fi; }
+inc() { local n=$1 g=$2 w; shift 2; for w in "$@"; do has "$g" "$w" || { no "$n" "want: $w
+got:  $g"; return; }; done; ok "$n"; }
+code() { eq "$1" "$2" "$3"; }
+
+G="git -c user.name=t -c user.email=t@t -c init.defaultBranch=main"
+D=$T/data
+# run [-C 디렉터리] 인자… : 격리된 환경에서 부른다 (문서 root = $D)
+run() {
+  local cd=$T/proj
+  if [ "$1" = -C ]; then cd=$2; shift 2; fi
+  (cd "$cd" && env -i PATH="$PATH" HOME="$T/home" IMPACT_DOCS_DIR="$D" bash "$ID" "$@" </dev/null)
+}
+
+mkdir -p "$T/home" "$T/proj" "$T/outside"
+$G init -q "$T/proj" && $G -C "$T/proj" commit -q --allow-empty -m init
+$G -C "$T/proj" worktree add -q "$T/wt-feature" -b feature
+
+# 자리
+eq "path: root/<주 워크트리 이름>" "$(run path)" "$D/proj"
+eq "path: 다른 워크트리에서도 같다" "$(run -C "$T/wt-feature" path)" "$D/proj"
+eq "root: IMPACT_DOCS_DIR" "$(run root)" "$D"
+eq "root: XDG_DATA_HOME" "$(cd "$T/proj" && env -i PATH="$PATH" HOME="$T/home" XDG_DATA_HOME="$T/xdg" bash "$ID" root)" "$T/xdg/lean-agent"
+eq "root: 기본은 ~/.local/share" "$(cd "$T/proj" && env -i PATH="$PATH" HOME="$T/home" bash "$ID" root)" "$T/home/.local/share/lean-agent"
+[ ! -e "$D" ] && ok "path · root 는 디렉터리를 만들지 않는다" || no "path · root 는 디렉터리를 만들지 않는다"
+out=$(run -C "$T/outside" path 2>&1); code "path: 저장소 밖이면 1" $? 1
+inc "path: 저장소 밖이면 -a 를 알려 준다" "$out" "-a"
+
+# new
+eq "new: 오늘 날짜 + 슬러그" "$(run new 접대비-한도)" "$D/proj/$(date +%Y-%m-%d)-접대비-한도.md"
+eq "new: .md 를 붙여 줘도 한 번만" "$(run new limit.md)" "$D/proj/$(date +%Y-%m-%d)-limit.md"
+run new a/b >/dev/null 2>&1; code "new: / 가 든 슬러그는 2" $? 2
+run new >/dev/null 2>&1; code "new: 슬러그가 없으면 2" $? 2
+
+# 문서가 없을 때
+out=$(run ls 2>&1); code "ls: 문서가 없으면 1" $? 1
+run latest >/dev/null 2>&1; code "latest: 문서가 없으면 1" $? 1
+
+# 문서
+mkdir -p "$D/proj" "$D/other"
+printf '# 접대비 한도 변경\n\n- 작성일: 2026-12-03\n- 기준 커밋: abc1234\n- 브랜치: main\n\n## 수정 대상\nsrc/limit.ts:10\n' >"$D/proj/2026-12-03-접대비-한도.md"
+printf '# 감가상각 계산\n\n- 기준 커밋: def5678\n\nsrc/depr.ts:3\n' >"$D/proj/2026-11-20-감가상각.md"
+printf '제목 줄이 없는 문서\n' >"$D/proj/메모.md"
+printf '# 다른 저장소\n\n- 기준 커밋: 0000000\n\nsrc/limit.ts:99\n' >"$D/other/2026-12-01-other.md"
+
+out=$(run ls)
+eq "ls: 최신순" "$(printf '%s\n' "$out" | cut -f1 | tr '\n' ' ')" "2026-12-03 2026-11-20 - "
+inc "ls: 제목 · 기준 커밋 · 경로" "$(printf '%s\n' "$out" | head -n 1)" "접대비 한도 변경" "abc1234" "$D/proj/2026-12-03-접대비-한도.md"
+inc "ls: 제목이 없으면 파일 이름, 커밋이 없으면 -" "$(printf '%s\n' "$out" | tail -n 1)" "$(printf -- '-\t메모\t-\t')"
+has "$out" "other" && no "ls: 다른 저장소는 내지 않는다" "$out" || ok "ls: 다른 저장소는 내지 않는다"
+out=$(run ls -a)
+eq "ls -a: 모든 저장소, 맨 앞에 저장소" "$(printf '%s\n' "$out" | cut -f1,2 | head -n 2 | tr '\t\n' ' ,')" "proj 2026-12-03,other 2026-12-01,"
+eq "ls -a: 저장소 밖에서도 된다" "$(run -C "$T/outside" ls -a | wc -l | tr -d ' ')" "4"
+
+eq "latest: 가장 최근 문서" "$(run latest)" "$D/proj/2026-12-03-접대비-한도.md"
+eq "latest: 다른 워크트리에서도 같다" "$(run -C "$T/wt-feature" latest)" "$D/proj/2026-12-03-접대비-한도.md"
+
+# grep
+out=$(run grep 'limit\.ts')
+inc "grep: 이 저장소의 문서 본문" "$out" "2026-12-03-접대비-한도.md" "src/limit.ts:10"
+has "$out" "other" && no "grep: 다른 저장소는 보지 않는다" "$out" || ok "grep: 다른 저장소는 보지 않는다"
+inc "grep -a: 모든 저장소" "$(run grep -a 'limit\.ts')" "2026-12-01-other.md" "2026-12-03-접대비-한도.md"
+run grep 없는글자 >/dev/null 2>&1; code "grep: 못 찾으면 1" $? 1
+run grep >/dev/null 2>&1; code "grep: 패턴이 없으면 2" $? 2
+
+# 고르기: 터미널이 아니면 ls 와 같다 (fzf · 편집기를 띄우지 않는다)
+eq "인자 없이: 터미널이 아니면 ls 와 같다" "$(run)" "$(run ls)"
+eq "-a: 터미널이 아니면 ls -a 와 같다" "$(run -a)" "$(run ls -a)"
+
+# 쓰는 법
+run --nope >/dev/null 2>&1; code "모르는 옵션은 2" $? 2
+out=$(run --help 2>&1); code "--help 는 2" $? 2
+inc "--help: 쓰는 법" "$out" "impact-docs ls" "impact-docs latest"
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

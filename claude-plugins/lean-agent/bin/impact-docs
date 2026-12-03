@@ -1,0 +1,154 @@
+#!/usr/bin/env bash
+# impact-docs — lean-agent 의 영향 분석 문서를 찾고 연다. 문서가 어디에 쌓이는지는 이 스크립트만 안다.
+#
+#   impact-docs [-a] [검색어…]     문서를 골라 $EDITOR 로 연다 (fzf, 오른쪽에 미리보기). 검색어는 fzf 의 첫 질의가 된다.
+#                                  fzf 가 없거나 터미널이 아니면 ls 와 같다
+#   impact-docs ls [-a]            목록. 최신순, 탭으로 구분: 날짜 · 제목 · 기준 커밋 · 경로 (-a 면 맨 앞에 저장소)
+#   impact-docs grep [-a] <패턴>   문서 본문에서 찾는다 (rg 가 있으면 rg, 없으면 grep -rn)
+#   impact-docs path               이 저장소의 문서 디렉터리 (없어도 경로는 낸다. 만들지 않는다)
+#   impact-docs new <주제-슬러그>   오늘 쓸 문서의 경로 (YYYY-MM-DD-<슬러그>.md. 만들지 않는다)
+#   impact-docs latest             이 저장소의 가장 최근 문서의 경로. 없으면 1
+#   impact-docs root               모든 저장소의 문서가 모이는 디렉터리
+#
+#   -a 는 모든 저장소의 문서를 본다. -a 가 없으면 지금 git 저장소의 문서만 본다 (저장소 밖이면 1).
+#
+# 자리
+#   <root>/<저장소 이름>/YYYY-MM-DD-<주제>.md
+#   root 는 $IMPACT_DOCS_DIR, 없으면 ${XDG_DATA_HOME:-~/.local/share}/lean-agent.
+#   저장소 이름은 주 워크트리의 디렉터리 이름이다 (git worktree list 의 첫 줄). 그래서 어느 워크트리에서 불러도 같다.
+#
+# 쓰는 곳
+#   스킬 impact · implement 가 path · new · latest · ls 를 부른다 (플러그인의 bin/ 은 Claude 의 Bash PATH 에 있다).
+#   사람은 셸에서 부른다. 셸의 PATH 에는 저절로 놓이지 않으므로 이 파일로 심볼릭 링크를 건다 (README "impact-docs").
+#   지우는 명령은 없다. 문서는 사람이 지운다.
+#
+# 종료 코드: 0 성공, 1 찾은 것이 없거나 저장소 밖, 2 쓰는 법이 틀림, 130 fzf 에서 취소. 결과는 stdout, 알림은 stderr.
+set -u
+
+die() { printf 'impact-docs: %s\n' "$1" >&2; exit "${2:-1}"; }
+usage() { sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2; }
+
+root_dir() {
+  if [ -n "${IMPACT_DOCS_DIR:-}" ]; then printf '%s\n' "$IMPACT_DOCS_DIR"
+  else printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}/lean-agent"; fi
+}
+
+# 주 워크트리의 디렉터리 이름. 저장소 밖이면 실패한다.
+repo_name() {
+  local main
+  main=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+  [ -n "$main" ] || return 1
+  basename "$main"
+}
+
+repo_dir() {
+  local name
+  name=$(repo_name) || die "git 저장소 안이 아니다 (모든 저장소의 문서는 -a)"
+  printf '%s/%s\n' "$(root_dir)" "$name"
+}
+
+# docs <디렉터리> : 그 아래의 문서 경로를 최신순으로 (파일 이름의 날짜, 같으면 이름 역순). 이름이 날짜로 시작하지 않는
+# 파일은 맨 뒤에 둔다 (로캘에 따라 한글 이름이 숫자보다 뒤에 놓여 "가장 최근"이 되는 것을 막는다)
+docs() {
+  [ -d "$1" ] || return 0
+  find "$1" -type f -name '*.md' 2>/dev/null |
+    awk -F/ '{ print ($NF ~ /^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]/ ? 1 : 0) "\t" $NF "\t" $0 }' |
+    LC_ALL=C sort -r | cut -f3-
+}
+
+# row <경로> <저장소 열을 낼지 0|1> : 목록 한 줄
+row() {
+  local f=$1 base date title commit
+  base=$(basename "$f")
+  case $base in
+    [0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*) date=${base:0:10} ;;
+    *) date='-' ;;
+  esac
+  title=$(sed -n 's/^# \{1,\}//p' "$f" 2>/dev/null | head -n 1)
+  [ -n "$title" ] || title=${base%.md}
+  commit=$(sed -n 's/^- 기준 커밋: *//p' "$f" 2>/dev/null | head -n 1)
+  [ -n "$commit" ] || commit='-'
+  if [ "$2" = 1 ]; then printf '%s\t' "$(basename "$(dirname "$f")")"; fi
+  printf '%s\t%s\t%s\t%s\n' "$date" "$title" "$commit" "$f"
+}
+
+# list <all 0|1> : 목록 전체. 하나도 없으면 1
+list() {
+  local dir f n=0
+  if [ "$1" = 1 ]; then dir=$(root_dir); else dir=$(repo_dir) || exit 1; fi
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    row "$f" "$1"; n=$((n + 1))
+  done <<EOF
+$(docs "$dir")
+EOF
+  [ "$n" -gt 0 ] || { printf 'impact-docs: 문서가 없다 (%s)\n' "$dir" >&2; return 1; }
+}
+
+pick() {
+  local all=$1 query=$2 rows sel nth
+  rows=$(list "$all") || exit 1
+  if ! command -v fzf >/dev/null 2>&1 || [ ! -t 0 ] || [ ! -t 1 ]; then
+    printf '%s\n' "$rows"; return 0
+  fi
+  local preview='cat {-1}'
+  ! command -v bat >/dev/null 2>&1 || preview='bat --style=plain --color=always {-1}'
+  if [ "$all" = 1 ]; then nth='1,2,3'; else nth='1,2'; fi
+  sel=$(printf '%s\n' "$rows" | fzf --delimiter='\t' --with-nth="$nth" --query="$query" --select-1 --exit-0 \
+    --preview="$preview" --preview-window='right,60%,wrap' --prompt='impact> ') || exit 130
+  sel=${sel##*$'\t'}
+  [ -n "$sel" ] || exit 130
+  # shellcheck disable=SC2086
+  exec ${EDITOR:-vi} "$sel"
+}
+
+search() {
+  local all=$1 pat=$2 dir
+  if [ "$all" = 1 ]; then dir=$(root_dir); else dir=$(repo_dir) || exit 1; fi
+  [ -d "$dir" ] || die "문서가 없다 ($dir)"
+  if command -v rg >/dev/null 2>&1; then rg --line-number --glob '*.md' -- "$pat" "$dir"
+  else grep -rn --include='*.md' -- "$pat" "$dir"; fi
+}
+
+cmd=pick
+case ${1:-} in
+  ls | grep | path | new | latest | root) cmd=$1; shift ;;
+  -h | --help | help) usage ;;
+esac
+
+all=0
+args=()
+while [ $# -gt 0 ]; do
+  case $1 in
+    -a | --all) all=1 ;;
+    --) shift; while [ $# -gt 0 ]; do args+=("$1"); shift; done; break ;;
+    -h | --help) usage ;;
+    -*) [ "$cmd" = grep ] && args+=("$1") || die "모르는 옵션: $1" 2 ;;
+    *) args+=("$1") ;;
+  esac
+  shift
+done
+
+case $cmd in
+  root) root_dir ;;
+  path) repo_dir ;;
+  new)
+    [ ${#args[@]} -eq 1 ] || die "new <주제-슬러그>" 2
+    slug=${args[0]%.md}
+    case $slug in */* | '' | .*) die "슬러그에 / 를 쓰거나 . 으로 시작할 수 없다: ${args[0]}" 2 ;; esac
+    dir=$(repo_dir) || exit 1
+    printf '%s/%s-%s.md\n' "$dir" "$(date +%Y-%m-%d)" "$slug"
+    ;;
+  latest)
+    dir=$(repo_dir) || exit 1
+    f=$(docs "$dir" | head -n 1)
+    [ -n "$f" ] || die "문서가 없다 ($dir)"
+    printf '%s\n' "$f"
+    ;;
+  ls) list "$all" ;;
+  grep)
+    [ ${#args[@]} -eq 1 ] || die "grep [-a] <패턴>" 2
+    search "$all" "${args[0]}"
+    ;;
+  pick) pick "$all" "${args[*]:-}" ;;
+esac
