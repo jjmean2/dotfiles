@@ -324,20 +324,23 @@ menu)
         exit 0
     fi
 
-    recent=$(printf '%s\n' "$all" | grep -vxF "${before:-/}" | head -n 5)
+    # 최근 5개를 최근 것부터. 맨 위는 늘 가장 최근 저장본이다. 재시작 전 마지막 저장본은 그 자리에서 꼬리표로 가린다.
+    # 그것이 5개 밖으로 밀렸으면 구분선 아래 맨 끝에 따로 붙인다 (복원을 미루는 동안 자동 저장이 쌓여도 닿게).
+    # 예전에는 재시작 전 것을 맨 위에 고정했는데, 서버가 사는 동안 계속 고정돼 어제 것이 "마지막 저장본" 처럼 읽혔다.
+    recent=$(printf '%s\n' "$all" | head -n 5)
 
     set -- -T " 배치 복원 " -x C -y C
     [ -n "$client" ] && set -- -c "$client" "$@"
     key=1
-    if [ -n "$before" ]; then
-        set -- "$@" "$(stamp "$before")  $(counts "$dir/$before")  (재시작 전 마지막)" "$key" "run-shell '$self restore $before'"
-        key=$((key + 1))
-        [ -n "$recent" ] && set -- "$@" ""
-    fi
     for f in $recent; do
-        set -- "$@" "$(stamp "$f")  $(counts "$dir/$f")" "$key" "run-shell '$self restore $f'"
+        note=""
+        [ "$f" = "$before" ] && note="  (재시작 전 마지막)"
+        set -- "$@" "$(stamp "$f")  $(counts "$dir/$f")$note" "$key" "run-shell '$self restore $f'"
         key=$((key + 1))
     done
+    if [ -n "$before" ] && ! printf '%s\n' "$recent" | grep -qxF "$before"; then
+        set -- "$@" "" "$(stamp "$before")  $(counts "$dir/$before")  (재시작 전 마지막)" "$key" "run-shell '$self restore $before'"
+    fi
     # 메뉴에서 바로 고르는 것이라 하나 지우기는 묻지 않고, 모두 지우기만 한 번 묻는다.
     set -- "$@" "" \
         "저장본 하나 지우기…" d "run-shell -b '$self menu \"$client\" delete'" \
