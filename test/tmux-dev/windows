@@ -90,6 +90,7 @@ RUN() { "${BASE_ENV[@]}" TMUX="$SOCK,$PID,0" "$@"; }   # "tmux 안" 에서 부�
 mkfifo "$T/fifo"; sleep 900 > "$T/fifo" & HOLD=$!
 TM -C attach-session -t boot < "$T/fifo" > /dev/null 2>&1 &
 strip() { sed $'s/\033\\[[0-9;]*m//g'; }
+US=$'\037'
 wait_for() {  # wait_for <초> <명령…> : 명령이 성공할 때까지
   local i n=$(($1 * 10)); shift
   for ((i = 0; i < n; i++)); do "$@" && return 0; sleep 0.1; done
@@ -281,7 +282,7 @@ if pane_alive "$p3a"; then ok "cleanup: keeps the other pane of a mixed window (
 if pane_alive "$p4"; then ok "cleanup: keeps a pane that moved to another worktree"; else no "cleanup: keeps a pane that moved to another worktree"; fi
 if pane_alive "$p0"; then ok "cleanup: keeps the main window"; else no "cleanup: keeps the main window"; fi
 if [ ! -e "$X" ]; then ok "cleanup: the worktree is removed"; else no "cleanup: the worktree is removed"; fi
-eq "cleanup: the branch is archived and deleted" "0 1" "$(G -C "$CL" for-each-ref refs/heads/x | wc -l | tr -d ' ') $(G -C "$CL" for-each-ref 'refs/archive/*/x' | wc -l | tr -d ' ')"
+eq "cleanup: the branch is shelved and deleted" "0 1" "$(G -C "$CL" for-each-ref refs/heads/x | wc -l | tr -d ' ') $(G -C "$CL" for-each-ref 'refs/archive/*/x' | wc -l | tr -d ' ')"
 
 # dirty 면 아무것도 닫지 않는다
 : > "$Z/untracked"; pz=$(newwin cl "$Z")
@@ -296,6 +297,60 @@ st=$(mkstate cl); printf 'worktree\037%s\037b1\nworktree\037%s\037b2\n' "$WC/b1"
 job "$st"
 if pane_gone "$pb1" && pane_gone "$pb2" && [ ! -e "$WC/b1" ] && [ ! -e "$WC/b2" ]; then ok "cleanup: bulk closes each worktree's panes"
 else no "cleanup: bulk closes each worktree's panes" "$(strip < "$st/result")"; fi
+
+# ctrl-x 의 검사는 wtr rm -n 이 한다: 막히면 정리 목록을 띄우지 않고 wtr 가 말한 이유를 보인다
+on_x() { (cd "$CL" && RUN env TMUX_DEV_STATE="$1" "${@:2}") 2>> "$T/stderr" | strip; }   # on_x <상태> <명령…>
+st=$(mkstate cl)
+yes_has "ctrl-x: a dirty worktree is refused before the list opens" "$(on_x "$st" tmux-dev worktree --on cleanup worktree "$Z" z)" "dirty: 1 uncommitted change(s)"
+yes_has "ctrl-x: the main checkout is refused" "$(on_x "$st" tmux-dev worktree --on cleanup worktree "$CL" main)" "the main checkout is not removed"
+yes_has "ctrl-x: a remote branch is refused here" "$(on_x "$st" tmux-dev worktree --on cleanup remote origin/r r)" "remote branches are not cleaned up here"
+if [ ! -e "$st/target" ]; then ok "ctrl-x: a refusal leaves nothing to clean up"; else no "ctrl-x: a refusal leaves nothing to clean up" "$(cat -v "$st/target")"; fi
+# 머지 안 된 브랜치: 정리 목록이 그렇다고 알리고(안전한 행이 먼저), 미리보기가 할 일을 말한다
+: > "$Y/work"; G -C "$Y" add work; G -C "$Y" commit -q -m work   # 빈 커밋은 내용이 베이스와 같아 merged 로 판정된다
+yes_has "ctrl-x: a worktree that can go opens the clean-up list" "$(on_x "$st" tmux-dev worktree --on cleanup worktree "$Y" y)" "--choose-cleanup"
+eq "ctrl-x: and remembers the target" "worktree${US}$Y${US}y" "$(cat "$st/target" 2>/dev/null)"
+plan=$(on_x "$st" tmux-dev worktree --cleanup-preview clean)
+yes_has "preview: an unmerged branch is shelved before it is deleted" "$plan" "shelve y"
+yes_has "preview: and says how many commits are not merged" "$plan" "+1 commits not merged"
+yes_has "preview: and how to get it back" "$plan" "restore: git shelf restore y"
+yes_has "preview: keep branch leaves the branch" "$(on_x "$st" tmux-dev worktree --cleanup-preview keep)" "keep branch y"
+rm -f "$FZ/stdin" "$FZ/decide"; on_x "$st" tmux-dev worktree --choose-cleanup > /dev/null
+eq "list: with an unmerged branch the safe row comes first" "keep clean" "$(strip < "$FZ/stdin" | cut -f2 | tr '\n' ' ' | sed 's/ $//')"
+yes_has "list: and clean up carries the warning" "$(strip < "$FZ/stdin")" "(+1 not merged)"
+# keep branch: 워크트리만 지운다 (보관도 삭제도 없다). 그 뒤 브랜치 행을 정리하면 보관하고 지운다
+printf 'one\037keep\037\n' > "$st/job"; job "$st"
+eq "cleanup keep: the worktree is gone, the branch stays, nothing is shelved" "0 1 0" \
+   "$([ -e "$Y" ] && echo 1 || echo 0) $(G -C "$CL" for-each-ref refs/heads/y | wc -l | tr -d ' ') $(G -C "$CL" for-each-ref 'refs/archive/*/y' | wc -l | tr -d ' ')"
+yes_has "cleanup keep: says so" "$(strip < "$st/result")" "kept branch y"
+st=$(mkstate cl); printf 'branch\037\037y\n' > "$st/target"; printf 'one\037\037\n' > "$st/job"; job "$st"
+eq "cleanup: a branch row with unmerged commits is shelved and deleted" "0 1" "$(G -C "$CL" for-each-ref refs/heads/y | wc -l | tr -d ' ') $(G -C "$CL" for-each-ref 'refs/archive/*/y' | wc -l | tr -d ' ')"
+yes_has "cleanup: the result names the shelf and the restore command" "$(strip < "$st/result")" "restore: git shelf restore $(date +%Y-%m-%d)/y"
+# 휴지통: 워크트리는 .trash 로 옮겨졌다가 작업 끝에 비워진다 (wtr gc)
+if [ -z "$(ls -A "$WC/.trash" 2>/dev/null)" ] && ! G -C "$CL" worktree list --porcelain | grep -q '/\.trash/'; then ok "cleanup: the trash is emptied when the job ends"
+else no "cleanup: the trash is emptied when the job ends" "$(ls -A "$WC/.trash" 2>&1)"; fi
+# 한꺼번에: wtr 를 한 번 불러 가르고, 못 하는 것은 이유별로 센다
+addwt "$CL" s1 "$WC/s1"; addwt "$CL" s2 "$WC/s2"; G -C "$CL" branch s3 main
+printf 's1\t-\tworktree\t%s\ts1\nz\t-\tworktree\t%s\tz\ns3\t-\tbranch\t\ts3\nmain\t-\tworktree\t%s\tmain\nr\t-\tremote\torigin/r\tr\ns2\t-\tworktree\t%s\ts2\n' "$WC/s1" "$Z" "$CL" "$WC/s2" > "$T/sel"
+st=$(mkstate cl)
+out=$(on_x "$st" env FZF_SELECT_COUNT=6 tmux-dev worktree --on cleanup worktree "$WC/s1" s1 "$T/sel")
+yes_has "ctrl-x many: opens the clean-up list" "$out" "--choose-cleanup"
+eq "ctrl-x many: keeps what can go, in order" "worktree${US}$WC/s1${US}s1 branch${US}${US}s3 worktree${US}$WC/s2${US}s2" "$(tr '\n' ' ' < "$st/bulk" | sed 's/ $//')"
+eq "ctrl-x many: counts the rest by reason" "skipping 3 (1 main, 1 remote, 1 dirty)" "$(cat "$st/bulk_skip")"
+eq "ctrl-x many: counts items, windows, worktrees, branches" "3 0 2 3" "$(cat "$st/bulk_counts")"
+plan=$(on_x "$st" tmux-dev worktree --cleanup-preview clean)
+yes_has "preview many: each item gets its plan" "$plan" "remove worktree ~/.local/share/wtr/worktrees/cl/s2"
+yes_has "preview many: a branch row has no worktree to remove" "$(awk '/^s3$/ { f = 1; next } /^s2$/ { f = 0 } f' <<< "$plan" | tr '\n' '|')" "  shelve s3"
+printf 'many\037\037\n' > "$st/job"; job "$st"
+eq "cleanup many: all three are gone" "0 0 0 3" "$([ -e "$WC/s1" ] && echo 1 || echo 0) $([ -e "$WC/s2" ] && echo 1 || echo 0) $(G -C "$CL" for-each-ref refs/heads/s1 refs/heads/s2 refs/heads/s3 | wc -l | tr -d ' ') $(G -C "$CL" for-each-ref 'refs/archive/*/s[123]' | wc -l | tr -d ' ')"
+yes_has "cleanup many: the result counts them" "$(strip < "$st/result")" "cleaned up 3"
+# wtr 가 실패하면(여기서는 PATH 에 없다) 지우지 않고 그렇게 알린다. 스피너가 끝나지 않는 일은 없다 (finished 가 써진다)
+addwt "$CL" nw "$WC/nw"
+st=$(mkstate cl); printf 'worktree\037%s\037nw\n' "$WC/nw" > "$st/target"; printf 'one\037\037\n' > "$st/job"
+/bin/mv "$T/bin/wtr" "$T/bin/wtr.off"; printf '#!/bin/sh\necho "wtr: broken on purpose" >&2\nexit 2\n' > "$T/bin/wtr"; chmod +x "$T/bin/wtr"
+job "$st"
+/bin/mv -f "$T/bin/wtr.off" "$T/bin/wtr"
+eq "cleanup: when wtr fails nothing is removed and the job still finishes" "1 1" "$([ -d "$WC/nw" ] && echo 1 || echo 0) $(cat "$st/finished" 2>/dev/null)"
+yes_has "cleanup: and the result says why" "$(strip < "$st/result")" "broken on purpose"
 
 # 세션의 패널이 모두 그 워크트리 안: 세션은 남는다
 TM new-session -d -s solo -c "$CL" -x 160 -y 50; ps0=$(TM display-message -p -t solo:0 '#{pane_id}'); cd_pane "$ps0" "$WC/solo"
@@ -324,7 +379,7 @@ smwt sm1
 res=$(smjob sm1)
 if [ ! -e "$WC/sm1" ] && [ -z "$(G -C "$CL" worktree list | grep sm1)" ]; then ok "submodules: a clean worktree with submodules is removed"
 else no "submodules: a clean worktree with submodules is removed" "$res"; fi
-eq "submodules: and its branch is archived and deleted" "0 1" "$(G -C "$CL" for-each-ref refs/heads/sm1 | wc -l | tr -d ' ') $(G -C "$CL" for-each-ref 'refs/archive/*/sm1' | wc -l | tr -d ' ')"
+eq "submodules: and its branch is shelved and deleted" "0 1" "$(G -C "$CL" for-each-ref refs/heads/sm1 | wc -l | tr -d ' ') $(G -C "$CL" for-each-ref 'refs/archive/*/sm1' | wc -l | tr -d ' ')"
 
 # 중첩 서브모듈의 커밋을 위로 모두 커밋해 상위는 깨끗하다 (dirty 검사로는 안 보인다)
 smwt sm2
@@ -342,7 +397,7 @@ G -C "$WC/sm3" config -f .gitmodules submodule.subb.ignore all; G -C "$WC/sm3" c
 : > "$WC/sm3/subb/hidden"
 res=$(smjob sm3)
 yes_has "submodules: a stash in a submodule is refused" "$res" "suba: stash"
-yes_has "submodules: a change hidden by ignore=all is refused" "$res" "subb: 1 uncommitted"
+yes_has "submodules: a change hidden by ignore=all is refused" "$res" "subb: uncommitted changes"
 [ -d "$WC/sm3" ] && ok "submodules: and the worktree stays" || no "submodules: and the worktree stays" "$res"
 
 # deinit 해서 체크아웃은 없어도 저장소는 남은 서브모듈
@@ -355,7 +410,7 @@ yes_has "submodules: a deinit'ed submodule's unpushed commit is refused" "$res" 
 # ================================================================================================
 echo "# 결과 시트: 요청과 다르게 끝난 정리는 알림함에 남고, 시트가 보여 준 뒤 지운다 (docs/tmux-dev/design/feedback.md)"
 NOTES=$H/.local/state/tmux-dev/notices; rm -rf "$NOTES"
-US1=$'\037'
+US1=$US
 ws() { (cd "$CL" && RUN env TMUX_DEV_STATE="$1" tmux-dev worktree "${@:2}") 2>> "$T/stderr"; }   # ws <상태> <인자…>
 st=$(mkstate cl); printf 'worktree\037%s\037sm2\n' "$WC/sm2" > "$st/target"; printf 'one\037\037\n' > "$st/job"
 job "$st"
@@ -365,7 +420,7 @@ else no "sheet: a failed clean-up leaves a notice in the inbox" "notice: $n1"; f
 eq "sheet: the item says what failed and what to open" "fail${US1}sm2${US1}not removed · unpushed work in submodules${US1}cl${US1}$WC/sm2" "$(cat "$n1/items" 2>/dev/null)"
 eq "sheet: the title names it" "clean-up failed: sm2" "$(cat "$n1/title" 2>/dev/null)"
 det=$(strip < "$n1/detail.1" 2>/dev/null)
-yes_has "sheet: the detail lists each submodule's unpushed commits" "$det" "submodule subb: 1 unpushed commit(s)"
+yes_has "sheet: the detail lists each submodule's unpushed commits" "$det" "subb: 1 unpushed commit(s), subb/subc: 1 unpushed commit(s)"
 yes_has "sheet: and what is still there" "$det" "worktree ~/.local/share/wtr/worktrees/cl/sm2"
 yes_has "sheet: and what to do" "$det" "push the commits"
 yes_has "sheet: the footer still has the one-line result" "$(strip < "$st/result")" "clean-up failed: sm2"
@@ -377,7 +432,7 @@ job "$st"
 n2=$(cat "$st/notice" 2>/dev/null)
 eq "sheet: bulk title counts what was not done" "clean-up: 1 of 2 not done" "$(cat "$n2/title" 2>/dev/null)"
 eq "sheet: bulk records every item" "fail ok" "$(cut -d "$US1" -f1 "$n2/items" 2>/dev/null | tr '\n' ' ' | sed 's/ $//')"
-yes_has "sheet: the successful one keeps its restore command" "$(strip < "$n2/detail.2" 2>/dev/null)" "git branch okk refs/archive/"
+yes_has "sheet: the successful one keeps its restore command" "$(strip < "$n2/detail.2" 2>/dev/null)" "git shelf restore $(date +%Y-%m-%d)/okk"
 
 # 성공만 한 정리는 알림함에 넣지 않는다
 addwt "$CL" ok2 "$WC/ok2"
