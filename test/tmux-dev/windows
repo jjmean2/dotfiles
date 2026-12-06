@@ -57,9 +57,14 @@ cat > "$FZ/stdin"
 exit 0
 EOF
 chmod +x "$T/bin/tmux" "$T/bin/fzf"
+# 워크트리 도구 wtr 와 그것이 부르는 git-merged · git-shelf: 저장소의 것을 이름으로 (머신에 깔린 것이 아니라)
+for c in wtr git-merged git-shelf; do
+  printf '#!/bin/sh\nexec /bin/bash "%s" "$@"\n' "$ROOT/home/dot_jongwan/bin/executable_$c" > "$T/bin/$c"; chmod +x "$T/bin/$c"
+done
 printf 'set -g default-shell /bin/sh\n' > "$T/tmux.conf"
 
 BASE_ENV=(env -i PATH="$T/bin:$PL/bin:$PATH" HOME="$H" TMPDIR="$T/tmp" TERM=xterm-256color LC_ALL=en_US.UTF-8
+          TMUX_DEV_GIT_MERGED="$ROOT/home/dot_jongwan/bin/executable_git-merged"
           GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid)
 TM() { "${BASE_ENV[@]}" tmux "$@"; }
 G() { "${BASE_ENV[@]}" git "$@"; }
@@ -69,7 +74,7 @@ mkrepo() { G init -q -b main "$1"; mkdir -p "$1/docs"; : > "$1/docs/x"; G -C "$1
 addwt() { G -C "$1" worktree add -q -b "$2" "$3" main; }   # addwt <저장소> <브랜치> <경로>
 APP=$H/proj/app; LIB=$H/proj/lib; CL=$H/proj/cl
 mkrepo "$APP"; mkrepo "$LIB"; mkrepo "$CL"
-WT=$H/.local/share/tmux-dev/worktrees/app; WC=$H/.local/share/tmux-dev/worktrees/cl
+WT=$H/.local/share/wtr/worktrees/app; WC=$H/.local/share/wtr/worktrees/cl
 mkdir -p "$WT" "$WC" "$APP/.claude/worktrees"
 for b in feat-a feat-b feat-c; do addwt "$APP" "$b" "$WT/$b"; done
 addwt "$APP" nest "$APP/.claude/worktrees/nest"
@@ -182,6 +187,23 @@ TM switch-client -c "$CLIENT" -t boot
 before=$(nwin van)
 RUN tmux-dev project "$WT/feat-a" > /dev/null 2>&1
 eq "S: picking a worktree goes to its unmarked window (no new window)" "$before van $(win_of "$pa2")" "$(nwin van) $(client_session) $(active_win van)"
+
+# 워크트리를 만드는 것은 wtr 다: 자리는 wtr 의 것(~/.local/share/wtr/worktrees/<저장소>/<브랜치>)이고, 스택 워크트리가 품은
+# 브랜치(어디에도 체크아웃돼 있지 않은데 feat-c 의 HEAD 에 들어 있다)는 새로 만들지 않고 그 워크트리의 창을 연다
+G -C "$APP" branch fresh main
+before=$(nwin van)
+(cd "$APP" && RUN tmux-dev worktree -t van fresh) > /dev/null 2> "$T/stderr"
+eq "W: a branch with no worktree gets one where wtr puts it" "1 $((before + 1))" "$([ -d "$WT/fresh" ] && echo 1) $(nwin van)"
+eq "W: and the new window starts there" "$WT/fresh" "$(TM display-message -p -t van: '#{pane_current_path}')"
+G -C "$WT/feat-c" commit -q --allow-empty -m low; G -C "$APP" branch stk-low feat-c; G -C "$WT/feat-c" commit -q --allow-empty -m top
+nwt=$(G -C "$APP" worktree list --porcelain | grep -c '^worktree '); before=$(nwin van)
+(cd "$APP" && RUN tmux-dev worktree -t van stk-low) > /dev/null 2> "$T/stderr"
+eq "W: a branch held by a stack worktree makes no new worktree" "$nwt" "$(G -C "$APP" worktree list --porcelain | grep -c '^worktree ')"
+eq "W: it opens the stack worktree's window, named after what is checked out there" "$((before + 1)) $WT/feat-c feat-c" \
+   "$(nwin van) $(TM display-message -p -t van: '#{pane_current_path} #{window_name}')"
+before=$(nwin van)
+(cd "$APP" && RUN tmux-dev worktree -t van stk-low) > /dev/null 2>&1
+eq "W: asking again goes to that window" "$before" "$(nwin van)"
 
 # ================================================================================================
 echo "# 디렉토리의 창"
@@ -344,7 +366,7 @@ eq "sheet: the item says what failed and what to open" "fail${US1}sm2${US1}not r
 eq "sheet: the title names it" "clean-up failed: sm2" "$(cat "$n1/title" 2>/dev/null)"
 det=$(strip < "$n1/detail.1" 2>/dev/null)
 yes_has "sheet: the detail lists each submodule's unpushed commits" "$det" "submodule subb: 1 unpushed commit(s)"
-yes_has "sheet: and what is still there" "$det" "worktree ~/.local/share/tmux-dev/worktrees/cl/sm2"
+yes_has "sheet: and what is still there" "$det" "worktree ~/.local/share/wtr/worktrees/cl/sm2"
 yes_has "sheet: and what to do" "$det" "push the commits"
 yes_has "sheet: the footer still has the one-line result" "$(strip < "$st/result")" "clean-up failed: sm2"
 

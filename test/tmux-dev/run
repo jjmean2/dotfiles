@@ -42,6 +42,12 @@ echo "tmux \$*" >> "$LOG"
 exit 1
 STUB
 chmod +x "$T/bin/git" "$T/bin/tmux"
+# 워크트리 도구 wtr 와 그것이 부르는 git-merged · git-shelf 는 이름으로 불린다. 저장소의 것을 PATH 앞에 둔다 (머신에 깔린 것이
+# 아니라). wtr 는 불린 것을 기록한다: 자주 도는 콜백에서 뜨면 git 을 여러 번 띄우는 것과 같다
+for c in git-merged git-shelf; do
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$BASH_BIN" "$ROOT/home/dot_jongwan/bin/executable_$c" > "$T/bin/$c"; chmod +x "$T/bin/$c"
+done
+printf '#!/bin/sh\necho "wtr $*" >> "%s"\nexec "%s" "%s" "$@"\n' "$LOG" "$BASH_BIN" "$ROOT/home/dot_jongwan/bin/executable_wtr" > "$T/bin/wtr"; chmod +x "$T/bin/wtr"
 SMALL_TOOLS="dirname basename rm mkdir mv cat sed awk grep head tail sort cut tr wc ls find date mktemp sleep"
 for c in $SMALL_TOOLS; do
   real=$(command -v "$c") || continue
@@ -76,7 +82,7 @@ alive() {  # 죽지 않았다: 종료 코드 0, stderr 없음 (set -u 는 "unbou
   if [ "$RC" = 0 ] && [ -z "$ERR" ]; then ok "$1: runs clean"; else no "$1: runs clean (rc=$RC)" "$ERR"; fi
 }
 no_git_tmux() {  # 한 번만 도는 콜백: 작은 도구(상태 파일 지우기 등)는 괜찮고 git·tmux 만 막는다
-  local x; x=$(printf '%s\n' "$SPAWNS" | grep -E '^(git|tmux) ' || true)
+  local x; x=$(printf '%s\n' "$SPAWNS" | grep -E '^(git|tmux|wtr) ' || true)
   if [ -z "$x" ]; then ok "$1: no git/tmux"; else no "$1: no git/tmux" "$x"; fi
 }
 no_spawn() { if [ -z "$SPAWNS" ]; then ok "$1: no processes"; else no "$1: no processes" "$SPAWNS"; fi; }
