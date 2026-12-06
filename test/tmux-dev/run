@@ -466,6 +466,34 @@ else
   echo "skip scan cache tests (no fd)"
 fi
 
+# --- 미리보기: 행의 상태는 목록이 남긴 줄에서 읽는다 ---------------------------------------
+# 커서를 옮길 때마다 돈다. 마커까지 읽은 목록이 wtr ls 의 줄을 상태(wtr_ls)에 남기고, 미리보기는 그것을 읽는다: wtr status 를
+# 다시 부르지 않는다 (머지 판정이 다시 돌아 git 을 수십 번 띄운다). 남긴 줄이 없으면 wtr status 에 묻고, 답은 같다
+st=$(mkstate_clone)
+run "$st" '' 3 --list worktree --marks
+alive "list [worktree, marks]"
+if [ -s "$st/wtr_ls" ]; then ok "list [worktree, marks]: leaves the wtr ls lines in the state"; else no "list [worktree, marks]: leaves the wtr ls lines in the state"; fi
+expect "list [worktree, marks]: the rows carry the markers" 'new'
+for row in "worktree $T/clone-haswt haswt" "branch - topic" "worktree $T/clone main"; do
+  # shellcheck disable=SC2086  # 세 단어로 나눈다
+  set -- $row; k=$1; p=$2; b=$3; [ "$p" != - ] || p=""
+  run "$st" '' 3 --preview "$k" "$p" "$b"
+  alive "preview [$k $b]"
+  if has "$SPAWNS" 'wtr status'; then no "preview [$k $b]: the state comes from the list, not from wtr status" "$SPAWNS"
+  else ok "preview [$k $b]: the state comes from the list, not from wtr status"; fi
+  from_list=$OUT
+  mv "$st/wtr_ls" "$st/wtr_ls.off"
+  run "$st" '' 3 --preview "$k" "$p" "$b"
+  mv "$st/wtr_ls.off" "$st/wtr_ls"
+  if has "$SPAWNS" 'wtr status'; then ok "preview [$k $b]: without the list it asks wtr status"; else no "preview [$k $b]: without the list it asks wtr status" "$SPAWNS"; fi
+  if [ "$OUT" = "$from_list" ]; then ok "preview [$k $b]: both say the same"
+  else no "preview [$k $b]: both say the same" "from the list:"$'\n'"$from_list"$'\n'"from wtr status:"$'\n'"$OUT"; fi
+done
+run "$st" '' 3 --preview worktree "$T/clone-haswt" haswt
+expect "preview [worktree]: how it stands against the base" 'new: no commits yet (same as main)'
+run "$st" '' 3 --preview worktree "$T/clone" main
+expect "preview [worktree main]: against its upstream" 'not pushed to origin/main'
+
 # --- 대조: 가짜 도구가 실제로 끼어드는지 ---------------------------------------------
 # 저장소 문맥을 만드는 콜백(모드 전환)은 git 을 띄운다. 이것이 잡히지 않으면 위의 "no git/tmux" 는 아무것도 증명하지 못한다
 st=$(mkstate worktree)
