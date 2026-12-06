@@ -113,7 +113,10 @@ type Blocker = {
   요청할 때(`--status`, 또는 상태로 거르는 옵션)만 채운다.
 - 판정 기준은 `git-merged` 와 같다: 로컬 베이스가 업스트림보다 뒤처져 있으면 업스트림(`origin/main`)으로 본다.
 - `new` 는 `git-merged` 에 없는 구분이다. `git-merged` 가 `ancestor` 라고 한 브랜치 가운데 reflog 에 커밋 기록이 없는 것을
-  `wtr` 가 `new` 로 바꾼다 (갓 만든 브랜치가 "merged" 로 보이면 지워도 되는 것처럼 읽힌다).
+  `wtr` 가 `new` 로 바꾼다 (갓 만든 브랜치가 "merged" 로 보이면 지워도 되는 것처럼 읽힌다). reflog 는 파일
+  (`<공용 .git>/logs/refs/heads/<이름>`)을 직접 읽는다: 그런 브랜치마다 git 을 띄우지 않으려는 것이고, 파일이 없으면 `git reflog` 에 묻는다.
+- 변경 수는 워크트리마다 `git status` 를 동시에 돌려 센다. 원격에만 있는 항목은 상태를 보지 않는다.
+- `git-merged` 가 PATH 에 없으면 상태를 보는 호출은 2 로 끝난다 (대신 계산하지 않는다). 상태를 안 보는 호출은 그대로 된다.
 
 ## 명령
 
@@ -554,7 +557,7 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | 조각 | 내용 | 상태 |
 |---|---|---|
 | 1 | 싼 읽기: `ls` `path` `find` `owner` `main` `info` `init`, 세 출력 형식 | 됨 |
-| 2 | `--status`, `wtr status` (`git merged --porcelain <이름…>` 을 부른다. 아래 "상태 칸의 비용") | |
+| 2 | `--status`, `wtr status` (`git merged --porcelain <이름…>` 을 부른다. 아래 "상태 칸의 비용") | 됨. `status` 의 막는 이유 가운데 `submodule` 은 조각 5 에서 `rm` 과 함께 넣는다 |
 | 3 | `wtp` 를 걷어 낸다 (`rc.d/wtp.sh` → `rc.d/wtr.sh`, `.chezmoiremove`) | 됨 |
 | 4 | `git-shelf` | 됨 (스택의 맨 아래 층) |
 | 5 | `add`, `rm`, `gc` | |

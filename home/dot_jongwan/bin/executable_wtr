@@ -1,7 +1,11 @@
 #!/usr/bin/env bash
 # wtr: git 워크트리를 찾고, 만들고, 정리한다. 명세는 저장소의 docs/wtr.md (이 파일은 그 문서를 따른다).
 #
-#   wtr ls [-a] [--missing] [--managed] [검색어…]   워크트리 목록 (-a: 워크트리 없는 브랜치·원격 브랜치도)
+#   wtr ls [-a] [--status] [검색어…]                워크트리 목록 (-a: 워크트리 없는 브랜치·원격 브랜치도)
+#          --status                                 커밋 안 된 변경 수 · 베이스 대비 상태(merged | new | +N) · 업스트림 대비
+#          --merged | --dirty | --clean             상태로 거르기 (--status 를 켠다).  --missing | --managed 도 거르기
+#          --base <ref>                             상태를 판정할 베이스 (기본: 베이스 브랜치)
+#   wtr status [<브랜치|경로>]                      하나를 자세히: 변경 목록, 지울 수 있는지와 막는 이유 (기본: 지금 워크트리)
 #   wtr path [-i] [검색어…]                         검색어에 맞는 워크트리의 경로 (-i: 여럿이면 하나를 고른다)
 #   wtr find [--tip <커밋>] <브랜치>                이 브랜치를 고칠 곳: self | stack | none
 #   wtr owner [<디렉토리>…]                         그 디렉토리를 담는 가장 깊은 워크트리
@@ -16,6 +20,7 @@
 #
 # 읽기는 어디에 있는 워크트리든 같게 동작한다. 자료는 `git worktree list --porcelain -z` 에서 온다 (메인이 늘 맨 앞).
 # 위치 규칙(wtr.root, wtr.location, wtr.name)은 wtr 가 만들 때의 자리만 정한다. 설정은 git config [--global] wtr.<키>.
+# 상태(--status, status)의 머지 판정은 git-merged 를 명령으로 부른다 (git merged --porcelain <이름…>. PATH 에 있어야 한다).
 # tmux 와 에이전트는 모른다. bash 3.2 에서 돈다 (macOS 의 /bin/bash): 연관 배열·mapfile·${x,,} 를 쓰지 않는다.
 set -euo pipefail
 
@@ -179,8 +184,8 @@ is_default_branch() {
 # 항목 표 E_* (같은 인덱스). 종류 main | linked | branch | remote. 순서: 메인 → 워크트리(최근 커밋 순) → 브랜치 → 원격.
 # 상태 칸(E_DIRTY E_STATE E_UP)은 --status 일 때만 채운다.
 E_KIND=() E_PATH=() E_BRANCH=() E_HEAD=() E_TIME=() E_SUBJ=() E_FLAGS=() E_MANAGED=() E_REMOTE=()
-E_DIRTY=() E_STATE=() E_UP=()
-entry_add() {  # 종류 경로 브랜치 head 시각 제목 플래그 원격ref
+E_DIRTY=() E_STATE=() E_UPREF=() E_UPTRACK=()
+entry_add() {  # 종류 경로 브랜치 head 시각 제목 플래그 원격ref [업스트림 ref] [업스트림 대비: "ahead 1, behind 2" | gone | 빈 값]
   local managed=0 flags=$7
   if [ -n "$2" ]; then
     [ -z "$PDIR" ] || case $2 in "$PDIR"/*) managed=1 ;; esac
@@ -188,14 +193,14 @@ entry_add() {  # 종류 경로 브랜치 head 시각 제목 플래그 원격ref
   fi
   E_KIND+=("$1"); E_PATH+=("$2"); E_BRANCH+=("$3"); E_HEAD+=("$4"); E_TIME+=("${5:-0}"); E_SUBJ+=("$6")
   E_FLAGS+=("$flags"); E_MANAGED+=("$managed"); E_REMOTE+=("$8")
-  E_DIRTY+=(""); E_STATE+=(""); E_UP+=("")
+  E_DIRTY+=(""); E_STATE+=(""); E_UPREF+=("${9:-}"); E_UPTRACK+=("${10:-}")
 }
 # $1 = all 이면 워크트리 없는 브랜치와 원격에만 있는 브랜치까지
 entries_load() {
-  local all=${1:-} name sha ts wt subj i
+  local all=${1:-} name sha ts wt up track subj i
   # 브랜치 표. 워크트리에 체크아웃된 것(몇 개)만 따로 두어 워크트리마다 전체 브랜치를 훑지 않는다
-  local -a cn=() cs=() ct=() cj=()   # 체크아웃된 브랜치: 이름 · 커밋 · 시각 · 제목
-  local -a bn=() bs=() bt=() bj=()   # 워크트리 없는 브랜치
+  local -a cn=() cs=() ct=() cj=() cu=() ck=()   # 체크아웃된 브랜치: 이름 · 커밋 · 시각 · 제목 · 업스트림 · 업스트림 대비
+  local -a bn=() bs=() bt=() bj=() bu=() bk=()   # 워크트리 없는 브랜치
   local locals=""
   # -a 가 아니면 워크트리에 체크아웃된 브랜치만 묻는다 (브랜치가 천 개여도 워크트리 수만큼만 읽는다. Tab 완성이 이 길이다).
   # for-each-ref 의 패턴은 "그 이름, 또는 그 이름 아래" 라 feat 를 주면 feat/x 도 나오지만 워크트리가 없는 것은 아래에서 버린다
@@ -204,22 +209,22 @@ entries_load() {
     pat=()
     for i in "${!W_PATH[@]}"; do [ -z "${W_BRANCH[$i]}" ] || pat+=("refs/heads/${W_BRANCH[$i]}"); done
   fi
-  [ ${#pat[@]} -gt 0 ] && while IFS=$US read -r name sha ts wt subj; do
+  [ ${#pat[@]} -gt 0 ] && while IFS=$US read -r name sha ts wt up track subj; do
     [ -n "$name" ] || continue
     locals+=$name$NL
-    if [ -n "$wt" ]; then cn+=("$name"); cs+=("$sha"); ct+=("$ts"); cj+=("$subj")
-    elif [ -n "$all" ]; then bn+=("$name"); bs+=("$sha"); bt+=("$ts"); bj+=("$subj"); fi
+    if [ -n "$wt" ]; then cn+=("$name"); cs+=("$sha"); ct+=("$ts"); cj+=("$subj"); cu+=("$up"); ck+=("$track")
+    elif [ -n "$all" ]; then bn+=("$name"); bs+=("$sha"); bt+=("$ts"); bj+=("$subj"); bu+=("$up"); bk+=("$track"); fi
   done < <(git for-each-ref "${pat[@]}" --sort=-committerdate \
-             --format='%(refname:short)%1f%(objectname)%1f%(committerdate:unix)%1f%(worktreepath)%1f%(subject)')
+             --format='%(refname:short)%1f%(objectname)%1f%(committerdate:unix)%1f%(worktreepath)%1f%(upstream:short)%1f%(upstream:track,nobracket)%1f%(subject)')
   # 워크트리마다 시각·제목: 브랜치가 있으면 위 표에서, detached 면 git show 한 번으로 모아서
-  local -a wtime=() wsubj=() dsha=()
+  local -a wtime=() wsubj=() wup=() wtrack=() dsha=()
   local j
   for i in "${!W_PATH[@]}"; do
-    wtime+=(0); wsubj+=("")
+    wtime+=(0); wsubj+=(""); wup+=(""); wtrack+=("")
     if [ -n "${W_BRANCH[$i]}" ]; then
       for j in ${cn[@]+"${!cn[@]}"}; do
         [ "${cn[$j]}" = "${W_BRANCH[$i]}" ] || continue
-        wtime[$i]=${ct[$j]}; wsubj[$i]=${cj[$j]}; break
+        wtime[$i]=${ct[$j]}; wsubj[$i]=${cj[$j]}; wup[$i]=${cu[$j]}; wtrack[$i]=${ck[$j]}; break
       done
     elif [ -n "${W_HEAD[$i]}" ]; then dsha+=("${W_HEAD[$i]}"); fi
   done
@@ -231,16 +236,16 @@ entries_load() {
     done < <(git show -s --format='%H%x1f%ct%x1f%s' "${dsha[@]}" 2>/dev/null || true)
   fi
   E_KIND=(); E_PATH=(); E_BRANCH=(); E_HEAD=(); E_TIME=(); E_SUBJ=(); E_FLAGS=(); E_MANAGED=(); E_REMOTE=()
-  E_DIRTY=(); E_STATE=(); E_UP=()
-  entry_add main "${W_PATH[0]}" "${W_BRANCH[0]}" "${W_HEAD[0]}" "${wtime[0]}" "${wsubj[0]}" "${W_FLAGS[0]}" ""
+  E_DIRTY=(); E_STATE=(); E_UPREF=(); E_UPTRACK=()
+  entry_add main "${W_PATH[0]}" "${W_BRANCH[0]}" "${W_HEAD[0]}" "${wtime[0]}" "${wsubj[0]}" "${W_FLAGS[0]}" "" "${wup[0]}" "${wtrack[0]}"
   if [ ${#W_PATH[@]} -gt 1 ]; then
     while IFS=$TAB read -r ts i; do
-      entry_add linked "${W_PATH[$i]}" "${W_BRANCH[$i]}" "${W_HEAD[$i]}" "${wtime[$i]}" "${wsubj[$i]}" "${W_FLAGS[$i]}" ""
+      entry_add linked "${W_PATH[$i]}" "${W_BRANCH[$i]}" "${W_HEAD[$i]}" "${wtime[$i]}" "${wsubj[$i]}" "${W_FLAGS[$i]}" "" "${wup[$i]}" "${wtrack[$i]}"
     done < <(for i in "${!W_PATH[@]}"; do [ "$i" = 0 ] || printf '%s\t%s\n' "${wtime[$i]}" "$i"; done | sort -s -t "$TAB" -k1,1nr)
   fi
   [ -n "$all" ] || return 0
   for i in ${bn[@]+"${!bn[@]}"}; do
-    entry_add branch "" "${bn[$i]}" "${bs[$i]}" "${bt[$i]}" "${bj[$i]}" "" ""
+    entry_add branch "" "${bn[$i]}" "${bs[$i]}" "${bt[$i]}" "${bj[$i]}" "" "" "${bu[$i]}" "${bk[$i]}"
   done
   # 원격에만 있는 브랜치: 같은 이름의 로컬 브랜치가 있으면 그쪽 항목이 대표한다. <원격>/HEAD 는 브랜치가 아니다
   while IFS=$US read -r name sha ts subj; do
@@ -252,6 +257,124 @@ entries_load() {
                           $1 ~ /\/HEAD$/ { next }
                           { n = $1; sub(/^refs\/remotes\/[^\/]*\//, "", n); if (!(n in have)) print }
                          ' <(printf '%s' "$locals") -)
+}
+
+# --- 상태 --------------------------------------------------------------------------
+# 업스트림 대비 → UPC (= | +<a>-<b> | gone | 빈 값: 업스트림이 없다), UP_A UP_B.  $1 업스트림 ref  $2 "ahead 1, behind 2" 꼴
+UPC="" UP_A=0 UP_B=0
+up_code() {
+  UPC=""; UP_A=0; UP_B=0
+  [ -n "$1" ] || return 0
+  case $2 in gone) UPC=gone; return 0 ;; esac
+  case $2 in *"ahead "*) UP_A=${2#*ahead }; UP_A=${UP_A%%,*} ;; esac
+  case $2 in *"behind "*) UP_B=${2#*behind } ;; esac
+  if [ "$UP_A" = 0 ] && [ "$UP_B" = 0 ]; then UPC="="; else UPC="+$UP_A-$UP_B"; fi
+}
+# 그 브랜치에서 커밋한 적이 없나 (reflog 에 commit 기록이 없다). git-merged 가 ancestor 라고 한 것 가운데 이런 브랜치는
+# "머지됨" 이 아니라 갓 만든 것이다 (new). reflog 파일을 직접 읽는다 (ancestor 인 브랜치마다 git 을 띄우지 않으려고.
+# 자리는 gitrepository-layout 의 logs/refs/heads/<이름>). 파일이 없으면(다른 ref 저장 방식) git reflog 에 묻는다
+never_committed() {
+  local f="$COMMON/logs/refs/heads/$1" line
+  if [ -f "$f" ]; then
+    while IFS= read -r line; do case ${line#*"$TAB"} in commit*) return 1 ;; esac; done < "$f"
+    return 0
+  fi
+  line=$(git reflog show --format=%gs "refs/heads/$1" 2>/dev/null) || true
+  case "$NL$line" in *"$NL"commit*) return 1 ;; esac
+  return 0
+}
+# 항목들의 상태를 채운다: E_DIRTY (수 | ? 판정 못 함 | 빈 값), E_STATE (merged:<방법>[:#<PR>] | new | +<N> | 빈 값),
+# S_JUDGE (판정 기준 ref).  $1 --base 로 준 ref (없으면 빈 값), $2… 볼 항목의 인덱스
+#   - 변경 수: 워크트리마다 git status 한 번. 동시에 돌린다 (큰 저장소에서는 하나가 수백 ms 다)
+#   - 머지 판정: git merged --porcelain <이름…> 한 번. 준 순서대로 한 줄씩 온다. 베이스 브랜치 자신과 detached 는 묻지 않는다
+STATUS_ON="" S_JUDGE=""
+status_load() {
+  local want=$1 lb i n running=0 jobs tmp; shift
+  lb=${want:-$(default_base)}; S_JUDGE=$lb; STATUS_ON=1
+  [ $# -gt 0 ] || return 0
+  command -v git-merged >/dev/null 2>&1 || die "git-merged is not on PATH (--status asks it which branches are merged)"
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/wtr.XXXXXX") || die "cannot create a temporary directory"
+  # shellcheck disable=SC2064  # 지금 값의 tmp 를 지우는 것이 맞다
+  trap "/bin/rm -rf '$tmp'" EXIT
+  jobs=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 8)
+  for i in "$@"; do
+    case ${E_KIND[$i]} in main|linked) ;; *) continue ;; esac
+    has_flag "${E_FLAGS[$i]}" missing && continue
+    (
+      # 수정 + 추적 안 하는 새 파일 (무시된 파일은 세지 않는다 = git worktree remove 의 기준). -unormal: 저장소에
+      # status.showUntrackedFiles=no 가 있어도 새 파일을 센다. git 이 실패하면 "깨끗함" 이 아니라 "판정 못 함" 이다
+      if out=$(git -C "${E_PATH[$i]}" status --porcelain -unormal 2>/dev/null); then
+        if [ -n "$out" ]; then printf '%s\n' "$out" | wc -l | tr -d ' '; else echo 0; fi
+      else echo '?'; fi > "$tmp/d$i"
+    ) &
+    running=$((running + 1)); [ "$running" -lt "$jobs" ] || { wait; running=0; }
+  done
+  local -a names=() idx=()
+  for i in "$@"; do
+    [ "${E_KIND[$i]}" != remote ] && [ -n "${E_BRANCH[$i]}" ] && [ "${E_BRANCH[$i]}" != "$lb" ] || continue
+    names+=("${E_BRANCH[$i]}"); idx+=("$i")
+  done
+  if [ ${#names[@]} -gt 0 ]; then
+    local out rc=0 k=0 name verdict third judged pr st
+    out=$(git-merged --porcelain ${want:+--base "$want"} -- "${names[@]}" 2>"$tmp/err") || rc=$?
+    if [ "$rc" -gt 1 ]; then note "git merged failed, no merge state: $(head -1 "$tmp/err")"
+    else
+      while IFS=$TAB read -r name verdict third judged pr; do
+        [ -n "$name" ] && [ "$k" -lt ${#idx[@]} ] || continue
+        i=${idx[$k]}; k=$((k + 1))
+        [ "$name" = "${E_BRANCH[$i]}" ] || { note "unexpected line from git merged: $name"; break; }
+        S_JUDGE=$judged
+        case $verdict in
+          merged)
+            st="merged:$third${pr:+:$pr}"
+            if [ "$third" = ancestor ] && never_committed "$name"; then st=new; fi ;;
+          unmerged) st=$third ;;
+          *) st="" ;;
+        esac
+        E_STATE[$i]=$st
+      done <<< "$out"
+    fi
+  fi
+  wait
+  for i in "$@"; do
+    [ -f "$tmp/d$i" ] || continue
+    n=""; IFS= read -r n < "$tmp/d$i" || true
+    E_DIRTY[$i]=${n:-?}
+  done
+  /bin/rm -rf "$tmp"; trap - EXIT
+}
+status_json() {  # $1 인덱스 → SJ (Status 객체)
+  local i=$1 d=${E_DIRTY[$1]} st=${E_STATE[$1]} o how pr n
+  case $d in
+    '') o='{"dirty":null,"unchecked":false' ;;
+    '?') o='{"dirty":null,"unchecked":true' ;;
+    *) o="{\"dirty\":$d,\"unchecked\":false" ;;
+  esac
+  case $st in
+    merged:*)
+      how=${st#merged:}; pr=null
+      case $how in *:\#*) pr=${how##*:#}; how=${how%%:*} ;; esac
+      o+=",\"state\":{\"kind\":\"merged\",\"how\":\"$how\",\"pr\":$pr}" ;;
+    new) o+=',"state":{"kind":"new"}' ;;
+    +*) n=${st#+}; case $n in ''|*[!0-9]*) n=null ;; esac; o+=",\"state\":{\"kind\":\"ahead\",\"commits\":$n}" ;;
+    *) o+=',"state":null' ;;
+  esac
+  json_str "$S_JUDGE"; o+=",\"base\":$JS"
+  up_code "${E_UPREF[$i]}" "${E_UPTRACK[$i]}"
+  if [ -z "${E_UPREF[$i]}" ]; then o+=',"upstream":null'
+  else
+    json_str "${E_UPREF[$i]}"; o+=",\"upstream\":{\"ref\":$JS,\"ahead\":$UP_A,\"behind\":$UP_B"
+    if [ "$UPC" = gone ]; then o+=',"gone":true}'; else o+=',"gone":false}'; fi
+  fi
+  SJ="$o}"
+}
+state_text() {  # $1 상태 → ST (사람용: merged · merged squash · merged pr #11 · new · +4)
+  local how
+  case $1 in
+    merged:ancestor) ST=merged ;;
+    merged:*) how=${1#merged:}; ST="merged ${how/:/ }" ;;
+    *) ST=$1 ;;
+  esac
 }
 
 # --- 검색 --------------------------------------------------------------------------
@@ -312,14 +435,19 @@ entry_json() {  # $1 인덱스 → EJ (Entry 객체)
     elif has_flag "$f" "$k"; then JS=true; else JS=false; fi
     o+=",\"$k\":$JS"
   done
-  EJ="$o,\"status\":null}"
+  if [ -n "$STATUS_ON" ]; then status_json "$i"; EJ="$o,\"status\":$SJ}"; else EJ="$o,\"status\":null}"; fi
 }
 cmd_ls() {
-  local all="" only_missing="" only_managed="" i
+  local all="" only_missing="" only_managed="" status="" only_merged="" only_dirty="" only_clean="" base="" i
   local -a terms=()
   while [ $# -gt 0 ]; do
     case $1 in
       -a|--all) all=all ;;
+      --status) status=1 ;;
+      --merged) only_merged=1; status=1 ;;
+      --dirty) only_dirty=1; status=1 ;;
+      --clean) only_clean=1; status=1 ;;
+      --base) [ $# -ge 2 ] || die "ls: --base needs a ref"; base=$2; shift ;;
       --missing) only_missing=1 ;;
       --managed) only_managed=1 ;;
       --porcelain) FMT=porcelain ;;
@@ -342,16 +470,30 @@ cmd_ls() {
     query_match "${E_BRANCH[$i]}" "${E_PATH[$i]}" || continue
     show+=("$i")
   done
+  # 상태는 싼 조건으로 거른 뒤 남은 것만 본다. 그다음 상태로 거른다
+  if [ -n "$status" ]; then
+    status_load "$base" ${show[@]+"${show[@]}"}
+    local -a kept=()
+    for i in ${show[@]+"${show[@]}"}; do
+      [ -z "$only_merged" ] || case ${E_STATE[$i]} in merged:*) ;; *) continue ;; esac
+      [ -z "$only_dirty" ] || case ${E_DIRTY[$i]} in ''|0|'?') continue ;; esac
+      [ -z "$only_clean" ] || [ "${E_DIRTY[$i]}" = 0 ] || continue
+      kept+=("$i")
+    done
+    show=(${kept[@]+"${kept[@]}"})
+  fi
   case $FMT in
     json)
       local sep=""
-      json_str "$MAIN"; printf '{"main":%s,"base":null,"entries":[' "$JS"
+      json_str "$MAIN"; printf '{"main":%s,' "$JS"
+      if [ -n "$status" ]; then json_str "$S_JUDGE"; printf '"base":%s,"entries":[' "$JS"; else printf '"base":null,"entries":['; fi
       for i in ${show[@]+"${show[@]}"}; do entry_json "$i"; printf '%s%s' "$sep" "$EJ"; sep=,; done
       printf ']}\n' ;;
     porcelain)
       for i in ${show[@]+"${show[@]}"}; do
+        UPC=""; [ -z "$status" ] || up_code "${E_UPREF[$i]}" "${E_UPTRACK[$i]}"
         prow "${E_KIND[$i]}" "${E_PATH[$i]}" "${E_BRANCH[$i]}" "${E_HEAD[$i]}" "${E_FLAGS[$i]}" "${E_MANAGED[$i]}" "${E_TIME[$i]}" \
-          "${E_DIRTY[$i]}" "${E_STATE[$i]}" "${E_UP[$i]}" "${E_REMOTE[$i]}" "${E_SUBJ[$i]}"
+          "${E_DIRTY[$i]}" "${E_STATE[$i]}" "$UPC" "${E_REMOTE[$i]}" "${E_SUBJ[$i]}"
       done ;;
     human)
       [ ${#show[@]} -gt 0 ] || { note "no worktree matches"; return 0; }
@@ -362,7 +504,19 @@ cmd_ls() {
         [ ${#name} -le "$w" ] || w=${#name}
       done
       [ "$w" -le 40 ] || w=40
-      printf '%s   %-*s  %-4s %s%s\n' "$C_D" "$w" BRANCH AGE PATH "$C_R"
+      # 상태 칸: 가장 긴 것에 맞춘다 (머지 방법·missing 이 붙으면 길어진다)
+      local sw=5 stxt dtxt scol
+      local -a stexts=()
+      if [ -n "$status" ]; then
+        for i in "${show[@]}"; do
+          state_text "${E_STATE[$i]}"; stxt=$ST
+          has_flag "${E_FLAGS[$i]}" missing && stxt="${stxt:+$stxt }missing"
+          has_flag "${E_FLAGS[$i]}" locked && stxt="${stxt:+$stxt }locked"
+          stexts+=("$stxt"); [ ${#stxt} -le "$sw" ] || sw=${#stxt}
+        done
+        printf '%s   %-*s  %-*s  %5s  %-4s %s%s\n' "$C_D" "$w" BRANCH "$sw" STATE DIRTY AGE PATH "$C_R"
+      else printf '%s   %-*s  %-4s %s%s\n' "$C_D" "$w" BRANCH AGE PATH "$C_R"; fi
+      local row=0
       for i in "${show[@]}"; do
         f=${E_FLAGS[$i]}
         name=${E_BRANCH[$i]:-"(detached ${E_HEAD[$i]:0:7})"}
@@ -377,8 +531,159 @@ cmd_ls() {
         has_flag "$f" missing && tags+=" ${C_Y}missing${C_R}"
         has_flag "$f" locked && tags+=" ${C_D}locked${C_R}"
         age_of "${E_TIME[$i]}"
-        printf '%s %-*s  %s%-4s%s %s%s\n' "$mark" "$w" "$name" "$C_D" "$AGE" "$C_R" "$where" "$tags"
+        if [ -n "$status" ]; then
+          stxt=${stexts[$row]}; row=$((row + 1))
+          # merged·new 는 초록, 그 밖(+N, missing)은 노랑. merged 인 행은 이름을 흐리게
+          case ${E_STATE[$i]} in merged:*|new) scol=$C_G ;; *) scol=$C_Y ;; esac
+          case ${E_DIRTY[$i]} in ''|0) dtxt="" ;; *) dtxt=${E_DIRTY[$i]} ;; esac
+          case ${E_STATE[$i]} in merged:*) name="$C_D$(printf '%-*s' "$w" "$name")$C_R" ;; *) name=$(printf '%-*s' "$w" "$name") ;; esac
+          printf '%s %s  %s%-*s%s  %s%5s%s  %s%-4s%s %s\n' "$mark" "$name" "$scol" "$sw" "$stxt" "$C_R" "$C_Y" "$dtxt" "$C_R" "$C_D" "$AGE" "$C_R" "$where"
+        else
+          printf '%s %-*s  %s%-4s%s %s%s\n' "$mark" "$w" "$name" "$C_D" "$AGE" "$C_R" "$where" "$tags"
+        fi
+      done
+      [ -z "$status" ] || printf '%sbase: %s%s\n' "$C_D" "$S_JUDGE" "$C_R" ;;
+  esac
+}
+
+# --- status ------------------------------------------------------------------------
+# 대상 하나를 자세히. 대상: / ./ ../ ~ 로 시작하거나 . 이면 경로(그것을 담는 워크트리), 아니면 브랜치 이름. 없으면 지금 워크트리.
+# 지울 수 있는지(removal)는 rm 이 볼 것과 같은 이유를 낸다: main · base · locked · dirty · unchecked.
+# (서브모듈에만 있는 것을 잃는지는 rm 과 함께 넣는다. docs/wtr.md 의 "구현 순서")
+cmd_status() {
+  local target="" i at=-1 real p
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; [ $# -le 1 ] || die "status: one target only"; target=${1:-}; break ;;
+      -*) die "status: unknown option: $1" ;;
+      *) [ -z "$target" ] || die "status: one target only: $target, $1"; target=$1 ;;
+    esac
+    shift
+  done
+  fmt_resolve; colors
+  repo_load; settings_load lenient
+  entries_load all
+  [ -n "$target" ] || target=.
+  case $target in
+    .|/*|./*|../*|"~"|"~/"*)
+      expand_home "$target"
+      real=$(cd -P -- "$EH" 2>/dev/null && pwd) || die "status: no such directory: $target" 1
+      p=""
+      for i in "${!W_PATH[@]}"; do
+        case $real in "${W_PATH[$i]}"|"${W_PATH[$i]}"/*) [ ${#W_PATH[$i]} -le ${#p} ] || p=${W_PATH[$i]} ;; esac
+      done
+      [ -n "$p" ] || die "status: not inside a worktree of this repository: $target" 1
+      for i in "${!E_KIND[@]}"; do [ "${E_PATH[$i]}" != "$p" ] || { at=$i; break; }; done ;;
+    *)
+      for i in "${!E_KIND[@]}"; do   # 워크트리가 먼저 온다 (항목의 순서). 원격에만 있는 것은 대상이 아니다
+        [ "${E_KIND[$i]}" != remote ] && [ "${E_BRANCH[$i]}" = "$target" ] || continue
+        at=$i; break
       done ;;
+  esac
+  [ "$at" -ge 0 ] || die "status: no worktree or local branch: $target" 1
+  status_load "" "$at"
+  local kind=${E_KIND[$at]} path=${E_PATH[$at]} branch=${E_BRANCH[$at]} f=${E_FLAGS[$at]} d=${E_DIRTY[$at]} st=${E_STATE[$at]}
+  # 변경 목록 (50줄까지)
+  local -a ccode=() chpath=()
+  local line truncated=0 n=0 lb
+  if [ -n "$path" ] && ! has_flag "$f" missing; then
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      n=$((n + 1)); [ "$n" -le 50 ] || { truncated=1; continue; }
+      ccode+=("${line:0:2}"); chpath+=("${line:3}")
+    done < <(git -C "$path" status --porcelain -unormal 2>/dev/null || true)
+  fi
+  # 막는 이유: "<이유>|<--force 로 넘는가 1/0>|<설명>"
+  local -a blk=()
+  local action=none
+  lb=$(default_base)
+  [ "$kind" != main ] || blk+=("main|0|the main checkout is not removed")
+  [ -z "$branch" ] || [ "$branch" != "$lb" ] || blk+=("base|0|the base branch $lb is not removed")
+  ! has_flag "$f" locked || blk+=("locked|1|locked worktree (git worktree unlock)")
+  case $d in
+    '?') blk+=("unchecked|1|cannot check for uncommitted changes (git status failed)") ;;
+    ''|0) ;;
+    *) blk+=("dirty|1|$d uncommitted change(s)") ;;
+  esac
+  if [ -n "$branch" ] && [ "$branch" != "$lb" ]; then
+    case $st in merged:*|new) action=delete ;; *) action=keep ;; esac
+  fi
+  local removable=1; [ ${#blk[@]} -eq 0 ] || removable=0
+  local b reason forceable detail
+  case $FMT in
+    json)
+      local o sep=""
+      entry_json "$at"; o=${EJ%\}}
+      o+=',"changes":['
+      for i in ${ccode[@]+"${!ccode[@]}"}; do
+        json_str "${ccode[$i]}"; o+="$sep{\"code\":$JS"; json_str "${chpath[$i]}"; o+=",\"path\":$JS}"; sep=,
+      done
+      json_bool "$truncated"; o+="],\"changes_truncated\":$JS"
+      json_bool "$removable"; o+=",\"removal\":{\"removable\":$JS,\"blockers\":["; sep=""
+      for b in ${blk[@]+"${blk[@]}"}; do
+        reason=${b%%|*}; detail=${b#*|}; forceable=${detail%%|*}; detail=${detail#*|}
+        json_str "$detail"; o+="$sep{\"reason\":\"$reason\",\"detail\":$JS"
+        json_bool "$forceable"; o+=",\"forceable\":$JS}"; sep=,
+      done
+      printf '%s],"branch_action":"%s"}}\n' "$o" "$action" ;;
+    porcelain)
+      kv() { [ -z "$2" ] || printf '%s\t%s\n' "$1" "$2"; }
+      up_code "${E_UPREF[$at]}" "${E_UPTRACK[$at]}"
+      kv kind "$kind"; kv path "$path"; kv branch "$branch"; kv head "${E_HEAD[$at]}"; kv flags "$f"
+      kv managed "${E_MANAGED[$at]}"; kv commit_time "${E_TIME[$at]}"; kv dirty "$d"; kv state "$st"
+      kv base "$S_JUDGE"; kv upstream "$UPC"; kv upstream_ref "${E_UPREF[$at]}"
+      clean_field "${E_SUBJ[$at]}"; kv subject "$CF"
+      for i in ${ccode[@]+"${!ccode[@]}"}; do clean_field "${chpath[$i]}"; printf 'change\t%s\t%s\n' "${ccode[$i]}" "$CF"; done
+      [ "$truncated" = 0 ] || kv changes_truncated 1
+      for b in ${blk[@]+"${blk[@]}"}; do
+        reason=${b%%|*}; detail=${b#*|}; forceable=${detail%%|*}; detail=${detail#*|}
+        printf 'blocker\t%s\t%s\t%s\n' "$reason" "$forceable" "$detail"
+      done
+      kv removable "$removable"; kv branch_action "$action" ;;
+    human)
+      local how
+      abbrev_home "${path:-}"
+      printf '%s%s%s  %s\n' "$C_B" "${branch:-"(detached ${E_HEAD[$at]:0:7})"}" "$C_R" "${AH:-"${C_D}(branch, no worktree)${C_R}"}"
+      case $st in
+        merged:*) how=${st#merged:}; printf '  state     %smerged%s into %s %s(%s)%s\n' "$C_G" "$C_R" "$S_JUDGE" "$C_D" "${how/:/, PR }" "$C_R" ;;
+        new) printf '  state     %snew%s · no commits of its own yet (base %s)\n' "$C_G" "$C_R" "$S_JUDGE" ;;
+        +*) printf '  state     %s%s%s commit(s) not in %s\n' "$C_Y" "$st" "$C_R" "$S_JUDGE" ;;
+        *) [ -z "$branch" ] || printf '  state     %sthe base branch%s\n' "$C_D" "$C_R" ;;
+      esac
+      up_code "${E_UPREF[$at]}" "${E_UPTRACK[$at]}"
+      case $UPC in
+        '') ;;
+        =) printf '  upstream  %s · in sync\n' "${E_UPREF[$at]}" ;;
+        gone) printf '  upstream  %s · %sgone%s\n' "${E_UPREF[$at]}" "$C_Y" "$C_R" ;;
+        *) printf '  upstream  %s · ahead %s, behind %s\n' "${E_UPREF[$at]}" "$UP_A" "$UP_B" ;;
+      esac
+      if has_flag "$f" missing; then printf '  %smissing%s   the directory is gone (wtr gc prunes it)\n' "$C_Y" "$C_R"
+      elif [ -n "$path" ]; then
+        case $d in
+          '?') printf '  changes   %scannot check (git status failed)%s\n' "$C_Y" "$C_R" ;;
+          ''|0) printf '  changes   none\n' ;;
+          *)
+            printf '  changes   %s%s uncommitted%s\n' "$C_Y" "$d" "$C_R"
+            for i in "${!ccode[@]}"; do printf '              %s %s\n' "${ccode[$i]}" "${chpath[$i]}"; done
+            [ "$truncated" = 0 ] || printf '              %s… and %s more%s\n' "$C_D" "$((n - 50))" "$C_R" ;;
+        esac
+      fi
+      if [ "$removable" = 1 ]; then
+        case $action in
+          delete) printf '  remove    ok · the branch would be deleted (shelved first)\n' ;;
+          keep) printf '  remove    ok · the branch would be kept %s(not merged. --delete-branch deletes it)%s\n' "$C_D" "$C_R" ;;
+          *) printf '  remove    ok\n' ;;
+        esac
+      else
+        for b in "${blk[@]}"; do
+          reason=${b%%|*}; detail=${b#*|}; forceable=${detail%%|*}; detail=${detail#*|}
+          if [ "$forceable" = 1 ]; then printf '  remove    %sblocked%s · %s: %s %s(--force)%s\n' "$C_Y" "$C_R" "$reason" "$detail" "$C_D" "$C_R"
+          else printf '  remove    %sblocked%s · %s: %s\n' "$C_Y" "$C_R" "$reason" "$detail"; fi
+        done
+      fi ;;
   esac
 }
 
@@ -791,10 +1096,11 @@ case $cmd in
   path) cmd_path "$@" ;;
   find) cmd_find "$@" ;;
   owner) cmd_owner "$@" ;;
+  status) cmd_status "$@" ;;
   main) cmd_main "$@" ;;
   info) cmd_info "$@" ;;
   init) cmd_init "$@" ;;
   help|-h|--help) usage ;;
   "") usage >&2; exit 2 ;;
-  *) die "unknown command: $cmd (ls, path, find, owner, main, info, init)" ;;
+  *) die "unknown command: $cmd (ls, path, find, owner, status, main, info, init)" ;;
 esac
