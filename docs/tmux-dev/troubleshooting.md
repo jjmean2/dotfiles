@@ -189,7 +189,7 @@ tmux-dev 는 새 세션·윈도우의 셸을 프로젝트(워크트리) 디렉�
 | `tmux-dev project --list repo` | `prefix S` 저장소 모드의 후보 |
 | `tmux-dev worktree --list worktree --marks` | `prefix W` 후보와 마커 |
 | `wtr ls -a --status` | 피커가 받는 목록과 상태 그대로 (`--porcelain` 이면 칸으로) |
-| `wtr status <브랜치나 경로>` | 그 행의 미리보기와 정리 판정이 쓰는 값 (머지 상태, 업스트림, 정리를 막는 이유) |
+| `wtr status <브랜치나 경로>` | 그 항목 하나를 자세히: 머지 상태, 업스트림, 변경 목록, 정리를 막는 이유 (미리보기의 상태 두 줄은 위 목록의 줄에서 온다) |
 | `wtr add -n <브랜치>` | 워크트리가 만들어질 경로 |
 | `wtr info` | 워크트리의 자리·셋업 설정과 그 출처 |
 | `tmux-dev project --layouts` | 쓸 수 있는 레이아웃 (개인 레이아웃 포함) |
