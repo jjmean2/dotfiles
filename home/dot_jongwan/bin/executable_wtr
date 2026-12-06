@@ -565,8 +565,15 @@ cmd_status() {
   done
   fmt_resolve; colors
   repo_load; settings_load lenient
-  entries_load all
   [ -n "$target" ] || target=.
+  # 대상이 워크트리면 워크트리에 체크아웃된 브랜치만 읽는다. 브랜치 전부를 읽는 것은 워크트리가 없는 브랜치를 물었을 때뿐이다
+  # (브랜치가 천 개인 저장소에서 피커의 미리보기가 커서를 옮길 때마다 수백 ms 씩 걸리지 않게)
+  local all=all
+  case $target in
+    .|/*|./*|../*|"~"|"~/"*) all="" ;;
+    *) for i in "${!W_BRANCH[@]}"; do [ "${W_BRANCH[$i]}" != "$target" ] || { all=""; break; }; done ;;
+  esac
+  entries_load $all
   case $target in
     .|/*|./*|../*|"~"|"~/"*)
       expand_home "$target"
