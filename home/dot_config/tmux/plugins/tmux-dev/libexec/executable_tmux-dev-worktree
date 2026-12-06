@@ -20,7 +20,6 @@
 #   tmux-dev worktree --layout <이름>    새 윈도우의 레이아웃. 없으면 저장소 설정(git config tmux-dev.layout) →
 #                                        전역(git config --global, @tmux-dev-layout) → plain 순 (lib/layout.sh). --layouts 로 목록
 #   tmux-dev worktree -t <세션>          윈도우를 만들 세션 (기본: 지금 클라이언트의 세션)
-#   tmux-dev worktree --path <브랜치>    그 브랜치의 워크트리가 만들어질 경로만 출력
 #   tmux-dev worktree --list [worktree|subdirectory|directory] [--marks]   후보 목록만 출력 (디버그)
 #   tmux-dev worktree --archived         보관된 브랜치 목록 (복구: git branch <이름> refs/archive/<날짜>/<이름>)
 #   tmux 밖에서 실행하면 워크트리만 만들고(있으면 그대로) 경로를 출력한다.
@@ -63,21 +62,12 @@
 # subdirectory / directory 목록: 이 세션에 열린 윈도우의 디렉토리(●N) → 최근 고른 곳(◷) → 탐색.
 # 최근 기록: ~/.local/state/tmux-dev/windows (피커로 연 것만).
 #
-# Claude Code 훅 (에이전트가 만드는 워크트리도 같은 위치·이름·베이스로. 설치 방법은 저장소의 docs/tmux-dev/design/claude-code.md)
-#   tmux-dev worktree --hook-create      WorktreeCreate 훅. stdin JSON 의 name·cwd 로 워크트리를 만들고(있으면 그대로)
-#                                        경로 한 줄만 stdout 에 쓴다. 질문 없음. 브랜치는 name 그대로, 베이스는 로컬 main
-#   tmux-dev worktree --hook-remove      WorktreeRemove 훅. stdin JSON 의 worktree_path 를 강제 제거하고, 브랜치는 베이스에
-#                                        모두 들어 있을 때만 보관 → 삭제 (머지 안 된 것은 남긴다). tmux 윈도우는 건드리지 않는다
-#
-# 워크트리 위치 (git config. 전역 --global 과 저장소별 값이 한 메커니즘. 스크립트가 tmux 밖에서도 돌아야 해서
-# tmux 옵션이 아니라 git config 에 둔다)
-#   tmux-dev.worktree.location  central(기본) | sibling
-#       central:  <root>/<name>/<브랜치의 / 를 - 로>      기본 ~/.local/share/tmux-dev/worktrees/dotfiles/feat-foo
-#       sibling:  <저장소 부모>/<name>.worktrees/<...>      예) ~/dev/jwlee/dotfiles.worktrees/feat-foo
-#   tmux-dev.worktree.root      central 의 모음 디렉토리 (기본 $XDG_DATA_HOME/tmux-dev/worktrees)
-#   tmux-dev.worktree.name      모음 안에서 이 저장소가 쓰는 이름 (기본: 메인 체크아웃의 디렉토리 이름)
-#   tmux-dev.worktree.setup     새 워크트리를 만든 뒤 그 안에서 한 번 실행할 셸 명령 (예: cp "$TMUX_WORKTREE_MAIN/.env" .)
-#                               환경변수 TMUX_WORKTREE_MAIN / TMUX_WORKTREE_PATH / TMUX_WORKTREE_BRANCH 를 받는다.
+# 워크트리를 만들고 지우는 것은 워크트리 도구 wtr 가 한다 (dotfiles 의 ~/.jongwan/bin/wtr. 저장소의 docs/wtr.md).
+#   만들 자리와 셋업 명령은 wtr 의 설정이다: git config [--global] wtr.root · wtr.location · wtr.name · wtr.setup (wtr info 로 본다).
+#   예전의 tmux-dev.worktree.* 는 읽지 않는다. 셋업 명령이 받는 환경변수는 WTR_MAIN · WTR_PATH · WTR_BRANCH 다.
+#   이 스크립트는 그것을 이름으로 부르고 출력만 읽는다. PATH 에 없으면 멈춘다. 셸에서는 wtr add | rm | ls | status 를 직접 쓴다.
+#   스택 워크트리에 든 브랜치(어디에도 체크아웃돼 있지 않은데 다른 워크트리가 품고 있다)는 새 워크트리를 만들지 않고 그 워크트리의
+#   창을 연다 (따로 만들려면 wtr add --new-worktree <브랜치>).
 #
 # 윈도우 식별: 패널의 경로로 한다 (lib/panes.sh). 워크트리의 창 = 그 워크트리가 주인인 패널(현재 경로가 그 안, 아니면
 # 시작 경로가 그 안)이 있는 가장 앞 창. 디렉토리의 창 = 현재(없으면 시작) 경로가 정확히 그 디렉토리인 패널이 있는 창.
@@ -138,7 +128,12 @@ HISTORY_MAX=500
 TMUX_DEV_WINDOWS="${TMUX_DEV_WINDOWS:-${TMUX_DEV_HISTORY%/*}/windows}"   # 피커로 연 윈도우의 경로 (최근 순)
 CONFIRMED=""                               # 피커에서 이미 확인을 받았으면 1 (open_target 이 다시 묻지 않는다)
 
-conf() { git config --get "tmux-dev.worktree.$1" 2>/dev/null || true; }   # 없으면 빈 문자열
+# --- wtr ---------------------------------------------------------------------------
+# 워크트리를 만들고 지우는 것, 만들 자리, 브랜치의 상태는 워크트리 도구 wtr 가 한다 (dotfiles 가 ~/.jongwan/bin/wtr 로 설치한다.
+# 저장소의 docs/wtr.md). 여기서는 그것을 이름으로 부르고 --porcelain 출력만 읽는다. 없으면 대신 하지 않고 멈춘다.
+# 이 스크립트에 남는 것은 피커(화면)와 tmux 쪽(창 찾기·열기·패널 닫기)이다.
+command -v wtr >/dev/null 2>&1 || die "wtr is not on PATH (the worktree tool. dotfiles installs it as ~/.jongwan/bin/wtr)"
+kv() { local l; while IFS= read -r l; do case $l in "$2"$'\t'*) printf '%s\n' "${l#*$'\t'}"; return 0 ;; esac; done <<< "$1"; return 0; }   # kv <wtr 의 "키<탭>값" 출력> <키>
 
 # --- 저장소 ---------------------------------------------------------------------
 # 현재 디렉토리에서 메인 체크아웃을 찾는다. 워크트리 안에서 불러도 된다 (worktree list 의 첫 줄이 메인).
@@ -150,33 +145,14 @@ repo_try() {  # 저장소가 아니면 1 (죽지 않는다)
   wt_set "$WT_PATHS"                                     # 패널의 주인을 가릴 워크트리들 (lib/panes.sh)
   MAIN=${WT_PATHS%%$'\n'*}
   [ -n "$MAIN" ] && [ -d "$MAIN/.git" ] || die "bare repositories are not supported"
-  NAME=$(conf name); NAME=${NAME:-$(basename "$MAIN")}
   IN_REPO=1
 }
 repo_init() { repo_try || die "not a git repository: $(abbrev_home "$PWD")"; }
 
 # --- 경로 규칙 --------------------------------------------------------------------
-project_dir() {  # 이 저장소의 워크트리들이 모이는 디렉토리
-  local loc root; loc=$(conf location); loc=${loc:-central}
-  case $loc in
-    central) root=$(conf root); root=$(expand_tilde "${root:-$TMUX_DEV_WORKTREES}"); printf '%s/%s\n' "$root" "$NAME" ;;
-    sibling) printf '%s/%s.worktrees\n' "$(dirname "$MAIN")" "$NAME" ;;
-    *) die "unknown tmux-dev.worktree.location '$loc' (central, sibling)" ;;
-  esac
-}
-wt_dir() { local p; p=$(project_dir) || exit 1; printf '%s/%s\n' "$p" "${1//\//-}"; }   # 브랜치 → 새 워크트리 경로
-# 모음 디렉토리가 다른 저장소의 것이면 거절한다. 그 안의 워크트리 .git 파일 한 줄(gitdir: <메인>/.git/worktrees/<n>)로 판별.
-check_project_dir() {
-  local pdir=$1 g line other
-  [ -d "$pdir" ] || return 0
-  for g in "$pdir"/*/.git; do
-    [ -f "$g" ] || continue
-    IFS= read -r line < "$g" || continue
-    line=${line#gitdir: }; other=${line%/worktrees/*}
-    [ "$other" = "$COMMON" ] && return 0
-    die "$(abbrev_home "$pdir") holds worktrees of $(abbrev_home "${other%/.git}"). Give this repository another name:  git config tmux-dev.worktree.name <name>"
-  done
-}
+# 새 워크트리가 놓일 자리는 wtr 가 정한다 (git config wtr.root · wtr.location · wtr.name). 여기서는 묻기만 한다:
+# 미리보기와 확인 목록이 "어디에 만들어지나" 를 보여 줄 때 쓴다. 만들지 않는다 (-n). 못 정하면 빈 값
+wt_dir() { wtr add -n -q --new-worktree -- "$1" 2>/dev/null || true; }   # 브랜치 → 새 워크트리 경로
 
 # --- 워크트리·윈도우 -----------------------------------------------------------------
 list_worktrees() {  # "<경로>\t<브랜치>\t<플래그>" (메인이 첫 줄. 브랜치는 비지 않는다)
@@ -298,7 +274,7 @@ rows_worktree() {  # $1 = --marks 면 상태 마커(dirty, merged/new/+N)까지 
   fi
   load_hist
   panes_load
-  NOW=$(date +%s); PDIR=$(project_dir 2>/dev/null || true); [ -n "$PDIR" ] || PDIR=/nonexistent
+  NOW=$(date +%s); PDIR=$(kv "$(wtr info --porcelain 2>/dev/null)" root); [ -n "$PDIR" ] || PDIR=/nonexistent
   # 정렬 키 (묶음, 묶음 안 순서): 0 창 열림(창 번호) · 1 최근(최근 순) · 2 진행 중 워크트리(메인 먼저, 그다음 최근 커밋 순)
   #   · 3 끝난 워크트리(merged) · 4 진행 중 브랜치 · 5 끝난 브랜치 · 6 원격. 상태는 마커를 읽은 뒤에야 알므로 끝난 것이
   #   아래로 내려가는 것은 --marks 로 다시 읽을 때다.
@@ -811,41 +787,41 @@ ensure_dir_window() {  # 디렉토리 $TARGET 의 윈도우로. 그 디렉토리
   win=$(tmux new-window -P -F '#{window_id}' -t "$SESSION:" -n "$(basename "$TARGET")" -c "$TARGET")
   apply_layout "$(resolve_layout "$LAYOUT" "$TARGET")" "$win" "$TARGET"
 }
-run_setup() {  # 새 워크트리 안에서 tmux-dev.worktree.setup 을 한 번
-  local cmd; cmd=$(conf setup); [ -n "$cmd" ] || return 0
-  frame_title "setup · $BRANCH"   # 피커에서 열었으면 실행 화면의 제목만 바꾼다 (셸 CLI·훅에서는 아무것도 안 한다)
-  echo "setup: $cmd"
-  if ! ( cd "$TARGET" && TMUX_WORKTREE_MAIN=$MAIN TMUX_WORKTREE_PATH=$TARGET TMUX_WORKTREE_BRANCH=$BRANCH sh -c "$cmd" ); then
+# 워크트리를 만든다 (wtr add). KIND 가 new 면 고른 시작점(create_from)에서 새 브랜치. 결과: TARGET (경로), WIN_NAME (창 이름).
+#   - 로컬 브랜치는 그대로, 원격에만 있으면 그것을 따르는 브랜치, 없으면 베이스에서 새 브랜치. 사라진 워크트리는 등록을 지우고
+#     다시 만든다. 만든 뒤 wtr.setup 을 한 번 돌린다. 모두 wtr 가 한다. 그 출력(셋업 명령의 것)은 이 패널에 그대로 흐른다
+#   - 스택 워크트리에 든 브랜치(어디에도 체크아웃돼 있지 않은데 다른 워크트리가 품고 있다. 워크트리 하나에서 PR 을 쌓으면
+#     아래 브랜치가 그렇다)는 새로 만들지 않고 그 워크트리를 쓴다. 새 워크트리를 만들면 그 스택에서 그 브랜치를 체크아웃할 수
+#     없고 rebase --update-refs 도 그 브랜치를 옮기지 않는다. 그래도 따로 만들려면 셸에서 wtr add --new-worktree <브랜치>
+WIN_NAME=""
+wt_add() {
+  local out rc=0 from="" why
+  [ "$KIND" != new ] || from=$(create_from)
+  frame_title "create · $BRANCH"   # 피커에서 열었으면 실행 화면의 제목만 바꾼다 (셸 CLI 에서는 아무것도 안 한다)
+  out=$(wtr add --porcelain ${from:+--base "$from"} -- "$BRANCH") || rc=$?
+  if [ "$rc" = 1 ] && [ "$(kv "$out" blocked)" = stack ]; then
+    rc=0; out=$(wtr add --porcelain --in-stack -- "$BRANCH") || rc=$?
+  fi
+  if [ "$rc" != 0 ]; then why=$(kv "$out" detail); die "${why:-could not create the worktree of $BRANCH}"; fi
+  TARGET=$(kv "$out" worktree); WIN_NAME=$(kv "$out" stack)
+  [ -n "$TARGET" ] && [ -d "$TARGET" ] || die "wtr add did not give a worktree for $BRANCH"
+  if [ "$(kv "$out" setup)" = failed ]; then
     echo "tmux-dev: setup failed (the worktree was created)" >&2
     # 피커 패널이면 여기서 붙잡는다. 창을 바꾼 뒤(ensure_window)에는 이 패널이 안 보이는 옛 창에 남는다
     frame_hold "setup failed · $BRANCH"
   fi
 }
-add_worktree() {  # $@ = git worktree add 의 인자 (경로 뒤)
-  TARGET=$(wt_dir "$BRANCH")
-  check_project_dir "$(dirname "$TARGET")"
-  [ -e "$TARGET" ] && die "path already exists: $(abbrev_home "$TARGET")"
-  mkdir -p "$(dirname "$TARGET")"
-  local out; out=$(git worktree add "$TARGET" "$@" 2>&1) || die "$out"
-  run_setup
-}
 ensure_window() {  # 워크트리 $TARGET(브랜치 $BRANCH)의 윈도우로. 없으면 만들고 레이아웃
   local win
   panes_load
   if window_for "$TARGET"; then tmux select-window -t "$WIN"; return; fi
-  win=$(tmux new-window -P -F '#{window_id}' -t "$SESSION:" -n "$BRANCH" -c "$TARGET")
+  # 스택 워크트리를 쓰게 됐으면(wt_add) 창 이름은 거기 체크아웃된 브랜치다
+  win=$(tmux new-window -P -F '#{window_id}' -t "$SESSION:" -n "${WIN_NAME:-$BRANCH}" -c "$TARGET")
   apply_layout "$(resolve_layout "$LAYOUT" "$MAIN")" "$win" "$TARGET"
 }
-# 새 브랜치를 가를 ref: 확인 목록에서 고른 것(CREATE_FROM), 아니면 베이스
+# 새 브랜치를 가를 ref: 확인 목록에서 고른 것(CREATE_FROM), 아니면 베이스. 원격 추적 브랜치면 wtr 가 새 브랜치의 업스트림을
+# 잡지 않는다 (잡히면 미리보기가 "in sync with origin/main" 이라 하고 git status·pull 이 main 을 기준으로 삼는다)
 create_from() { echo "${CREATE_FROM:-$(base)}"; }
-# 새 브랜치 만들기. 원격 추적 브랜치에서 가르면 git 이 새 브랜치의 업스트림을 그 원격 브랜치로 잡는다
-# (branch.autoSetupMerge 기본값. feat 의 업스트림이 origin/main 이 된다). 새 브랜치는 아직 푸시하지 않은 것이므로 잡지 않는다:
-# 잡히면 미리보기가 "in sync with origin/main" 이라 하고 git status·pull 이 main 을 기준으로 삼는다
-add_new_branch() {
-  local from; from=$(create_from)
-  if git show-ref -q --verify "refs/remotes/$from"; then add_worktree --no-track -b "$BRANCH" "$from"
-  else add_worktree -b "$BRANCH" "$from"; fi
-}
 open_target() {  # KIND/BRANCH/TARGET 을 연다. 셸에서 부르면 만들기 전에 묻는다 (피커는 이미 물었다: CONFIRMED)
   if [ "$KIND" = dir ]; then
     [ -n "$SESSION" ] || die "a directory window needs tmux: $(abbrev_home "$TARGET")"
@@ -858,8 +834,8 @@ open_target() {  # KIND/BRANCH/TARGET 을 연다. 셸에서 부르면 만들기 
         printf '%s is gone. Prune it (git worktree prune) and recreate? [y/N] ' "$(abbrev_home "$TARGET")"
         IFS= read -r ans || exit 0; case $ans in y|Y) ;; *) exit 0 ;; esac   # 입력이 끊기면(EOF) 취소
       fi
-      git worktree prune
-      case $BRANCH in "(detached "*) exit 0 ;; esac
+      # 브랜치가 없었으면(detached) 등록만 지우고 끝난다. 있으면 wtr add 가 등록을 지우고 다시 만든다
+      case $BRANCH in "(detached "*) wtr rm --keep-branch --porcelain -- "$TARGET" >/dev/null 2>&1 || true; exit 0 ;; esac
       KIND=branch ;;
     new)
       if [ -z "$CONFIRMED" ]; then
@@ -869,9 +845,7 @@ open_target() {  # KIND/BRANCH/TARGET 을 연다. 셸에서 부르면 만들기 
   esac
   case $KIND in
     worktree) ;;
-    branch)   add_worktree "$BRANCH" ;;
-    remote)   add_worktree --track -b "$BRANCH" "$TARGET" ;;
-    new)      add_new_branch ;;
+    branch|remote|new) wt_add ;;
   esac
   if [ -n "$SESSION" ]; then ensure_window; else printf '%s\n' "$TARGET"; fi
 }
@@ -932,7 +906,8 @@ confirm_rows() {  # "<표시>\t<id>" 줄들 (back 은 lib 이 붙인다)
       remote=$(base_remote)
       [ -n "$remote" ] && printf '%s\t%s\n' "create from $remote ${D}· $(base_gap "$remote")${R}" create-remote
       printf '%s\t%s\n' "create from $(base)" create ;;
-    branch)   printf '%s\t%s\n' "create worktree" create ;;
+    branch)   if in_stack "$branch"; then printf '%s\t%s\n' "open its stack worktree ${D}· checked out: ${STACK_TOP:-detached}${R}" create
+              else printf '%s\t%s\n' "create worktree" create; fi ;;
     remote)   printf '%s\t%s\n' "create $branch tracking $path" create ;;
     prunable) # 브랜치가 없으면(detached 였다) 기록만 지운다 (open_target 이 prune 뒤 끝난다)
       if no_branch "$branch"; then printf '%s\t%s\n' "prune the missing worktree ${D}· no branch to recreate${R}" create
@@ -964,9 +939,17 @@ base_gap() {
     *)     echo "$ahead ahead of $b, $behind behind it" ;;
   esac
 }
-# 만들어질 워크트리 경로. 실행(add_worktree)과 같은 wt_dir 로 정한다: 사라진 워크트리도 예전에 등록된 경로가 아니라
-# 지금 규칙의 경로에 다시 만든다 (open_target 이 prune 뒤 branch 로 바꿔 add_worktree). 예전 경로는 미리보기에 따로 보인다
+# 만들어질 워크트리 경로. 실행(wt_add)과 같이 wtr 에 묻는다: 사라진 워크트리도 예전에 등록된 경로가 아니라 지금 규칙의
+# 경로에 다시 만든다. 예전 경로는 미리보기에 따로 보인다
 create_dir() { wt_dir "$3"; }   # $1 종류 $2 경로 $3 브랜치
+# 그 브랜치가 스택 워크트리에 들어 있으면 그 워크트리 → STACK_WT, 거기 체크아웃된 브랜치 → STACK_TOP (wt_add 의 설명 참고)
+STACK_WT="" STACK_TOP=""
+in_stack() {
+  local f; STACK_WT=""; STACK_TOP=""
+  f=$(wtr find --porcelain -- "$1" 2>/dev/null) || return 1
+  [ "$(kv "$f" kind)" = stack ] || return 1
+  STACK_WT=$(kv "$f" worktree); STACK_TOP=$(kv "$f" checkout)
+}
 no_branch() { case $1 in ""|"(detached "*) return 0 ;; esac; return 1; }   # 사라진 워크트리가 detached 였으면 다시 만들 브랜치가 없다
 confirm_preview() {  # $1 create | create-remote | open | back
   local kind path branch via setup from remote
@@ -976,6 +959,15 @@ confirm_preview() {  # $1 create | create-remote | open | back
   if [ "$kind" = worktree ]; then   # 만들 것이 없다: 메인 목록의 그 행과 같은 미리보기
     echo "${D}nothing to create: the window opens${R}"; echo
     preview worktree "$path" "$branch"; return 0
+  fi
+  # 스택 워크트리에 든 브랜치: 만들 것이 없다. 그 워크트리의 창을 연다
+  if [ "$kind" = branch ] && in_stack "$branch"; then
+    echo "${B}nothing to create${R} ${D}· $branch is in a stack worktree${R}"; echo
+    echo "worktree $(home_disp "$STACK_WT") ${D}(checked out: ${STACK_TOP:-detached})${R}"
+    echo "${D}it is checked out nowhere, but that worktree holds it. its window opens.${R}"
+    echo "${D}a separate worktree: wtr add --new-worktree $branch${R}"
+    echo; merge_summary "$branch"; upstream_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null
+    return 0
   fi
   # 맨 위에 무엇이 디스크에 남는지부터 말한다 (이 목록이 뜨는 이유다. 좁은 미리보기에서 줄 끝은 잘린다)
   local what="a worktree"
@@ -996,7 +988,8 @@ confirm_preview() {  # $1 create | create-remote | open | back
   echo "worktree $(home_disp "$(create_dir "$kind" "$path" "$branch")")"
   st_get layout; layout_effective "$ST" "$MAIN"
   echo "layout   $LAYOUT_NAME ${D}($LAYOUT_SRC)${R}"
-  setup=$(conf setup); [ -n "$setup" ] && echo "setup    ${D}$setup${R}"
+  setup=$(kv "$(wtr info --porcelain 2>/dev/null)" settings.setup); setup=${setup%%$'\t'*}   # "값<탭>출처"
+  [ -n "$setup" ] && [ "$setup" != - ] && echo "setup    ${D}$setup${R}"
   case $kind in
     branch|prunable) echo; merge_summary "$branch"; upstream_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
     remote) echo; git log --oneline --color=always -8 "$path" 2>/dev/null ;;
@@ -1558,53 +1551,6 @@ list_archived() {
   echo "restore: git branch <name> <ref>    delete: git update-ref -d <ref>"
 }
 
-# --- Claude Code 훅 --------------------------------------------------------------------
-# WorktreeCreate 는 Claude 의 기본 생성(git worktree add)을 통째로 대체한다. 비대화형: 질문 없고, 멱등이며,
-# stdout 의 마지막 비어 있지 않은 줄이 경로다 (나머지 출력은 stderr). 실패는 비정상 종료.
-hook_json() { command -v jq >/dev/null || die "hooks need jq"; HOOK_IN=$(cat); }
-hook_field() { printf '%s' "$HOOK_IN" | jq -r --arg k "$1" '.[$k] // empty'; }
-hook_create() {
-  hook_json
-  local name cwd; name=$(hook_field name); cwd=$(hook_field cwd)
-  [ -n "$name" ] || die "WorktreeCreate: no name"
-  [ -d "$cwd" ] && cd "$cwd"
-  repo_init
-  {
-    echo "tmux-dev: WorktreeCreate name=$name repo=$(abbrev_home "$MAIN")"
-    resolve_name "$name"
-    case $KIND in
-      prunable) git worktree prune; KIND=branch ;;
-    esac
-    case $KIND in
-      worktree) ;;
-      branch)   add_worktree "$BRANCH" ;;
-      remote)   add_worktree --track -b "$BRANCH" "$TARGET" ;;
-      new)      add_new_branch ;;
-    esac
-  } >&2
-  printf '%s\n' "$TARGET"
-}
-# WorktreeRemove: Claude 가 워크트리를 지우기로 한 뒤 불린다. 워크트리는 강제로 지우되 브랜치는 베이스에 모두 들어 있을
-# 때만 보관 → 삭제한다. 머지 안 된 커밋이 있는 브랜치는 남긴다 (피커의 ctrl-x 가 확인을 거쳐 정리한다). 윈도우는 그대로.
-hook_remove() {
-  hook_json
-  local path branch common ref; path=$(hook_field worktree_path)
-  [ -n "$path" ] || die "WorktreeRemove: no worktree_path"
-  if [ ! -d "$path" ]; then echo "tmux-dev: already gone: $path" >&2; exit 0; fi
-  common=$(git -C "$path" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not a git worktree: $path"
-  branch=$(git -C "$path" symbolic-ref -q --short HEAD 2>/dev/null || true)
-  cd "${common%/.git}"
-  repo_init
-  {
-    echo "tmux-dev: WorktreeRemove $(abbrev_home "$path") (${branch:-detached})"
-    git worktree remove --force --force "$path"
-    if [ -n "$branch" ] && [ "$branch" != "$(base)" ] && git show-ref -q --verify "refs/heads/$branch"; then
-      if is_merged "$branch"; then ref=$(archive_branch "$branch") && echo "archived: $ref" && git branch -D "$branch"
-      else echo "keeping branch $branch: it has commits not in $(base) (clean up with ctrl-x in prefix W)"; fi
-    fi
-  } >&2
-}
-
 # --- 인자 ------------------------------------------------------------------------------
 # 저장소 문맥까지 (repo_try: git 을 여러 번 띄우고 워크트리 수만큼 느려진다). 자주 도는 이벤트는 picker_ctx 만 쓴다 (--on)
 in_session_dir() { picker_ctx; repo_try || true; }
@@ -1665,11 +1611,8 @@ while [ $# -gt 0 ]; do
       esac
       exit 0 ;;
     --preview) in_session_dir; preview "${2:-}" "${3:-}" "${4:-}"; exit 0 ;;
-    --path)    repo_init; wt_dir "${2:?--path needs a branch}"; exit 0 ;;
     --archived) repo_init; list_archived; exit 0 ;;
     --layouts)    layout_list; exit 0 ;;
-    --hook-create) hook_create; exit 0 ;;
-    --hook-remove) hook_remove; exit 0 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option: $1" ;;
     *) arg=$1; shift ;;
