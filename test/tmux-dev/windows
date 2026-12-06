@@ -367,7 +367,8 @@ if [ ! -e "$st/notice" ]; then ok "sheet: a clean-up that went as asked leaves n
 st=$(mkstate cl); printf '%s\n%s\n' "$n1" "$n2" > "$st/notices"; rm -f "$FZ/decide" "$FZ/stdin"
 ws "$st" --notice-sheet
 rows=$(strip < "$FZ/stdin" 2>/dev/null | cut -f1)
-eq "sheet: failures first, then what went fine" "✗ ✗ ✓" "$(cut -c1-3 <<< "$rows" | sed 's/ *$//' | tr '\n' ' ' | sed 's/ $//')"
+# 행의 첫 낱말이 표시다. 글자 수로 자르지 않는다: cut -c 는 UTF-8 로캘에서 바이트가 아니라 글자를 세어 "✗ s" 를 낸다
+eq "sheet: failures first, then what went fine" "✗ ✗ ✓" "$(cut -d' ' -f1 <<< "$rows" | tr '\n' ' ' | sed 's/ $//')"
 yes_has "sheet: rows carry the detail to preview" "$(strip < "$FZ/stdin" | head -1)" "$n1/detail.1"
 if [ ! -e "$n1" ] && [ ! -e "$n2" ]; then ok "sheet: seen notices are removed"; else no "sheet: seen notices are removed"; fi
 eq "sheet: enter on a worktree that is still there opens it" "accept|cl${US1}$WC/sm2" "$(ws "$st" --notice-pick cl "$WC/sm2")|$(cat "$st/notice_open" 2>/dev/null)"
