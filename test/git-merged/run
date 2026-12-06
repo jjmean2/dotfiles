@@ -217,6 +217,38 @@ if [ "$a" = "$b" ] && grep -q 'indexing base commits' "$T/err" && grep -q 'check
 out=$(GIT_MERGED_PROGRESS=0 tty_out --all)
 grep -q '^base: main @ ' <<< "$out" && ! grep -q 'git-merged:' <<< "$out" && ok "progress: off with GIT_MERGED_PROGRESS=0" || no "progress: off with GIT_MERGED_PROGRESS=0" "$out"
 
+# --- 여러 브랜치를 한 번에: 이름 → 커밋, +N, 조상 집합을 브랜치마다 묻지 않는다 --------------------------
+# 캐시가 있을 때 git 을 띄우는 횟수가 브랜치 수와 무관해야 한다 (브랜치마다 rev-parse · rev-list 를 띄우면 1,000개에 12초였다)
+printf '#!/bin/bash\necho x >> "%s/gitcalls"\nexec "%s" "$@"\n' "$T" "$REAL_GIT" > "$T/bin/git"
+calls() { : > "$T/gitcalls"; PATH=$T/bin:$PATH bash "$GM" "$@" > /dev/null 2>&1; grep -c . "$T/gitcalls"; }
+bash "$GM" --all > /dev/null; n1=$(calls --all)
+for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do git branch "many/a$i" main; done   # 조상으로 들어간 것 20
+for i in 1 2 3 4 5 6 7 8 9 10; do git branch "many/u$i" "$(git commit-tree -p main -m "u$i" "$(git rev-parse 'modeonly^{tree}')")"; done   # 안 들어간 것 10
+before=$(bash "$GM" --no-cache --all 2>&1); a=$(bash "$GM" --all 2>&1); n2=$(calls --all)
+[ "$(grep -c . <<< "$a")" = 40 ] && [ "$a" = "$before" ] && ok "many branches: same answers with and without the cache" || no "many branches: same answers with and without the cache" "$a"
+[ "$n1" = "$n2" ] && ok "many branches: git calls do not grow with the number of branches when warm ($n1)" || no "many branches: git calls do not grow with the number of branches when warm" "$n1 → $n2"
+[ "$(grep $'^many/u3\t' <<< "$a" | cut -f2,3)" = "unmerged"$'\t'"+1" ] && ok "many branches: +N comes with the batch" || no "many branches: +N comes with the batch" "$(grep '^many/u3' <<< "$a")"
+b=$(GIT_MERGED_NO_AHEAD_BEHIND=1 bash "$GM" --all 2>&1)
+[ "$a" = "$b" ] && ok "without %(ahead-behind) (git < 2.41): same answers" || no "without %(ahead-behind) (git < 2.41): same answers" "$b"
+# 이름을 준 것도 한 번에 푼다. 순서는 준 순서, 답은 하나씩 물은 것과 같다
+names="many/u2 squashed many/a7 open ff"
+one=""; for r in $names; do one+=$(bash "$GM" "$r" 2>&1)$'\n'; done
+# shellcheck disable=SC2086
+a=$(bash "$GM" $names 2>&1); n3=$(calls $names)
+[ "$a"$'\n' = "$one" ] && ok "named branches: same lines, in the order given" || no "named branches: same lines, in the order given" "$a"$'\n---\n'"$one"
+[ "$n3" -le "$n2" ] && ok "named branches: no call per branch either ($n3)" || no "named branches: no call per branch either" "$n3 > $n2"
+# 원격 브랜치 이름, 커밋 ID, 그리고 태그와 이름이 겹칠 때 (git 은 태그를 먼저 본다: 그 해석을 그대로 따른다)
+git update-ref refs/remotes/origin/rem "$(git rev-parse modeonly)"
+a=$(bash "$GM" origin/rem ff "$(git rev-parse squashed)" 2>&1)
+[ "$(cut -f1,2 <<< "$a" | tr '\n\t' ' :')" = "origin/rem:unmerged ff:merged $(git rev-parse squashed):merged " ] \
+  && ok "named: a remote branch, a branch, a commit id" || no "named: a remote branch, a branch, a commit id" "$a"
+git tag -f squashed modeonly > /dev/null
+a=$(bash "$GM" squashed ff 2>/dev/null)
+[ "$(grep $'^squashed\t' <<< "$a" | cut -f2)" = unmerged ] && ok "named: a tag of the same name wins, as git resolves it" || no "named: a tag of the same name wins, as git resolves it" "$a"
+git tag -d squashed > /dev/null
+bash "$GM" ff nosuch open > /dev/null 2>&1; [ $? = 2 ] && ok "named: one unknown name among several is still 2" || no "named: one unknown name among several is still 2"
+git update-ref -d refs/remotes/origin/rem; git for-each-ref --format='%(refname:short)' 'refs/heads/many/*' | xargs git branch -q -D
+
 # 예전 형식의 캐시 디렉토리는 치운다
 mkdir -p "$GIT_MERGED_CACHE/patchids"; : > "$GIT_MERGED_CACHE/patchids/x"; bash "$GM" --all > /dev/null
 [ ! -e "$GIT_MERGED_CACHE/patchids" ] && ok "old patchids/ is removed" || no "old patchids/ is removed"
