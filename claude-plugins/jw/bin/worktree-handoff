@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # worktree-handoff — 대화로 정한 작업을 어디서, 어떤 맥락으로 이어 갈지 정하고 준비한다.
 #                    세션(Claude Code 또는 Cursor CLI)을 띄우거나, 들어가는 방법·입력할 줄을 출력하고 끝낸다.
-#                    tmux 는 필요 없다 (있으면 윈도우까지 열어 준다). 워크트리는 branch-worktree 가 확보한다.
+#                    tmux 는 필요 없다 (있으면 윈도우까지 열어 준다). 워크트리는 wtr 가 찾고 확보한다 (PATH 에 있어야 한다.
+#                    dotfiles 가 ~/.jongwan/bin/wtr 로 설치한다. 없으면 워크트리가 드는 방식은 못 하고 here 만 된다).
 #
 #   worktree-handoff plan  [--tmp <디렉토리>] [--base <ref>] [--open <방식>] (<브랜치> | --here)
 #   worktree-handoff move                                   [--base <ref>]                  [<스택>] <브랜치>
@@ -10,7 +11,7 @@
 #   worktree-handoff here  --brief <파일|-> [--start <시작>]  [--name <이전 대화 이름>]
 #   모든 동작에: --agent <도구> (새 세션을 여는 도구), --from <도구> (지금 세션의 도구. 없으면 --agent 와 같다고 본다)
 #   fork·fresh 에: --name <세션 이름> (기본 <브랜치>@<MMDD-HHMM>. plan 이 보여 준 이름을 그대로 쓰려면 넘긴다)
-#   <스택> = --in-stack | --new-worktree (branch-worktree ensure 에 그대로 넘긴다),  <시작> = plan | build
+#   <스택> = --in-stack | --new-worktree (wtr add 에 그대로 넘긴다),  <시작> = plan | build
 #
 # 방식
 #   move   지금 세션을 그 브랜치의 워크트리로 옮긴다. 워크트리를 확보하고 들어가는 방법만 출력한다 (옮기는 것은 도구가 한다)
@@ -48,7 +49,7 @@
 # 설정: ${XDG_CONFIG_HOME:-~/.config}/worktree-handoff/config 의 key=value (# 주석). 환경 변수가 먼저다
 #   open=auto|bg|tmux|none WORKTREE_HANDOFF_OPEN   기본 auto
 #   agent=claude|cursor   WORKTREE_HANDOFF_AGENT   기본 claude
-#   (root·create 는 branch-worktree 가 읽는다)
+#   워크트리를 만들 자리와 셋업 명령은 여기 설정이 아니다: wtr 의 것이다 (git config wtr.root · wtr.setup. wtr info 로 본다)
 set -euo pipefail
 
 die() { echo "worktree-handoff: $*" >&2; exit 1; }
@@ -57,12 +58,16 @@ usage() { sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; }
 STATE=${XDG_STATE_HOME:-$HOME/.local/state}/worktree-handoff
 CONFIG=${XDG_CONFIG_HOME:-$HOME/.config}/worktree-handoff/config
 
-# 설정 파일은 실행하지 않고 key=value 만 읽는다. 값 양끝의 따옴표는 벗긴다 (branch-worktree 의 conf 와 같다)
+# 설정 파일은 실행하지 않고 key=value 만 읽는다. 값 양끝의 따옴표는 벗긴다
 conf() {   # conf <키>
   [ -f "$CONFIG" ] || return 0
   sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" "$CONFIG" | tail -n 1 |
     sed -e 's/[[:space:]]*$//' -e "s/^\"\(.*\)\"$/\1/" -e "s/^'\(.*\)'$/\1/"
 }
+# 예전 설정: 워크트리를 만들 자리(root)와 방법(create)은 더 읽지 않는다. wtr 의 것이다. 남아 있으면 말없이 버리지 않고 알린다
+if [ -n "$(conf root)$(conf create)${WORKTREE_HANDOFF_ROOT:-}${WORKTREE_HANDOFF_CREATE:-}" ]; then
+  note "설정의 root · create 는 더 읽지 않습니다. 워크트리를 만들 자리는 git config wtr.root, 셋업 명령은 git config wtr.setup 입니다 (wtr info)"
+fi
 sq() { printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }   # 작은따옴표 인용: sh·bash·zsh·fish 모두 같은 뜻
 slug() { printf %s "${1//\//-}"; }                                  # 파일·세션 이름에 쓸 꼴: / 를 - 로
 
@@ -241,10 +246,13 @@ resolve_open() {
     fi
   fi
 }
-# 워크트리를 확보해 줄 branch-worktree: 이 스크립트 옆에 있다. 없으면 PATH 에서 찾는다
-bw="$(cd "$(dirname "$0")" && pwd)/branch-worktree"
-[ -x "$bw" ] || bw=$(command -v branch-worktree || true)
-[ -n "$bw" ] || die "branch-worktree 를 찾지 못했습니다 (worktree-handoff 와 같은 디렉토리에 있어야 합니다)"
+# 워크트리를 찾고 확보해 줄 wtr: 이름으로 부르고 --porcelain 출력("키<탭>값" 줄)만 읽는다. 없으면 대신 만들지 않는다:
+# plan 은 그렇다고 알리고, 워크트리가 드는 방식(move · fork · fresh)은 여기서 멈춘다 (here 는 워크트리가 들지 않는다)
+wtr=$(command -v wtr || true)
+no_wtr="워크트리 도구 wtr 가 PATH 에 없습니다 (dotfiles 를 적용하면 ~/.jongwan/bin/wtr 로 설치됩니다)"
+tab=$(printf '\t')
+kv() { sed -n "s/^$2$tab//p" <<<"$1" | head -1; }   # kv <wtr 의 출력> <키> → 값
+case $mode in plan|here) ;; *) [ -n "$wtr" ] || die "$no_wtr" ;; esac
 here=$(git rev-parse --show-toplevel 2>/dev/null || true)   # 이 세션이 있는 체크아웃 (저장소 밖이면 빈 값)
 here_branch=""; [ -z "$here" ] || here_branch=$(git -C "$here" symbolic-ref --quiet --short HEAD 2>/dev/null || true)
 dirty_count() { [ -n "$here" ] || { echo 0; return; }; git -C "$here" status --porcelain 2>/dev/null | wc -l | tr -d ' '; }
@@ -263,9 +271,12 @@ if [ "$mode" = plan ]; then
   [ "$n" = 0 ] || echo "dirty:    $n   (지금 체크아웃의 커밋하지 않은 변경. move·fork·fresh 는 가져가지 않는다)"
   if [ -n "$here_flag" ]; then
     target_here=1
+  elif [ -z "$wtr" ]; then
+    echo "branch:   $branch"
+    target_note=$no_wtr
   else
-    found=$("$bw" find -- "$branch") || exit $?
-    f() { sed -n "s/^$1: //p" <<<"$found" | head -1; }
+    found=$("$wtr" find --porcelain -- "$branch") || exit $?
+    f() { kv "$found" "$1"; }
     kind=$(f kind); fwt=$(f worktree); fmain=$(f main)
     echo "main:     $fmain"
     echo "branch:   $branch"
@@ -277,7 +288,7 @@ if [ "$mode" = plan ]; then
         fi ;;
       stack)
         echo "worktree: $fwt   (스택 워크트리. 체크아웃: $(f checkout). $branch 는 그 아래에 쌓인 브랜치다)"
-        echo "would-create: $(f would-create)"
+        echo "would-create: $(f create_path)"
         if [ "$fwt" = "$here" ]; then
           echo "stack:    지금 체크아웃이 그 스택 워크트리다. 여기서 이어 가려면 here, 따로 떼려면 --new-worktree"
           [ "$stack_mode" = --new-worktree ] || target_here=1
@@ -285,14 +296,15 @@ if [ "$mode" = plan ]; then
           echo "stack:    골라야 한다. --in-stack (그 워크트리를 쓰고 체크아웃은 바꾸지 않는다) | --new-worktree (새로 만든다. 스택이 갈라진다)"
         fi ;;
       none)
-        case $(f exists) in
+        case $(f create_exists) in
           local) src="있는 로컬 브랜치" ;;
           remote) src="원격 브랜치를 추적" ;;
-          *) src="${base:-$(f base)} 에서 새 브랜치" ;;
+          *) src="${base:-$(f create_base)} 에서 새 브랜치" ;;
         esac
-        echo "worktree: $(f would-create)   (새로 만든다: $src)" ;;
+        echo "worktree: $(f create_path)   (새로 만든다: $src)" ;;
     esac
-    [ -z "$(f missing)" ] || target_note="$branch 의 워크트리($(f missing))가 없습니다. git worktree prune 후 다시 하세요"
+    # 디렉토리가 사라진 등록은 wtr add 가 지우고 다시 만든다
+    [ -z "$(f missing)" ] || echo "note:     $branch 의 워크트리($(f missing))는 디렉토리가 사라졌다. 등록을 지우고 다시 만든다"
   fi
   # 방식마다: ok, 또는 no → <대신 쓸 방식> (까닭)
   if [ -n "$target_note" ]; then
@@ -416,13 +428,20 @@ if [ "$mode" = here ]; then
 fi
 
 # === 워크트리 확보 ================================================================
-# branch-worktree 의 오류와 종료 코드는 그대로 내보낸다. 표준 입력은 위에서 다 읽었으니 넘기지 않는다
-ensured=$("$bw" ensure ${base:+--base "$base"} ${stack_mode:+"$stack_mode"} -- "$branch" </dev/null) || exit $?
-wt=$(sed -n 's/^worktree: //p' <<<"$ensured")
-stack_cur=$(sed -n 's/^stack: //p' <<<"$ensured")
-main=$(sed -n 's/^main: //p' <<<"$ensured")
-[ -n "$wt" ] && [ -d "$wt" ] || die "branch-worktree 가 워크트리를 알려 주지 않았습니다"
-# 한 작업 트리는 한 세션만 고친다. 이 세션이 있는 체크아웃으로는 넘기지 않는다 (이 경우 branch-worktree 는 만든 것이 없다)
+# wtr add 가 확보한다: 있으면 그대로, 없으면 만든다. 막히면(스택에 든 브랜치인데 고르지 않았다 · 메인에 체크아웃돼 있다 ·
+# 만들 자리에 다른 것이 있다) 1 로 끝나며 이유를 detail 에 싣는다. 그 이유와 종료 코드를 그대로 내보낸다.
+# 표준 입력은 위에서 다 읽었으니 넘기지 않는다. wtr 의 stderr(셋업 명령의 출력 등)는 그대로 흐른다
+ensured=$("$wtr" add --porcelain ${base:+--base "$base"} ${stack_mode:+"$stack_mode"} -- "$branch" </dev/null) || {
+  rc=$?
+  why=$(kv "$ensured" detail)
+  [ -z "$why" ] || echo "worktree-handoff: $why" >&2
+  exit "$rc"
+}
+wt=$(kv "$ensured" worktree)
+stack_cur=$(kv "$ensured" stack)
+main=$(kv "$ensured" main)
+[ -n "$wt" ] && [ -d "$wt" ] || die "wtr add 가 워크트리를 알려 주지 않았습니다"
+# 한 작업 트리는 한 세션만 고친다. 이 세션이 있는 체크아웃으로는 넘기지 않는다 (이 경우 wtr 는 만든 것이 없다)
 if [ "$wt" = "$here" ]; then
   [ -z "$stack_cur" ] || die "$branch 를 품은 스택 워크트리가 지금 이 세션이 있는 체크아웃입니다. 같은 트리를 두 세션이 고치게 되므로 넘기지 않습니다 (여기서 다시 시작하려면 here)"
   die "$branch 는 지금 이 세션이 있는 체크아웃입니다. 같은 트리를 두 세션이 고치게 되므로 넘기지 않습니다 (여기서 다시 시작하려면 here)"
@@ -507,12 +526,12 @@ open_bg() {
 #   패널의 주인 = 현재 경로(pane_current_path)가 이 저장소의 워크트리 안이면 그 워크트리, 아니면 시작 경로(pane_start_path)의
 #   워크트리. 겹치면 가장 깊은 것 (메인 체크아웃이 그 아래의 워크트리를 삼키지 않게). modal 패널(떠 있는 피커)은 뺀다.
 # tmux-dev 의 prefix W 와 같은 규칙이다 (dotfiles 의 home/dot_config/tmux/plugins/tmux-dev/lib/panes.sh. 이 플러그인은 따로
-# 배포되므로 그 파일을 읽지 않고 같은 규칙을 여기 둔다). 전에는 윈도우에 붙인 옵션(worktree)으로 찾았는데, 그러면 prefix c 로 연 창은
+# 배포되므로 그 파일을 읽지 않고 같은 규칙을 여기 둔다). 워크트리들의 경로는 wtr ls 에서 받는다. 전에는 윈도우에 붙인 옵션(worktree)으로 찾았는데, 그러면 prefix c 로 연 창은
 # 못 찾고 break-pane·join-pane 으로 패널이 옮겨 가면 엉뚱한 창을 가리켰다.
 wt_window() {  # $1 세션 → 그 워크트리($wt)의 윈도우 id (없으면 빈 줄)
   local us roots want win modal start cur owner line
   us=$(printf '\037')
-  roots=$(git -C "$wt" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
+  roots=$("$wtr" -C "$wt" ls --porcelain 2>/dev/null | cut -f2)   # 2번 칸이 경로다
   want=$(cd -P -- "$wt" 2>/dev/null && pwd) || want=$wt
   owner_of() {  # $1 경로 → owner (그 경로를 담는 가장 깊은 워크트리). 없으면 1
     local w; owner=""

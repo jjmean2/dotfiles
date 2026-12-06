@@ -1,12 +1,19 @@
 #!/bin/bash
 # test/run — jw 플러그인의 스크립트를 가짜 도구와 임시 저장소로 확인한다. 실제 claude·agent·gh 는 부르지 않는다.
 #
-#   test/run [worktree|handoff|modes|tmux|fetch]…     인자가 없으면 전부
+#   test/run [handoff|modes|tmux|fetch]…     인자가 없으면 전부
 #
 # 스크립트는 env -i 와 /bin/bash (macOS 의 3.2) 로 돌린다. tmux 절은 격리된 서버(-L)를 띄우고, tmux 가 없으면 건너뛴다.
 # fetch 절은 jq 가 있어야 한다. 실패한 항목이 있으면 종료 코드 1.
+#
+# 워크트리는 wtr 가 찾고 만든다 (dotfiles 의 home/dot_jongwan/bin. 그 테스트는 test/wtr/run). 스크립트들은 wtr 를 이름으로
+# 부르므로, 가짜 도구와 따로 둔 디렉토리(<루트>/wbin)에 그것을 가리키는 래퍼를 두고 PATH 에 넣는다. 이 저장소 밖에서 돌릴 때는
+# WTR 로 wtr 의 경로를 준다.
 BIN=$(cd "$(dirname "$0")/../bin" && pwd)
-BW=$BIN/branch-worktree; HO=$BIN/worktree-handoff; PF=$BIN/pr-review-fetch
+HO=$BIN/worktree-handoff; PF=$BIN/pr-review-fetch
+WTR=${WTR:-$(cd "$BIN/../../.." && pwd)/home/dot_jongwan/bin/executable_wtr}
+[ -f "$WTR" ] || WTR=$(command -v wtr || true)
+[ -n "$WTR" ] && [ -f "$WTR" ] || { echo "wtr 를 찾지 못했다 (WTR=<경로> 로 준다)" >&2; exit 2; }
 T=$(mktemp -d "${TMPDIR:-/tmp}/jwtest.XXXXXX"); T=$(cd "$T" && pwd -P)
 # UTF-8 로케일: en_US.UTF-8 이 없는 시스템(리눅스 컨테이너 등)에서는 C.UTF-8. 둘 다 없으면 en_US.UTF-8 (경고만 난다)
 LOC=$(locale -a 2>/dev/null | awk 'tolower($0) ~ /^en_us\.utf-?8$/ { print; f = 1; exit } tolower($0) ~ /^c\.utf-?8$/ && !c { c = $0 }
@@ -37,9 +44,10 @@ STUB
 }
 mkroot() {   # mkroot <디렉토리> [가짜 도구…]   (기본: claude agent). 저장소는 <디렉토리>/repo, 커밋 하나짜리 main
   local r=$1 t; shift
-  mkdir -p "$r/home" "$r/bin" "$r/log" "$r/tmp" "$r/state" "$r/config" "$r/data"
+  mkdir -p "$r/home" "$r/bin" "$r/wbin" "$r/log" "$r/tmp" "$r/state" "$r/config" "$r/data"
   [ $# -gt 0 ] || set -- claude agent
   for t in "$@"; do mkstub "$r/bin/$t"; done
+  printf '#!/bin/sh\nexec /bin/bash "%s" "$@"\n' "$WTR" >"$r/wbin/wtr"; chmod +x "$r/wbin/wtr"
   git init -q -b main "$r/repo"
   g "$r/repo" commit -q --allow-empty -m init
   printf '%s\n' '- 첫 줄이 대시로 시작한다' \
@@ -50,150 +58,17 @@ mkroot() {   # mkroot <디렉토리> [가짜 도구…]   (기본: claude agent)
 CWD=""; STDIN=""
 run() {
   local root=$1; shift
-  local envs=(HOME="$root/home" PATH="$root/bin:/usr/bin:/bin" XDG_STATE_HOME="$root/state"
+  local envs=(HOME="$root/home" PATH="$root/bin:$root/wbin:/usr/bin:/bin" XDG_STATE_HOME="$root/state"
     XDG_CONFIG_HOME="$root/config" XDG_DATA_HOME="$root/data" STUB_LOG_DIR="$root/log" TMPDIR="$root/tmp"
     LC_ALL="$LOC")
   while [ "$1" != -- ]; do envs+=("$1"); shift; done; shift
   out=$(cd "${CWD:-$root/repo}" && env -i "${envs[@]}" /bin/bash "$@" <"${STDIN:-/dev/null}" 2>&1); rc=$?
 }
 val() { printf '%s\n' "$out" | sed -n "s/^$1: *//p" | head -1; }                  # val <키> : 출력의 "키: 값"
-wtdir() { echo "$1/data/worktree-handoff/worktrees/repo/$2"; }                    # 기본 위치의 워크트리 경로
+wtdir() { echo "$1/data/wtr/worktrees/repo/$2"; }                                 # wtr 의 기본 위치의 워크트리 경로
 worktrees() { git -C "$1/repo" worktree list | wc -l | tr -d ' '; }
 state_files() { find "$1/state" -type f 2>/dev/null | wc -l | tr -d ' '; }
 launcher() { ls "$1"/state/worktree-handoff/prompt/"$2".*.sh 2>/dev/null | tail -1; }
-
-# === branch-worktree ===========================================================
-t_worktree() {
-  local R=$T/wt A top c1 c2 extra
-  mkroot "$R"
-
-  g "$R/repo" branch at-main
-  run "$R" -- "$BW" find at-main
-  expect "find: 기본 브랜치의 워크트리만 품은 브랜치는 none" 'kind: none'
-  expect "find: main 과 here 를 알려 준다" "main: $R/repo"
-  expect "find: none 이면 ensure 가 만들 경로" "would-create: $(wtdir "$R" at-main)"
-  expect "find: 로컬 브랜치가 있으면 exists: local" 'exists: local'
-  run "$R" -- "$BW" find brand/new
-  expect "find: 없는 브랜치는 exists: no" 'exists: no'
-  expect "find: 그때 쓸 베이스" 'base: main'
-  check "find 는 워크트리를 만들지 않는다" test ! -e "$(wtdir "$R" brand-new)"
-  run "$R" WORKTREE_HANDOFF_CREATE=tmux-dev -- "$BW" find brand/new
-  expect "find: create=tmux-dev 인데 tmux-dev 에 묻지 못하면 예상이라고 붙인다" "would-create: $(wtdir "$R" brand-new) (예상)"
-  run "$R" -- "$BW" find main
-  expect "find: 메인 체크아웃도 self 다" 'kind: self'
-
-  run "$R" -- "$BW" ensure feat/a
-  expect_rc "ensure: 없는 브랜치는 만든다" 0
-  A=$(wtdir "$R" feat-a)
-  expect "ensure: <root>/<저장소>/<브랜치의 / 를 - 로>" "worktree: $A"
-  expect "ensure: 메인 체크아웃을 알려 준다" "main: $R/repo"
-  check "ensure: 그 자리에 워크트리가 생겼다" test -d "$A"
-  check "ensure: 브랜치가 체크아웃됐다" test "$(git -C "$A" symbolic-ref --short HEAD)" = feat/a
-  run "$R" -- "$BW" ensure feat/a
-  expect "ensure: 있으면 그대로 쓴다" "worktree: $A"
-  check "ensure: 다시 만들지 않았다" test "$(worktrees "$R")" = 2
-  run "$R" -- "$BW" find feat/a
-  expect "find: 체크아웃된 워크트리는 self" 'kind: self'
-  expect "find: 그 경로" "worktree: $A"
-
-  run "$R" -- "$BW" ensure main
-  expect_rc "ensure: 메인 체크아웃은 거부한다" 1
-  expect "ensure: 이유" '메인 체크아웃에 체크아웃돼 있습니다'
-
-  g "$A" commit -q --allow-empty -m a1
-  run "$R" -- "$BW" ensure --base feat/a feat/c
-  check "ensure --base: 그 ref 에서 새 브랜치" test "$(git -C "$R/repo" rev-parse feat/c)" = "$(git -C "$R/repo" rev-parse feat/a)"
-  g "$R/repo" branch local-only
-  g "$R/repo" update-ref refs/heads/local-only "$(git -C "$R/repo" commit-tree -p main -m x 'main^{tree}')"
-  run "$R" -- "$BW" ensure local-only
-  check "ensure: 로컬 브랜치가 있으면 그것을 체크아웃" test "$(git -C "$(wtdir "$R" local-only)" rev-parse HEAD)" = "$(git -C "$R/repo" rev-parse local-only)"
-
-  git init -q --bare "$R/origin.git"
-  g "$R/repo" remote add origin "$R/origin.git"
-  g "$R/repo" push -q origin main:main main:feat/remote
-  g "$R/repo" fetch -q origin
-  run "$R" -- "$BW" ensure feat/remote
-  check "ensure: 원격 하나에만 있으면 추적 브랜치" test "$(git -C "$(wtdir "$R" feat-remote)" rev-parse --abbrev-ref '@{u}' 2>/dev/null)" = origin/feat/remote
-
-  # 스택: 워크트리 하나(stk/top)가 아래 브랜치(stk/low)를 품고, stk/low 는 어디에도 체크아웃돼 있지 않다
-  run "$R" -- "$BW" ensure stk/top
-  top=$(wtdir "$R" stk-top)
-  g "$top" commit -q --allow-empty -m c1; c1=$(git -C "$top" rev-parse HEAD)
-  g "$top" branch stk/low
-  g "$top" commit -q --allow-empty -m c2; c2=$(git -C "$top" rev-parse HEAD)
-  run "$R" -- "$BW" find stk/low
-  expect "find: 품은 워크트리가 있으면 stack" 'kind: stack'
-  expect "find stack: 그 워크트리" "worktree: $top"
-  expect "find stack: 위 브랜치" 'checkout: stk/top'
-  expect "find stack: 로컬 브랜치 끝을 품었다" 'matched: branch'
-  run "$R" -- "$BW" ensure stk/low
-  expect_rc "ensure: 스택 워크트리에 든 브랜치는 멈춘다" 1
-  expect "ensure stack: 고르게 한다" '--in-stack, 그래도 새로 만들려면 --new-worktree'
-  check "ensure stack: 멈출 때 만든 것이 없다" test ! -e "$(wtdir "$R" stk-low)"
-  run "$R" -- "$BW" ensure --in-stack stk/low
-  expect "ensure --in-stack: 스택 워크트리를 쓴다" "worktree: $top"
-  expect "ensure --in-stack: 위 브랜치를 알려 준다" 'stack: stk/top'
-  run "$R" -- "$BW" ensure --in-stack feat/zzz
-  expect_rc "ensure --in-stack: 품은 워크트리가 없으면 거부" 1
-  check "ensure --in-stack: 거부할 때 만든 것이 없다" test ! -e "$(wtdir "$R" feat-zzz)"
-
-  # 로컬 브랜치에 스택 워크트리가 아직 품지 않은 커밋이 생겼다 → 로컬 끝으로는 못 찾고 --tip(원격의 끝)으로 찾는다
-  extra=$(git -C "$R/repo" commit-tree -p stk/low -m extra 'stk/low^{tree}')
-  g "$R/repo" update-ref refs/heads/stk/low "$extra"
-  run "$R" -- "$BW" find stk/low
-  expect "find: 로컬 끝을 품은 워크트리가 없으면 none" 'kind: none'
-  run "$R" -- "$BW" find --tip "$c1" stk/low
-  expect "find --tip: 그 커밋을 품은 워크트리" 'kind: stack'
-  expect "find --tip: tip 으로 찾았다 (다시 쌓아야 한다)" 'matched: tip'
-  run "$R" -- "$BW" find --tip 0000000000000000000000000000000000000000 stk/low
-  expect "find --tip: 로컬에 없는 커밋은 버린다" 'kind: none'
-  g "$R/repo" update-ref refs/heads/stk/low "$c1"
-  run "$R" -- "$BW" ensure --new-worktree stk/low
-  expect "ensure --new-worktree: 그래도 새로 만든다" "worktree: $(wtdir "$R" stk-low)"
-
-  # 지금 체크아웃이 후보면 그것을 고른다 (둘이 품었을 때)
-  g "$top" branch two-homes "$c1"
-  run "$R" -- "$BW" ensure --base "$c2" stk/other
-  CWD=$(wtdir "$R" stk-other); run "$R" -- "$BW" find two-homes; CWD=""
-  expect "find: 여럿이면 지금 체크아웃" "worktree: $(wtdir "$R" stk-other)"
-  expect "find: 후보를 모두 알려 준다" "candidates: "
-  run "$R" -- "$BW" find two-homes
-  expect "find: 지금 체크아웃이 후보가 아니면 커밋 차이가 가장 적은 것" "worktree: $(wtdir "$R" stk-low)"
-
-  run "$R" -- "$BW" ensure gone
-  /bin/rm -rf "$(wtdir "$R" gone)"
-  run "$R" -- "$BW" find gone
-  expect "find: 디렉토리가 사라진 등록을 알려 준다" "missing: $(wtdir "$R" gone)"
-  expect_not "find: 그것을 self 로 치지 않는다" 'kind: self'
-  run "$R" -- "$BW" ensure gone
-  expect_rc "ensure: 디렉토리가 사라진 등록은 거부" 1
-  expect "ensure: prune 을 안내한다" 'git worktree prune'
-
-  mkdir -p "$(wtdir "$R" feat-taken)"
-  run "$R" -- "$BW" ensure feat/taken
-  expect_rc "ensure: 만들 자리에 무엇이 있으면 거부" 1
-
-  run "$R" WORKTREE_HANDOFF_ROOT="$R/elsewhere" -- "$BW" ensure feat/env
-  expect "설정: 환경 변수의 root" "worktree: $R/elsewhere/repo/feat-env"
-  mkdir -p "$R/config/worktree-handoff"; printf 'root = "%s"  \n' "$R/fromfile" >"$R/config/worktree-handoff/config"
-  run "$R" -- "$BW" ensure feat/file
-  expect "설정: 파일의 root (따옴표·공백을 벗긴다)" "worktree: $R/fromfile/repo/feat-file"
-  run "$R" WORKTREE_HANDOFF_ROOT=relative/path -- "$BW" ensure feat/rel
-  expect_rc "설정: 상대 경로 root 는 거부" 1
-  run "$R" WORKTREE_HANDOFF_CREATE=bogus -- "$BW" ensure feat/rel
-  expect_rc "설정: 모르는 create 는 거부" 1
-  run "$R" WORKTREE_HANDOFF_CREATE=tmux-dev -- "$BW" ensure feat/td
-  expect "create=tmux-dev: 없으면 알리고 git 으로" 'tmux-dev 가 없어 git 으로 만듭니다'
-  expect_rc "create=tmux-dev: 그래도 만든다" 0
-  /bin/rm -f "$R/config/worktree-handoff/config"
-
-  run "$R" -- "$BW" ensure 'bad..name'
-  expect_rc "ensure: 브랜치 이름으로 쓸 수 없으면 거부" 1
-  CWD=$R/tmp; run "$R" -- "$BW" ensure feat/x; CWD=""
-  expect "저장소 밖에서는 거부" 'git 저장소 안에서 실행하세요'
-  CWD=$R/origin.git; run "$R" -- "$BW" ensure feat/x; CWD=""
-  expect "bare 저장소는 거부" 'bare 저장소는 지원하지 않습니다'
-}
 
 # === worktree-handoff ==========================================================
 t_handoff() {
@@ -293,18 +168,51 @@ t_handoff() {
   run "$R" -- "$HO" fresh --brief ../msg.txt --open bogus -- feat/no
   expect_rc "--open: 모르는 방식은 거부" 1
   run "$R" -- "$HO" path feat/no
-  expect_rc "path 동작은 없다 (branch-worktree ensure 를 쓴다)" 1
-  run "$R" PATH=/usr/bin:/bin -- "$HO" fresh --brief ../msg.txt -- feat/no
+  expect_rc "path 동작은 없다 (wtr add 를 쓴다)" 1
+  run "$R" PATH="$R/wbin:/usr/bin:/bin" -- "$HO" fresh --brief ../msg.txt -- feat/no
   expect "claude 가 없으면 거부" 'claude 가 PATH 에 없습니다'
   run "$R" -- "$HO" fresh --brief ../msg.txt --agent cursor --open bg -- feat/no
   expect "cursor --open bg: 거부" 'cursor 세션은 bg 로 띄울 수 없습니다 (agent persist'
   run "$R" CLAUDE_CODE_SESSION_ID=sid-9 -- "$HO" fork --agent cursor -- feat/no
   expect "cursor fork: 거부" 'Cursor CLI 에는 대화를 포크하는 옵션이 없습니다'
-  run "$R" TMUX=fake PATH=/usr/bin:/bin -- "$HO" fresh --brief ../msg.txt --agent cursor --open tmux -- feat/no
+  run "$R" TMUX=fake PATH="$R/wbin:/usr/bin:/bin" -- "$HO" fresh --brief ../msg.txt --agent cursor --open tmux -- feat/no
   expect "cursor: CLI 가 없으면 거부" 'Cursor CLI(agent) 가 PATH 에 없습니다'
   run "$R" -- "$HO" fresh --brief ../msg.txt --open none -- main
-  expect "메인 체크아웃은 branch-worktree 가 거부하고 그 오류가 그대로 나온다" 'branch-worktree: main 는 메인 체크아웃에'
+  expect "메인 체크아웃은 wtr 가 막고 그 이유가 그대로 나온다" 'worktree-handoff: main is checked out in the main checkout'
   expect_rc "  종료 코드도 그대로" 1
+  # 디렉토리가 사라진 워크트리: 예전에는 prune 하라며 멈췄다. 이제 wtr 가 그 등록을 지우고 다시 만든다
+  run "$R" -- "$HO" fresh --brief ../msg.txt --open none -- feat/gone
+  /bin/rm -rf "$(wtdir "$R" feat-gone)"
+  run "$R" CLAUDE_CODE_SESSION_ID=sid-1 -- "$HO" plan --agent claude feat/gone
+  expect "plan: 디렉토리가 사라진 워크트리는 다시 만든다고 알린다" '디렉토리가 사라졌다. 등록을 지우고 다시 만든다'
+  expect "  그래도 fresh 는 된다" 'fresh:    ok'
+  run "$R" -- "$HO" fresh --brief ../msg.txt --open none -- feat/gone
+  expect_rc "디렉토리가 사라진 워크트리로도 넘긴다" 0
+  check "  그 자리에 다시 생겼다" test -d "$(wtdir "$R" feat-gone)"
+  # 만들 자리는 wtr 의 설정이다 (git config wtr.root, 테스트에서는 WTR_ROOT)
+  run "$R" WTR_ROOT="$R/elsewhere" -- "$HO" fresh --brief ../msg.txt --open none -- feat/env
+  expect "만들 자리는 wtr 의 설정을 따른다" "worktree: $R/elsewhere/repo/feat-env"
+  n0=$(worktrees "$R"); s0=$(state_files "$R")
+  # 예전 설정(root · create)은 말없이 버리지 않고 알린다. 그 파일의 open · agent 는 계속 쓰인다
+  mkdir -p "$R/config/worktree-handoff"; printf 'root=%s\nopen=none\n' "$R/oldroot" >"$R/config/worktree-handoff/config"
+  run "$R" -- "$HO" fresh --brief ../msg.txt -- feat/oldcfg
+  expect "예전 설정 root 가 남아 있으면 알린다" '설정의 root · create 는 더 읽지 않습니다'
+  expect "  그 자리에 만들지 않는다 (wtr 의 자리)" "worktree: $(wtdir "$R" feat-oldcfg)"
+  expect "  같은 파일의 open 은 쓰인다" 'open:     none'
+  /bin/rm -f "$R/config/worktree-handoff/config"
+  run "$R" -- "$HO" plan --agent claude feat/oldcfg
+  expect_not "예전 설정이 없으면 알리지 않는다" '더 읽지 않습니다'
+  n0=$(worktrees "$R"); s0=$(state_files "$R")
+  # wtr 가 PATH 에 없으면: 대신 만들지 않는다. 워크트리가 드는 방식은 멈추고, plan 은 그렇다고 알린다
+  run "$R" PATH="$R/bin:/usr/bin:/bin" -- "$HO" fresh --brief ../msg.txt --open none -- feat/nowtr
+  expect_rc "wtr 가 없으면 fresh 는 멈춘다" 1
+  expect "  이유" '워크트리 도구 wtr 가 PATH 에 없습니다'
+  check "  워크트리를 만들지 않았다 (git 으로 직접 만들지 않는다)" test "$(worktrees "$R")" = "$n0"
+  run "$R" PATH="$R/bin:/usr/bin:/bin" CLAUDE_CODE_SESSION_ID=sid-1 -- "$HO" plan --agent claude feat/nowtr
+  expect_rc "wtr 가 없어도 plan 은 답한다" 0
+  expect "  move · fork · fresh 는 못 한다고 알린다" 'fresh:    no (워크트리 도구 wtr 가 PATH 에 없습니다'
+  run "$R" PATH="$R/bin:/usr/bin:/bin" CLAUDE_CODE_SESSION_ID=sid-1 -- "$HO" plan --agent claude --here
+  expect "  here 는 wtr 가 없어도 된다" 'here:     ok'
   CWD=$(wtdir "$R" feat-a); run "$R" -- "$HO" fresh --brief "$R/msg.txt" --open none -- feat/a; CWD=""
   expect "이 세션이 있는 체크아웃으로는 넘기지 않는다" '지금 이 세션이 있는 체크아웃입니다'
   check "거절된 호출은 워크트리를 만들지 않았다" test "$(worktrees "$R")" = "$n0"
@@ -416,7 +324,7 @@ t_modes() {
   run "$R" -- "$HO" plan --agent claude feat/p
   expect "plan: 커밋하지 않은 변경 수" 'dirty:    1 '
   /bin/rm -f "$R/repo/untracked.txt"
-  run "$R" PATH=/usr/bin:/bin TMUX=fake -- "$HO" plan --agent claude feat/p
+  run "$R" PATH="$R/wbin:/usr/bin:/bin" TMUX=fake -- "$HO" plan --agent claude feat/p
   expect "plan: 도구가 없으면 알린다" 'warn:     claude 가 PATH 에 없습니다'
   run "$R" -- "$HO" plan --agent claude main
   expect "plan: 대상이 지금 체크아웃이면 here 로" 'fresh:    no → here'
@@ -540,7 +448,7 @@ t_tmux() {
   # 앞에 올 수 있다 (그러면 진짜 claude 가 뜬다)
   printf '%s\n' 'set -g default-command "exec /bin/sh"' >"$M/tmux.conf"
   tm() { "$TMUX_BIN" -L "$sock" -f "$M/tmux.conf" "$@"; }
-  ( cd "$M/repo" && env -i HOME="$M/home" PATH="$M/bin:$(dirname "$TMUX_BIN"):/usr/bin:/bin" SHELL=/bin/sh TERM=xterm-256color \
+  ( cd "$M/repo" && env -i HOME="$M/home" PATH="$M/bin:$M/wbin:$(dirname "$TMUX_BIN"):/usr/bin:/bin" SHELL=/bin/sh TERM=xterm-256color \
       XDG_STATE_HOME="$M/state" XDG_CONFIG_HOME="$M/config" XDG_DATA_HOME="$M/data" STUB_LOG_DIR="$M/log" \
       LC_ALL="$LOC" "$TMUX_BIN" -L "$sock" -f "$M/tmux.conf" new-session -d -s main -x 200 -y 50 )
   tm new-session -d -s other -x 80 -y 24   # 가장 최근 세션은 other. 윈도우는 부른 패널의 세션(main)에 생겨야 한다
@@ -641,15 +549,28 @@ GH
   chmod +x "$R/bin/gh"
   g "$R/repo" remote add origin https://github.com/o/r.git
   fetch() {   # fetch <브랜치> <커밋> : $out 에 local 블록 (JSON 한 줄)
-    run "$R" PATH="$R/bin:$(dirname "$JQ"):/usr/bin:/bin" STUB_HEAD="$1" STUB_OID="$2" -- "$PF" 7
+    run "$R" PATH="$R/bin:$R/wbin:$(dirname "$JQ"):/usr/bin:/bin" STUB_HEAD="$1" STUB_OID="$2" -- "$PF" 7
     [ "$rc" = 0 ] || { no "pr-review-fetch 실행 ($1)" "$out"; return; }
     out=$(printf '%s\n' "$out" | "$JQ" -c .local)
   }
 
-  run "$R" -- "$BW" ensure pr/self; W1=$(wtdir "$R" pr-self)
+  run "$R" -- "$R/wbin/wtr" add -q pr/self; W1=$(wtdir "$R" pr-self)
+  # wtr 가 PATH 에 없어도 리뷰는 모은다: 고칠 곳(local.checkout)만 unknown 이다. 워크트리가 있어도 대신 판정하지 않는다
+  run "$R" PATH="$R/bin:$(dirname "$JQ"):/usr/bin:/bin" STUB_HEAD=pr/self STUB_OID="$(git -C "$R/repo" rev-parse pr/self)" -- "$PF" 7
+  expect_rc "wtr 가 없어도 pr-review-fetch 는 리뷰를 모은다" 0
+  out=$(printf '%s\n' "$out" | "$JQ" -c '[.pr.number, (.threads | type), .local.checkout, .local.worktree, .local.in_worktree, .local.worktree_dirty, .local.ahead_of_pr_head]')
+  expect "  고칠 곳만 unknown 이고 git 으로 아는 것은 채운다" '[7,"array","unknown",null,false,null,0]'
+  run "$R" PATH="$R/bin:$(dirname "$JQ"):/usr/bin:/bin" STUB_HEAD=pr/self STUB_OID="$(git -C "$R/repo" rev-parse pr/self)" -- "$PF" 7
+  out=$(printf '%s\n' "$out" | "$JQ" -r '.local.checkout_note'); expect "  까닭을 싣는다" 'wtr 가 PATH 에 없다'
+  # wtr 가 있지만 실패해도 같다 (설정이 틀렸다, 예전 판이다): 리뷰는 모으고 고칠 곳은 unknown
+  mkdir -p "$R/failbin"; printf '#!/bin/sh\necho "wtr: broken" >&2\nexit 2\n' >"$R/failbin/wtr"; chmod +x "$R/failbin/wtr"
+  run "$R" PATH="$R/bin:$R/failbin:$(dirname "$JQ"):/usr/bin:/bin" STUB_HEAD=pr/self STUB_OID="$(git -C "$R/repo" rev-parse pr/self)" -- "$PF" 7
+  expect_rc "wtr find 가 실패해도 리뷰를 모은다" 0
+  out=$(printf '%s\n' "$out" | "$JQ" -c '[.local.checkout, .local.checkout_note]'); expect "  unknown 과 까닭" '["unknown","wtr find 가 실패했다"]'
   fetch pr/self "$(git -C "$R/repo" rev-parse pr/self)"
-  expect "self: PR 브랜치가 체크아웃된 워크트리" "\"checkout\":\"self\",\"worktree\":\"$W1\",\"worktree_branch\":\"pr/self\""
+  expect "self: PR 브랜치가 체크아웃된 워크트리" "\"checkout\":\"self\",\"checkout_note\":null,\"worktree\":\"$W1\",\"worktree_branch\":\"pr/self\""
   expect "self: 지금 그 안은 아니다" '"in_worktree":false'
+  expect "self: 판정했으면 까닭 칸은 비어 있다" '"checkout_note":null'
   expect "self: 미커밋 변경 없음" '"worktree_dirty":false'
   expect "self: PR head 와 같다" '"ahead_of_pr_head":0,"behind_pr_head":0'
   expect_not "안 쓰던 필드는 없다 (pr_worktree)" 'pr_worktree'
@@ -659,32 +580,32 @@ GH
   expect "self: 그 워크트리 안에서 부르면" '"in_worktree":true'
   expect "self: 미커밋 변경이 있으면" '"worktree_dirty":true'
 
-  run "$R" -- "$BW" ensure pr/top; top=$(wtdir "$R" pr-top)
+  run "$R" -- "$R/wbin/wtr" add -q pr/top; top=$(wtdir "$R" pr-top)
   g "$top" commit -q --allow-empty -m c1; c1=$(git -C "$top" rev-parse HEAD)
   g "$top" branch pr/low
   g "$top" commit -q --allow-empty -m c2
   fetch pr/low "$c1"
-  expect "stack: 그 브랜치를 품은 워크트리와 위 브랜치" "\"checkout\":\"stack\",\"worktree\":\"$top\",\"worktree_branch\":\"pr/top\""
+  expect "stack: 그 브랜치를 품은 워크트리와 위 브랜치" "\"checkout\":\"stack\",\"checkout_note\":null,\"worktree\":\"$top\",\"worktree_branch\":\"pr/top\""
   expect "stack: 다시 쌓을 것 없음" '"stack_needs_restack":false'
   expect "stack: 위 브랜치의 작업 트리 상태" '"worktree_dirty":false'
 
   extra=$(git -C "$R/repo" commit-tree -p pr/low -m extra 'pr/low^{tree}')
   g "$R/repo" update-ref refs/heads/pr/low "$extra"
   fetch pr/low "$c1"
-  expect "stale: 로컬 브랜치에만 새 커밋이 있어도 PR head 로 스택 워크트리를 찾는다" "\"checkout\":\"stack\",\"worktree\":\"$top\""
+  expect "stale: 로컬 브랜치에만 새 커밋이 있어도 PR head 로 스택 워크트리를 찾는다" "\"checkout\":\"stack\",\"checkout_note\":null,\"worktree\":\"$top\""
   expect "stale: 다시 쌓아야 한다" '"stack_needs_restack":true'
   expect "stale: 로컬이 PR head 보다 한 커밋 앞" '"ahead_of_pr_head":1'
 
   g "$R/repo" update-ref refs/heads/pr/alone "$(git -C "$R/repo" commit-tree -p main -m alone 'main^{tree}')"
   fetch pr/alone "$(git -C "$R/repo" rev-parse pr/alone)"
-  expect "none: 체크아웃도 품은 워크트리도 없다" '"checkout":"none","worktree":null'
+  expect "none: 체크아웃도 품은 워크트리도 없다" '"checkout":"none","checkout_note":null,"worktree":null'
   expect "none: 작업 트리 상태는 없다" '"worktree_dirty":null'
   fetch pr/nowhere "$(git -C "$R/repo" rev-parse main)"
   expect "로컬에 브랜치가 없으면 branch_head 가 없다" '"branch_head":null'
 
   # --- 인자 해석, 여러 PR, 개수 제한, --range ---
   local M; M=$(git -C "$R/repo" rev-parse main)
-  pf() { : >"$R/log/gh-view.log"; run "$R" PATH="$R/bin:$(dirname "$JQ"):/usr/bin:/bin" STUB_HEAD=pr/alone STUB_OID="$M" -- "$PF" "$@"; }
+  pf() { : >"$R/log/gh-view.log"; run "$R" PATH="$R/bin:$R/wbin:$(dirname "$JQ"):/usr/bin:/bin" STUB_HEAD=pr/alone STUB_OID="$M" -- "$PF" "$@"; }
   jqo() { printf '%s\n' "$out" | grep -v '^/bin/bash: warning: setlocale' | "$JQ" -c "$1" 2>&1; }   # jqo <필터> : 출력 JSON 에서 고른 것
 
   pf '#9'
@@ -738,11 +659,11 @@ GH
   expect_rc "--range: 위치는 1 부터" 1
 }
 
-[ $# -gt 0 ] || set -- worktree handoff modes tmux fetch
+[ $# -gt 0 ] || set -- handoff modes tmux fetch
 for s in "$@"; do
   case $s in
-    worktree|handoff|modes|tmux|fetch) echo "== $s"; "t_$s" ;;
-    *) echo "모르는 절: $s (worktree | handoff | modes | tmux | fetch)" >&2; exit 2 ;;
+    handoff|modes|tmux|fetch) echo "== $s"; "t_$s" ;;
+    *) echo "모르는 절: $s (handoff | modes | tmux | fetch)" >&2; exit 2 ;;
   esac
 done
 echo

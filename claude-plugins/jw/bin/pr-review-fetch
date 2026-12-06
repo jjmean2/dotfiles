@@ -22,11 +22,13 @@
 #   pr        번호·URL·제목·본문·작성자·base/head·head 커밋
 #   local     로컬 저장소에서 본 것. 지금 디렉토리가 그 저장소가 아니면 repo_match: false 뿐이다
 #             branch_head        로컬 PR 브랜치의 끝. ahead_of_pr_head·behind_pr_head 는 PR head 와의 앞섬·뒤처짐
-#             checkout           고칠 워크트리가 어떤 것인가 (branch-worktree find 의 kind)
+#             checkout           고칠 워크트리가 어떤 것인가 (wtr find 의 kind)
 #               self   PR 브랜치가 체크아웃된 워크트리. worktree_dirty 는 이 PR 의 미커밋 변경이다
 #               stack  PR 브랜치는 체크아웃돼 있지 않고, 그 브랜치를 조상으로 품은 워크트리(스택 워크트리)가 있다.
 #                      그 작업 트리는 worktree_branch(위 브랜치)의 코드이고 worktree_dirty 도 위 브랜치의 변경이다
 #               none   둘 다 없다
+#               unknown  판정하지 못했다: wtr 가 PATH 에 없거나 실패했다 (checkout_note 에 까닭). 리뷰는 그대로 모은다.
+#                        worktree 들은 비고, branch_head · ahead_of_pr_head · behind_pr_head 는 git 만으로 채운다
 #             worktree·worktree_branch·worktree_head·worktree_dirty  그 워크트리. in_worktree 는 지금 거기 있는가
 #             stack_needs_restack        stack 일 때, 로컬 PR 브랜치에 그 워크트리가 아직 품지 않은 커밋이 있다
 #             stack_worktree_candidates  stack 일 때, 그 브랜치를 품은 워크트리가 여럿이면 전부
@@ -90,10 +92,10 @@ pr=${prs[0]:-}
 [ -z "$range" ] || $stack || die "--range 는 --stack 과 함께 씁니다"
 command -v gh >/dev/null || die "gh 가 PATH 에 없습니다 (설치 후 gh auth login)"
 command -v jq >/dev/null || die "jq 가 PATH 에 없습니다"
-# 워크트리 판정을 맡길 branch-worktree: 이 스크립트 옆에 있다. 없으면 PATH 에서 찾는다
-bw="$(cd "$(dirname "$0")" && pwd)/branch-worktree"
-[ -x "$bw" ] || bw=$(command -v branch-worktree || true)
-[ -n "$bw" ] || die "branch-worktree 를 찾지 못했습니다 (pr-review-fetch 와 같은 디렉토리에 있어야 합니다)"
+# 워크트리 판정을 맡길 wtr: 이름으로 부르고 --porcelain 출력("키<탭>값" 줄)만 읽는다 (dotfiles 가 ~/.jongwan/bin/wtr 로 설치한다).
+# 없어도 멈추지 않는다: 리뷰를 모으는 데는 워크트리가 필요 없다. 고칠 곳만 unknown 으로 낸다 (대신 판정하지는 않는다)
+wtr=$(command -v wtr || true)
+tab=$(printf '\t')
 
 # --- 스레드 재확인 (--threads) -------------------------------------------------
 # 답글·해결 처리 직전에 고른 스레드의 지금 상태만 받는다. 저장해 둔 thread_id 는 바뀌지 않지만 상태(해결 여부, 새 답글)는 바뀐다
@@ -325,18 +327,22 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
     done
     missing=()
     for o in $head_oid $orig_oids; do has_commit "$o" || missing+=("$o"); done
-    # "로컬" = 로컬 PR 브랜치. 고칠 곳은 branch-worktree find 가 알려 준다 (self·stack·none 의 뜻과 스택 워크트리 규칙은
-    # branch-worktree --help). 로컬 브랜치 끝으로 먼저 보고, 없으면 PR head 로 본다: PR head 만 품었다면 로컬 브랜치에
+    # "로컬" = 로컬 PR 브랜치. 고칠 곳은 wtr find 가 알려 준다 (self·stack·none 의 뜻과 스택 워크트리 규칙은
+    # wtr --help 와 dotfiles 의 docs/wtr.md). 로컬 브랜치 끝으로 먼저 보고, 없으면 PR head 로 본다: PR head 만 품었다면 로컬 브랜치에
     # 새 커밋이 있는데 위 브랜치들이 아직 그 위로 다시 쌓이지 않은 것이다 (stale)
     here=$(git rev-parse --show-toplevel)
     branch_head=$(git rev-parse -q --verify "refs/heads/$head_branch^{commit}" 2>/dev/null || true)
-    found=$("$bw" find --tip "$head_oid" -- "$head_branch") || die "워크트리를 찾지 못했습니다 (branch-worktree find)"
-    checkout=$(sed -n 's/^kind: //p' <<<"$found")
-    wt=$(sed -n 's/^worktree: //p' <<<"$found")
-    wt_branch=$(sed -n 's/^checkout: //p' <<<"$found")
-    cands=(); IFS=$'\t' read -r -a cands <<<"$(sed -n 's/^candidates: //p' <<<"$found")" || true
+    found=""; checkout=unknown; co_note=""
+    if [ -z "$wtr" ]; then co_note="wtr 가 PATH 에 없다 (dotfiles 를 적용하면 ~/.jongwan/bin/wtr 로 설치된다)"
+    elif ! found=$("$wtr" find --porcelain --tip "$head_oid" -- "$head_branch" 2>/dev/null); then found=""; co_note="wtr find 가 실패했다"
+    fi
+    [ -z "$found" ] || checkout=$(sed -n "s/^kind$tab//p" <<<"$found")
+    [ -n "$checkout" ] || { checkout=unknown; co_note="wtr find 의 답을 읽지 못했다"; }
+    wt=$(sed -n "s/^worktree$tab//p" <<<"$found")
+    wt_branch=$(sed -n "s/^checkout$tab//p" <<<"$found")
+    cands=(); while IFS= read -r c; do [ -z "$c" ] || cands+=("$c"); done <<<"$(sed -n "s/^candidate$tab//p" <<<"$found")"   # 후보마다 한 줄
     stale=false
-    [ "$(sed -n 's/^matched: //p' <<<"$found")" != tip ] || [ -z "$branch_head" ] || stale=true
+    [ "$(sed -n "s/^matched$tab//p" <<<"$found")" != tip ] || [ -z "$branch_head" ] || stale=true
     wt_head=""; dirty=null; ahead=null; behind=null
     if [ -n "$wt" ]; then
       wt_head=$(git -C "$wt" rev-parse HEAD)
@@ -347,7 +353,7 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
       ahead=$(git rev-list --count "$head_oid..$branch_head"); behind=$(git rev-list --count "$branch_head..$head_oid")
     fi
     cands_json=$(printf '%s\n' ${cands[@]+"${cands[@]}"} | jq -R . | jq -sc 'map(select(. != ""))')
-    local_json=$(jq -n --arg remote "$remote" --arg here "$here" --arg bh "$branch_head" --arg co "$checkout" \
+    local_json=$(jq -n --arg remote "$remote" --arg here "$here" --arg bh "$branch_head" --arg co "$checkout" --arg cn "$co_note" \
       --arg wt "$wt" --arg wtb "$wt_branch" --arg wth "$wt_head" --argjson cands "$cands_json" --argjson stale "${stale:-false}" \
       --argjson ahead "$ahead" --argjson behind "$behind" --argjson dirty "$dirty" \
       --arg missing "${missing[*]:-}" '
@@ -355,7 +361,7 @@ if git rev-parse --git-dir >/dev/null 2>&1; then
       {
         repo_match: true, remote: $remote, cwd_root: $here,
         branch_head: ($bh | nul), ahead_of_pr_head: $ahead, behind_pr_head: $behind,
-        checkout: $co, worktree: ($wt | nul), worktree_branch: ($wtb | nul), worktree_head: ($wth | nul),
+        checkout: $co, checkout_note: ($cn | nul), worktree: ($wt | nul), worktree_branch: ($wtb | nul), worktree_head: ($wth | nul),
         in_worktree: ($wt != "" and $wt == $here),
         worktree_dirty: $dirty,
         stack_worktree_candidates: (if $co == "stack" then $cands else [] end),

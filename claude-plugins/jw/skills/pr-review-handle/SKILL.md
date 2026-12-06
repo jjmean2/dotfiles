@@ -89,6 +89,10 @@ PR 을 여럿 줬으면 출력이 `{multi, prs}` 다. `multi.targets` 는 각 �
     파일은 **위 브랜치의 코드**라 이 PR 의 로컬로 쓰지 않는다. `local.worktree_dirty` 도 위 브랜치의 변경이다.
     `local.stack_needs_restack` 이 true 면 로컬 PR 브랜치에 새 커밋이 있는데 위 브랜치들은 아직 그 위로 다시 쌓이지 않았다.
   - `none`: 고칠 워크트리가 없다. `local.branch_head` 가 null 이면 로컬 시점도 없다 (🔁 의 미푸시 판정을 하지 않는다).
+  - `unknown`: 고칠 워크트리를 판정하지 못했다. 워크트리 도구 `wtr` 가 PATH 에 없거나 실패한 것이고 까닭은
+    `local.checkout_note` 에 있다. 리뷰 정리와 판정은 그대로 한다: 커밋된 상태는 `local.branch_head` 로 읽고
+    (`ahead_of_pr_head`·`behind_pr_head` 도 채워져 있다), 작업 트리는 로컬로 쓰지 않는다 (어느 워크트리가 이 PR 의 것인지
+    모른다. 미커밋 변경은 보지 못했다고 밝힌다). 스스로 `git worktree list` 를 읽어 대신 판정하지 않는다.
 
 `local.repo_match` 가 false 이면 코드는 `diff_hunk` 와 `gh pr diff` 로만 보고, 판정마다 "전체 코드를 보지 못함"을 밝힌다.
 
@@ -287,6 +291,7 @@ PR 을 여럿 줬으면 맨 위에 PR 별 요약표를 두고 PR 마다 위 형�
 | `stack` | 예 | `self`·예 와 같다. pr-review-apply 가 체크아웃을 바꾸지 않고 fixup 커밋 + autosquash 로 고친다 |
 | `stack` | 아니오 | `/jw:handoff fork <PR 브랜치> --in-stack` 으로 스택 워크트리에 세션을 연다 (옮겨 가려면 `move`). `--in-stack` 없이 부르면 스크립트가 멈춘다 (새 워크트리를 만들면 스택이 갈라진다) |
 | `none` | | 위 handoff 명령이 그 브랜치의 워크트리를 만든다고 안내한다 |
+| `unknown` | | 고칠 곳을 판정하지 못했다고 밝히고 `local.checkout_note` 를 전한다. `wtr` 가 있어야 고칠 수 있다 (dotfiles 를 적용하면 설치된다). 그 뒤 고칠 워크트리에서 `/jw:pr-review-apply` 를 부르면 위치를 다시 본다. handoff 명령은 권하지 않는다 (handoff 도 `wtr` 가 있어야 워크트리를 확보한다) |
 
 fork 나 move 를 권하는 까닭: 이 분석이 고치는 세션에 있어야 pr-review-apply 가 분석을 다시 하지 않는다. fork 는 이 세션을
 남기고 (다른 PR 을 계속 볼 때), move 는 이 세션이 그 워크트리로 옮겨 간다. 둘 다 안 되는 조합(Cursor 세션, 도구를 바꿔 넘기기)이면

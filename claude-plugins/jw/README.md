@@ -11,14 +11,17 @@
 ## 구성
 
 ```
-스킬 handoff ──▶ worktree-handoff ──▶ branch-worktree ensure      워크트리 확보 (git 만 다룬다. 도구를 모른다)
+스킬 handoff ──▶ worktree-handoff ──▶ wtr add       워크트리 확보 (git 만 다룬다. 도구를 모른다)
                  판정 · 지시서 · 세션 띄우기   ▲
-스킬 pr-review-* ──▶ pr-review-fetch ──────┘ branch-worktree find  그 브랜치를 고칠 워크트리가 어디인가
+스킬 pr-review-* ──▶ pr-review-fetch ──────┘ wtr find  그 브랜치를 고칠 워크트리가 어디인가
                  └─▶ pr-review-reply
 ```
 
-- **`branch-worktree`**: 브랜치의 워크트리를 찾고(`find`, 읽기만) 확보한다(`ensure`). 스택 워크트리 판정이 여기 한 곳에 있다.
-  저장소를 바꾸는 것은 `ensure` 가 워크트리를 만드는 한 곳뿐이다.
+- **`wtr`**: 워크트리 도구. 이 플러그인의 것이 아니라 dotfiles 가 `~/.jongwan/bin/wtr` 로 설치하는 명령이다
+  ([`docs/wtr.md`](../../docs/wtr.md)). 브랜치의 워크트리를 찾고(`find`, 읽기만) 확보한다(`add`). 스택 워크트리 판정, 만들 자리,
+  셋업 명령이 거기 한 곳에 있다. 이 플러그인의 스크립트는 그것을 이름으로 부르고 `--porcelain` 출력만 읽는다.
+  PATH 에 없으면 대신 만들지 않는다: `plan` 이 그렇다고 알리고, 워크트리가 드는 방식은 멈춘다. `pr-review-fetch` 는 리뷰를
+  그대로 모으고 고칠 곳만 `unknown` 으로 낸다 (분석은 되고, 고치는 것은 `wtr` 가 있어야 한다).
 - **`worktree-handoff`**: 방식마다 되는지 판정하고(`plan`, 읽기만), 지시서에 머리말을 붙이고, 세션을 띄우거나 들어가는 방법을
   알려 준다. 도구마다 다른 것(실행 줄, move·fork·bg 가능 여부, plan mode 옵션, 대화를 비우는 명령)은 스크립트 위쪽의
   "도구 어댑터" 절에 도구별 함수 하나씩으로 모여 있고, 그 아래 본문은 도구 이름을 모른다.
@@ -85,7 +88,7 @@ here-branch: main
 dirty:    2   (지금 체크아웃의 커밋하지 않은 변경. move·fork·fresh 는 가져가지 않는다)
 main:     ~/dev/dotfiles
 branch:   feat/x
-worktree: ~/.local/share/worktree-handoff/worktrees/dotfiles/feat-x   (새로 만든다: main 에서 새 브랜치)
+worktree: ~/.local/share/wtr/worktrees/dotfiles/feat-x   (새로 만든다: main 에서 새 브랜치)
 move:     ok
 fork:     ok
 fresh:    ok
@@ -152,7 +155,7 @@ Cursor 의 채팅 저장 폴더(`~/.cursor/chats/<md5(폴더)>/<id>/`)를 대상
 아래는 `claude` 세션을 `bg` 로 띄운 출력이다.
 
 ```
-worktree: ~/.local/share/worktree-handoff/worktrees/dotfiles/feat-x
+worktree: ~/.local/share/wtr/worktrees/dotfiles/feat-x
 branch:   feat/x
 session:  feat/x@1111-1530
 open:     background
@@ -166,22 +169,23 @@ resume:   cd '…/feat-x' && claude --resume 'feat/x@1111-1530'
 
 ### 워크트리
 
-`move`·`fork`·`fresh` 의 워크트리는 `branch-worktree ensure` 가 확보한다. handoff 는 그 결과를 받아 쓰고, 그 워크트리가 지금
+`move`·`fork`·`fresh` 의 워크트리는 `wtr add` 가 확보한다. handoff 는 그 결과를 받아 쓰고, 그 워크트리가 지금
 세션이 있는 체크아웃이면 넘기지 않는다 (한 작업 트리는 한 세션만 고친다. 거기서 다시 시작하려면 `here`).
 
 | 상황 | 워크트리 |
 |---|---|
-| 그 브랜치의 워크트리가 이미 있음 | 그대로 쓴다 (메인 체크아웃이면 거부) |
+| 그 브랜치의 워크트리가 이미 있음 | 그대로 쓴다 (메인 체크아웃이면 막는다) |
 | 없음, 그 브랜치를 품은 스택 워크트리가 있음 | 멈춘다. `--in-stack` 이면 그 워크트리, `--new-worktree` 면 아래처럼 새로 (아래 스택 워크트리) |
-| 없음 | `git worktree add` 로 `<root>/<저장소>/<브랜치의 / 를 - 로>` |
-| 없음, `create=tmux-dev` | `tmux-dev worktree [--base <ref>] --hook-create` (그 위치·셋업 훅). tmux-dev·jq 가 없거나 실패하면 git 으로 |
+| 없음 | `<wtr.root>/<저장소>/<브랜치의 / 를 - 로>` 에 만들고 `wtr.setup` 을 한 번 돌린다 |
+| 등록은 있는데 디렉토리가 사라짐 | 그 등록을 지우고 다시 만든다 |
 
-새로 만들 때 브랜치는 로컬에 있으면 그것을, `--base` 없이 원격 하나에만 있으면 추적 브랜치를, 아니면 `--base`
+새로 만들 때 브랜치는 로컬에 있으면 그것을, `--base` 없이 원격 하나에만 있으면 그것을 따르는 브랜치를, 아니면 `--base`
 (기본: `origin/HEAD` 가 가리키는 로컬 브랜치 → `main`/`master` → 메인의 HEAD)에서 새로 만든다.
+막힌 이유는 `wtr` 의 말 그대로 나온다 (영어 한 줄).
 
 어디에 만들든 `git worktree list` 로 보이고, tmux-dev 피커(`prefix W`)도 그 목록을 읽는다.
-bare 저장소는 지원하지 않는다. 정리는 `git worktree remove <경로>` 와 `git branch -d <브랜치>`. `.env` 처럼 추적되지 않는 파일은
-복사하지 않는다 (필요하면 `create=tmux-dev` 의 셋업 훅).
+bare 저장소는 지원하지 않는다. 정리는 `wtr rm <브랜치>` (머지된 브랜치는 보관한 뒤 지운다). `.env` 처럼 추적되지 않는 파일을
+새 워크트리에 두려면 `git config wtr.setup '<명령>'`.
 
 #### 스택 워크트리
 
@@ -226,25 +230,25 @@ git -c sequence.editor=: rebase -i --autosquash --update-refs --keep-base main
 ### 설정
 
 `${XDG_CONFIG_HOME:-~/.config}/worktree-handoff/config` 에 `key=value` (`#` 주석). 실행하지 않고 값만 읽는다.
-같은 이름의 환경 변수가 먼저다. `root` 는 절대 경로나 `~/` 로 시작해야 한다.
+같은 이름의 환경 변수가 먼저다.
 
 | 키 | 환경 변수 | 기본 | 읽는 스크립트 |
 |---|---|---|---|
-| `root` | `WORKTREE_HANDOFF_ROOT` | `${XDG_DATA_HOME:-~/.local/share}/worktree-handoff/worktrees` | `branch-worktree` |
-| `create` | `WORKTREE_HANDOFF_CREATE` | `git` | `branch-worktree` |
 | `open` | `WORKTREE_HANDOFF_OPEN` | `auto` | `worktree-handoff` |
 | `agent` | `WORKTREE_HANDOFF_AGENT` | `claude` | `worktree-handoff` |
 
 ```ini
-root=~/dev/worktrees
 open=bg
 ```
+
+워크트리를 만들 자리와 셋업 명령은 여기 설정이 아니라 `wtr` 의 것이다: `git config [--global] wtr.root <경로>`,
+`git config wtr.setup '<명령>'` (`wtr info` 로 지금 값을 본다). 예전의 `root` · `create` 키는 읽지 않는다.
 
 ### 스크립트를 직접 쓰기
 
 ```sh
-branch-worktree find   [--tip <커밋>]                             <브랜치>
-branch-worktree ensure [--base <ref>] [--in-stack|--new-worktree] <브랜치>
+wtr find [--tip <커밋>]                             <브랜치>      # dotfiles 의 명령 (docs/wtr.md)
+wtr add  [--base <ref>] [--in-stack|--new-worktree] <브랜치>
 worktree-handoff plan  [--tmp <디렉토리>] [--base <ref>] [--open <방식>] (<브랜치> | --here)
 worktree-handoff move                                    [--base <ref>]                  [<스택>] <브랜치>
 worktree-handoff fork  [--session <id>] [--note <파일|->]  [--base <ref>] [--open <방식>] [<스택>] <브랜치>
@@ -264,7 +268,7 @@ worktree-handoff here  --brief <파일|-> [--start <시작>]   [--name <이전 �
 - 포크는 대화 기록만 복사한다. 파일·git 상태는 복사하지 않고, 새 세션의 작업 디렉토리는 워크트리다.
 - 대화 중에 한 번만 허용한 권한은 새 프로세스로 넘어가지 않는다 (`settings.local.json` 에 저장된 승인은 워크트리가 공유).
 - **작업 폴더 신뢰**: `claude --bg` 는 신뢰하지 않은 폴더에서 바로 실패한다 (`Workspace not trusted`). 신뢰는 상위 디렉토리에서
-  물려받으므로, 한 번 `root` 디렉토리(기본 `~/.local/share/worktree-handoff/worktrees`)에서 `claude` 를 열어 신뢰해 두면 그
+  물려받으므로, 한 번 `wtr.root` 디렉토리(기본 `~/.local/share/wtr/worktrees`)에서 `claude` 를 열어 신뢰해 두면 그
   아래 워크트리가 모두 신뢰된다. tmux·none 방식은 처음 보는 폴더면 새 세션이 신뢰 여부를 묻고, 답하면 첫 메시지가 이어진다
   (`claude` 의 동작이다. `cursor` 도 신뢰 여부를 묻는데, 그 뒤 첫 메시지가 이어지는지는 확인하지 못했다).
 - 런처는 `sh` 스크립트라 사용자 셸(bash·zsh·fish)의 문법과 무관하다. 포크일 때는 앞에 `sleep 2` 를 둔다. 스킬에서 불렸을 때
@@ -286,7 +290,7 @@ PR 에 이미 달린 리뷰 댓글을 처리한다. 코드를 직접 리뷰하�
 1. `pr-review-fetch` 가 GitHub GraphQL 로 리뷰 스레드(해결·지난 댓글 여부, 당시 커밋, 스레드의 모든 댓글), 리뷰 본문,
    PR 댓글을 끝까지 받아 JSON 하나로 낸다. 기본은 해결 안 된 스레드만, `--all` 이면 전부.
    로컬에 PR head 나 지난 댓글의 당시 커밋이 없으면 `refs/pull/<N>/head`·그 커밋을 원격에서 받는다 (작업 트리는 그대로).
-   로컬 상태는 워크트리가 아니라 로컬 PR 브랜치 기준이다. 고칠 곳(`local.checkout`)은 `branch-worktree find` 로 정한다:
+   로컬 상태는 워크트리가 아니라 로컬 PR 브랜치 기준이다. 고칠 곳(`local.checkout`)은 `wtr find` 로 정한다:
    PR 브랜치가 체크아웃된 워크트리(`self`), 없으면 그 브랜치를 품은 스택 워크트리(`stack`), 둘 다 없으면 `none`. `stack` 이면 그 작업 트리는 위 브랜치의
    코드라 이 PR 의 로컬로 쓰지 않고, 다음 단계는 `--in-stack` handoff 나 그 자리의 fixup 으로 안내한다.
    지금 브랜치에 PR 이 없으면 (스택 맨 위의 작업 중 브랜치) 그 아래 쌓인 PR 을 찾는다: `--stack` 이면 가장 가까운 PR 부터
@@ -386,8 +390,8 @@ Cursor 세션에서는 `move` 와 `fork` 가 안 된다. `plan` 이 `fresh` 로 
 
 | | 꼭 있어야 하는 것 | 있으면 쓰는 것 |
 |---|---|---|
-| handoff | git, bash, grep·sed·awk 같은 기본 도구, 여는 도구의 CLI (`claude` 또는 Cursor CLI `agent`) | tmux (새 세션을 윈도우로 연다), `claude --bg` (tmux 밖에서 백그라운드로), [tmux-dev](../../docs/tmux-dev/design/claude-code.md) 와 jq (`create=tmux-dev`) |
-| pr-review-handle·pr-review-apply | git, `gh` (`gh auth login` 한 번), jq | |
+| handoff | git, bash, grep·sed·awk 같은 기본 도구, [`wtr`](../../docs/wtr.md) (dotfiles 가 설치한다. `here` 만 쓸 때는 없어도 된다), 여는 도구의 CLI (`claude` 또는 Cursor CLI `agent`) | tmux (새 세션을 윈도우로 연다), `claude --bg` (tmux 밖에서 백그라운드로) |
+| pr-review-handle·pr-review-apply | git, `gh` (`gh auth login` 한 번), jq, [`wtr`](../../docs/wtr.md) | |
 
 스크립트는 macOS 의 `/bin/bash` 3.2 에서도 돈다 (`test/run` 이 그것으로 돌린다). `move` 와 `here` 는 도구의 CLI 도 띄우지 않는다.
 
@@ -404,13 +408,14 @@ claude plugin install jw@justwonder
 플러그인의 `bin/` 은 Claude 의 Bash 도구 PATH 에만 붙는다. 터미널에서도 쓰려면 링크를 둔다.
 
 ```sh
-ln -s "$(pwd)"/claude-plugins/jw/bin/{branch-worktree,worktree-handoff,pr-review-fetch,pr-review-reply} ~/.local/bin/
+ln -s "$(pwd)"/claude-plugins/jw/bin/{worktree-handoff,pr-review-fetch,pr-review-reply} ~/.local/bin/
 ```
 
-`worktree-handoff` 와 `pr-review-fetch` 는 `branch-worktree` 를 자기 옆에서 먼저 찾고, 없으면 PATH 에서 찾는다. 넷을 함께 링크한다.
+`worktree-handoff` 와 `pr-review-fetch` 는 `wtr` 를 PATH 에서 찾는다 (dotfiles 를 적용했으면 `~/.jongwan/bin/wtr`).
 
 ## 바뀐 것
 
+- **0.14.0**: 워크트리를 찾고 만드는 일을 dotfiles 의 워크트리 도구 `wtr` 에 맡긴다. `bin/branch-worktree` 는 없어졌다 (`find` → `wtr find`, `ensure` → `wtr add`). 그래서 **`wtr` 가 PATH 에 있어야 한다**: 없으면 `plan` 이 그렇다고 알리고 `move` · `fork` · `fresh` 는 멈춘다 (git 으로 직접 만들지 않는다. `here` 는 된다). 설정의 `root` · `create` 는 읽지 않는다: 만들 자리와 셋업 명령은 `git config wtr.root` · `wtr.setup` 이다. 기본 자리가 `~/.local/share/worktree-handoff/worktrees` 에서 `~/.local/share/wtr/worktrees` 로 바뀌었다 (이미 있는 워크트리는 어디에 있든 그대로 찾는다). 디렉토리가 사라진 워크트리는 prune 하라며 멈추지 않고 다시 만든다. 이미 베이스에 들어 있는 브랜치는 스택으로 치지 않는다. 막힌 이유는 `wtr` 의 말 그대로(영어) 나온다.
 - **0.13.0**: handoff 를 다시 짰다. 방식이 `move`(지금 세션을 워크트리로 옮기기) · `fork` · `fresh` · `here`(지금 워크트리에서 대화만 비우고 다시 시작) 넷이 됐다. `worktree-handoff plan` 이 방식마다 되는지와 안 되면 대신 쓸 방식을 판정하고, 스킬은 그것으로 확인 블록을 만든다 (Cursor 는 `move`·`fork` 가 안 되어 `fresh` 로 대신한다). 지시서의 기계적인 머리말은 스크립트가 붙이고 모델은 본문만 쓴다. `fresh`·`here` 는 `--start plan` 으로 새 대화를 설계부터 시작시킨다. 지금 세션의 도구(`--from`)와 여는 도구(`--agent`)를 따로 받는다. `--prompt-file` 은 `--brief`(fresh·here) 와 `--note`(fork) 로 바뀌었다. `branch-worktree find` 는 만들 경로(`would-create`)를 낸다.
 - **0.12.1**: handoff 가 tmux 에서 그 워크트리의 윈도우가 이미 있어도 찾지 못하고 매번 새 윈도우를 열던 것을 고쳤다. tmux 는 `-F` 출력의 칸 구분자(US)를 `\037` 네 글자로 바꿔 내보낸다 (tmux-dev 에서 고친 것과 같은 문제). `test/run` 은 tmux 패널을 로그인 셸로 띄우지 않고 (셸 프로필이 PATH 를 바꿔 진짜 `claude` 가 뜨지 않게), en_US.UTF-8 이 없으면 C.UTF-8 로 돈다.
 - **0.12.0**: pr-review-handle 이 PR 을 여럿 받는다 (`{multi, prs}`). 리뷰를 모을 PR 이 `--max`(기본 5)보다 많으면 모으지 않고 목록만 낸다 (종료 코드 3). `--stack --range` 로 스택 일부만 본다. PR 인자의 `#12` 는 `12` 로 본다. 스킬은 `$ARGUMENTS` 를 명령에 그대로 붙이지 않고 대상 · 옵션 · 추가 지시로 나눠 따옴표로 감싸 부른다 (전에는 `#12` 가 셸 주석이 되어 조용히 지금 브랜치의 PR 을 봤다).

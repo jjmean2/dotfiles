@@ -544,7 +544,9 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | `wtr.name` | 메인 체크아웃의 디렉토리 이름 | 모음 안에서 이 저장소가 쓰는 이름 |
 | `wtr.setup` | 없음 | 새 워크트리 안에서 한 번 돌릴 셸 명령 |
 
-- 예전 키(`tmux-dev.worktree.*`, `~/.config/worktree-handoff/config`)는 읽지 않는다. 남아 있으면 `wtr info` 가 한 줄로 알린다.
+- 예전 키(`tmux-dev.worktree.*`)는 읽지 않는다. 남아 있으면 `wtr info` 가 한 줄로 알린다. handoff 의 설정 파일
+  (`~/.config/worktree-handoff/config`)에 남은 `root` · `create` 는 그 파일의 주인인 `worktree-handoff` 가 알린다
+  (`wtr` 는 자기를 부르는 도구의 파일을 모른다. 그 파일의 `open` · `agent` 는 계속 쓰인다).
 - 위치 설정이 틀렸을 때(모르는 `wtr.location`, 상대 경로 `wtr.root`): 만들기와 `info` 는 2 로 끝나고, 읽기(`ls`, `find`)는
   stderr 에 알린 뒤 답한다. 그때 `managed` 는 모두 거짓이고 `find` 는 만들 자리(`create.path`)를 내지 않는다.
 - 이미 있는 워크트리는 옮기지 않는다. 읽기가 위치와 무관하므로 옮길 이유가 없다.
@@ -580,7 +582,7 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | 파일 | 바뀌는 것 |
 |---|---|
 | `wtp` | 없어진다. `wtr path` 와 `wtr init` 이 대신한다 |
-| `branch-worktree` (jw) | 없어진다. `find` → `wtr find`, `ensure` → `wtr add`. 스택 테스트가 `test/wtr/run` 으로 온다 |
+| `branch-worktree` (jw) | 없어진다. `find` → `wtr find`, `ensure` → `wtr add`. 스택 테스트가 `test/wtr/run` 으로 온다. `pr-review-fetch` 도 `wtr find` 를 쓴다 |
 | `worktree-handoff` (jw) | `wtr` 를 이름으로 부른다. `create=git\|tmux-dev` 설정과 git 으로 물러나는 길을 없앤다. `plan` 이 `wtr` 가 없으면 알린다 |
 | `tmux-dev-worktree` | 위치 규칙, 목록 파싱, 만들기, dirty·서브모듈 검사, 휴지통, 보관, 상태 계산과 캐시를 잃는다. 피커와 tmux 쪽이 남는다 |
 | `tmux-dev worktree --hook-create/remove` | jw 플러그인의 얇은 연결로 옮긴다 (JSON 을 읽어 `wtr add`·`wtr rm` 을 부른다). 선택 사항이다 |
@@ -595,7 +597,7 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | 3 | `wtp` 를 걷어 낸다 (`rc.d/wtp.sh` → `rc.d/wtr.sh`, `.chezmoiremove`) | 됨 |
 | 4 | `git-shelf` | 됨 (스택의 맨 아래 층) |
 | 5 | `add`, `rm`, `gc` | 됨 |
-| 6 | handoff 가 `wtr` 를 부른다. `branch-worktree` 를 지운다 | |
+| 6 | handoff · pr-review-fetch 가 `wtr` 를 부른다. `branch-worktree` 를 지운다 (jw 0.14.0) | 됨 |
 | 7 | tmux-dev 가 `wtr` 를 부른다 | |
 
 조각 1~3 은 다른 도구를 건드리지 않는다.

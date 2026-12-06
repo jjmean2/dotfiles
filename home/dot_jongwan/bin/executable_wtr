@@ -1451,8 +1451,6 @@ cmd_info() {
   if git config --get-regexp '^tmux-dev\.worktree\.' >/dev/null 2>&1; then
     note "old settings tmux-dev.worktree.* are not read (use wtr.root, wtr.location, wtr.name, wtr.setup)"
   fi
-  [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/worktree-handoff/config" ] ||
-    note "the old ${XDG_CONFIG_HOME:-$HOME/.config}/worktree-handoff/config is not read (use git config wtr.root)"
   case $FMT in
     json)
       local o k v s
