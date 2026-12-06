@@ -253,6 +253,22 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
   `add_worktree`). 확인 목록의 미리보기도 같은 `wt_dir` 을 쓰고, 경로가 다르면 `was at <예전 경로>` 를 따로 보인다.
   detached 였으면 다시 만들 브랜치가 없어 `prune the missing worktree` 한 행만 있다. (PR #144 리뷰)
 - 닫고 나면 세션에 남는 창이 없을 때는 세션이 끝나지 않도록 세션 디렉토리에 창을 먼저 연다.
+- **지우는 것은 `wtr rm` 이 한다 (2026-12-07).** 위의 검사·휴지통·보관은 이제 워크트리 도구 `wtr` 의 것이다 (`docs/wtr.md` 의
+  `wtr rm`). 이 절에 나오는 함수 이름(`dirty_guard`, `submodule_guard`, `trash_worktree`, `next_archive_ref`, `cleanable`,
+  `clean_one`, `hook_remove`, `--empty-trash`, `--archived`)은 그때의 기록이고 지금은 없다. 피커에 남은 것은 순서와 화면이다.
+  - ctrl-x 는 `wtr rm -n --porcelain --base <피커의 베이스>` 로 먼저 묻는다(`rm_dry`). 막히면 그 이유(`not cleaned up · …`)를
+    푸터에 보이고, 아니면 그 줄(보관할 ref, 머지 안 된 커밋 수, 브랜치가 남는 까닭)로 정리 목록과 미리보기를 그린다.
+    여러 개를 골랐어도 한 번만 부른다.
+  - 작업(`--cleanup-job`)은 다시 한 번 묻고(그사이 바뀌었을 수 있다) → 패널을 닫고 → `wtr rm --defer --porcelain` 을 **한 번**
+    불러 줄이 나오는 대로 진행을 그린다 (`wtr rm` 은 대상 하나가 끝날 때마다 한 줄을 낸다). clean up 은 `--delete-branch`,
+    keep branch 는 `--keep-branch`. 끝나면 `wtr gc` 가 휴지통을 비운다. 피커가 뜰 때는 `wtr gc -n` 에 휴지통 줄이 있을 때만 돌린다.
+  - 피커는 `--force` 를 주지 않는다. dirty · 서브모듈에만 있는 것 · 판정 못 함 · locked 는 거절로 남는다. 달라진 것: 어느
+    브랜치에도 없는 커밋을 가리키는 detached 워크트리도 거절한다(지우면 그 커밋을 가리키는 것이 없어진다).
+  - 보관은 `git shelf add` 다. ref 는 여전히 `refs/archive/<날짜>/<브랜치>` 지만 같은 날 같은 브랜치의 두 번째는 브랜치가
+    아니라 날짜에 번호가 붙는다(`2026-12-07.2/feat`). 목록은 `git shelf ls`, 복구는 `git shelf restore <날짜>/<브랜치>`
+    (결과와 결과 시트의 `restore` 줄이 이 명령을 보인다).
+  - tmux 서버의 PATH 에는 `~/.jongwan/bin` 이 없을 수 있다. `run-shell -b` 로 띄우는 작업(정리, fetch, gc)에 피커의 PATH 를
+    넘기고, 스크립트도 `wtr` 를 못 찾으면 `~/.jongwan/bin` 을 PATH 뒤에 붙여 본다. 그래도 없으면 멈춘다(대신 하지 않는다).
 
 ### 한꺼번에 정리 (2026-11-09)
 
@@ -307,6 +323,31 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
   브랜치 쪽 값(merge-base, squash id, 커밋별 patch-id)을 판정 파일 둘째 줄에 두었다가 인덱스만 다시 보고, merge-tree 한 번만
   다시 돌린다. (3) 인덱스의 하한은 `GIT_MERGED_MAX_COMMITS`(기본 5000)개 안쪽으로 자른다. 그보다 전에 갈라진 브랜치는
   patch-id 로 못 찾아도 tree·pr 로 넘어간다. 자세한 형식은 `git-merged` 머리말.
+- **목록과 상태는 `wtr` 에서 받는다 (2026-12-07).** 피커가 `git-merged` 를 source 하던 것, 브랜치·원격 목록을 직접 읽던
+  `for-each-ref`, 워크트리마다 `git status` 를 띄우던 병렬 계산(`marks_for`), 행 상태 캐시(`~/.cache/tmux-dev/marks`), `new`
+  판정(`never_committed`)을 걷어 냈다. 이 절과 "구현 구조와 시험" 에 나오는 그 이름들은 그때의 기록이다.
+  - 첫 목록은 `wtr ls -a --porcelain`, 마커는 `wtr ls -a --status --base <피커의 베이스> --porcelain` 이다. 줄을 행으로 바꾸는 곳은
+    `rows_worktree` 하나고, fzf 가 콜백에 넘기는 칸(종류·경로·브랜치)은 그대로다: `main`·`linked` → `worktree`, `missing`
+    플래그 → `prunable`, 원격 행의 경로 칸 = 원격 ref, detached 의 이름 = `(detached <7자>)`. 빈 칸 `-` 는 행으로 넘기지 않는다.
+  - 미리보기와 확인 목록의 상태 두 줄은 `wtr status --porcelain --base <베이스>` 에서 만든다(`state` · `base` · `upstream` ·
+    `upstream_ref` · `change`). 방법의 설명(ancestor, rebase, squash, tree, pr)은 피커의 문구다(`how_text`).
+  - fetch 는 `git merged --fetch` 다(`git fetch --prune origin` 과 머지된 PR 목록). 끝난 뒤 목록을 다시 읽는 것은 원격 ref 가
+    바뀌었을 때뿐이다. 전에는 PR 목록 파일도 견줬는데, 그 파일은 `git-merged` 의 캐시라 들여다보지 않는다. PR 목록만 바뀐
+    경우는 다음에 읽을 때 반영된다.
+  - 의존은 명령의 계약뿐이다: tmux-dev → `wtr` (목록·상태·만들기·지우기) → `git-merged`, `git-shelf`. tmux-dev 가 `git-merged`
+    를 직접 부르는 곳은 fetch 하나다. 판정 테스트 `test/git-merged/run` 끝의 피커 절은 세 명령을 PATH 로 받는다.
+  - 달라진 것: detached 워크트리 행에 커밋 나이가 붙고 그 시각으로 정렬된다(전에는 나이가 없고 워크트리 묶음의 맨 끝). 그
+    미리보기의 `+? commits not in …` 줄은 없다(브랜치가 없으니 판정할 것이 없다).
+  - 비용 (2026-12-07, 이 머신, 캐시가 있을 때 가장 빠른 것). 행 캐시가 없어진 만큼 브랜치가 아주 많으면 마커가 느려졌고,
+    받아들였다: 캐시는 `git-merged` 한 곳에만 둔다(`docs/wtr.md` "상태 칸의 비용").
+
+    | 저장소 | 첫 목록 | 마커 |
+    |---|---|---|
+    | dotfiles (워크트리 14 · 브랜치 18) | 0.18초 → 0.15초 | 0.38초 → 0.41초 |
+    | 브랜치 1,001개 (워크트리 1) | 0.31초 → 0.39초 | 0.73초 → 1.27초 |
+
+    둘째 줄은 일괄 판정을 고친 `git-merged` (PR #263)로 잰 것이다. 그것이 없으면 마커가 13.5초다(전에는 행 캐시가 가렸다).
+    미리보기(`wtr status`)는 대상이 워크트리면 워크트리의 브랜치만 읽는다: 브랜치가 많아도 커서를 옮길 때마다 전부 읽지 않는다.
 - **merge-tree 는 임시 오브젝트 디렉토리에 쓴다.** `--write-tree` 는 결과 블롭·트리를 저장소에 써서, 머지 안 된 브랜치마다 참조
   없는 루즈 오브젝트가 gc 전까지 쌓인다. `GIT_OBJECT_DIRECTORY=<임시>` + `GIT_ALTERNATE_OBJECT_DIRECTORIES=<저장소 objects>`
   로 새 것은 임시 디렉토리에만 쓰고 바로 지운다. 죽어서 남은 `$TMPDIR/tmux-dev.mt.*` 는 기존 `tmux-dev.*` 1시간 정리가 치운다.
@@ -329,14 +370,20 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
 
 ## 워크트리 위치와 만들기
 
-`git config` 로 둔다(셸과 Claude Code 훅에서도 돌아야 해서 tmux 옵션이 아니다).
+자리와 셋업은 워크트리 도구 `wtr` 의 설정이다 (2026-12-07. `docs/wtr.md` "설정과 파일"). 그 전에는 같은 뜻의
+`tmux-dev.worktree.location` · `root` · `name` · `setup` 이었고(기본 자리 `~/.local/share/tmux-dev/worktrees`, 환경변수
+`TMUX_WORKTREE_MAIN/PATH/BRANCH`), 이제 읽지 않는다. 이미 있는 워크트리는 옮기지 않는다: 읽기는 위치와 무관하다.
 
 | 키 | 뜻 |
 |---|---|
-| `tmux-dev.worktree.location` | `central`(기본, `~/.local/share/tmux-dev/worktrees/<이름>/<브랜치의 / → ->`) 또는 `sibling`(`<저장소>.worktrees/…`) |
-| `tmux-dev.worktree.root` / `name` | central 모음 디렉토리 / 그 안에서의 저장소 이름 (같은 이름의 다른 저장소면 만들 때 거절) |
-| `tmux-dev.worktree.setup` | 새 워크트리 안에서 한 번 실행할 셸 명령 (`TMUX_WORKTREE_MAIN/PATH/BRANCH`) |
-| `tmux-dev.layout` | 기본 레이아웃(저장소 값 → 전역 값). 레이아웃 설정 화면의 alt-enter 로 저장한다 |
+| `wtr.location` | `central`(기본, `~/.local/share/wtr/worktrees/<이름>/<브랜치의 / → ->`) 또는 `sibling`(`<저장소>.worktrees/…`) |
+| `wtr.root` / `wtr.name` | central 모음 디렉토리 / 그 안에서의 저장소 이름 (같은 이름의 다른 저장소면 만들 때 거절) |
+| `wtr.setup` | 새 워크트리 안에서 한 번 실행할 셸 명령 (`WTR_MAIN` · `WTR_PATH` · `WTR_BRANCH`) |
+| `tmux-dev.layout` | 기본 레이아웃(저장소 값 → 전역 값). 레이아웃 설정 화면의 alt-enter 로 저장한다. 이것은 tmux-dev 의 설정이다 |
+
+만드는 것은 `wtr add --porcelain [--base <ref>]` 다. 브랜치가 스택 워크트리에 들어 있으면(어디에도 체크아웃돼 있지 않은데 다른
+워크트리가 품고 있다) 새로 만들지 않고 `--in-stack` 으로 그 워크트리를 받아 그 창을 연다. 확인 목록의 미리보기가 그것을 알린다.
+만들 경로를 미리 보이는 데는 `wtr add -n -q --new-worktree` 를 쓴다.
 
 베이스는 로컬 기본 브랜치(`origin/HEAD` 가 가리키는 이름, 없으면 main → master), 셸에서는 `--base`. 피커에서는 새 브랜치를
 만들 때 확인 목록에서 베이스의 원격 쪽(`origin/main`)을 고를 수 있다 (그 한 번만. 베이스 자체는 그대로다).
@@ -395,18 +442,25 @@ prefix S 와 같다 (session-picker.md "띄우기" 절): `run-shell -b "tmux-dev
     검토했다가 두지 않은 것: 작은 Yes/No 팝업(fzf 는 `--margin` 으로 작게 그릴 수 있지만 뒤에 메인 목록이 비쳐 보이지 않아 얻는
     것이 없다. 같은 틀에 두면 미리보기 자리가 생긴다), alt-enter 는 확인 없이 바로 만들기(친 이름이 이미 있는 브랜치일 때 푸터의
     약속과 결과가 달라진다).
+18. **워크트리의 일은 `wtr` 에 맡긴다 (2026-12-07)**: 위치 규칙, 만들기, 목록, 상태, dirty·서브모듈 검사, 휴지통, 보관을 워크트리
+    도구 `wtr` 로 옮기고 피커는 그것을 이름으로 부른다(`--porcelain` 만 읽는다. source 하지 않는다). 같은 일이 handoff 와 `wtp` 에도
+    따로 구현돼 있었고 기본 자리도 서로 달랐다(`docs/wtr.md` "왜 만드나"). 피커에 남는 것은 화면과 tmux 쪽(윈도우 찾기·열기·패널
+    닫기)이다. `wtr` 가 없으면 대신 하지 않고 멈춘다. 같이 없앤 것: `--path`, `--archived`, `--empty-trash`, Claude 훅
+    (`--hook-create`·`--hook-remove`. claude-code.md), `tmux-dev.worktree.*` 설정, 행 상태 캐시. 자세히는 "정리", "머지 판정",
+    "워크트리 위치와 만들기" 절의 2026-12-07 항목.
 
 ## 구현 구조와 시험
 
-- `libexec/executable_tmux-dev-worktree`: 저장소·경로 규칙, 후보(`rows_worktree`, `rows_dir`), 머지 판정, 화면, 콜백(`--on …`),
-  미리보기, 피커, 실행(`apply_decision`, `open_target`), 정리, Claude Code 훅. 공용은 `lib/picker.sh`, 탐색은 `lib/dirs.sh`,
+- `libexec/executable_tmux-dev-worktree`: `wtr` 를 부르는 곳(`wt_add`, `wt_dir`, `rm_dry`), 후보(`rows_worktree`, `rows_dir`), 화면,
+  콜백(`--on …`), 미리보기, 피커, 실행(`apply_decision`, `open_target`), 정리(`clean_items`). 2026-12-07 전에는 저장소·경로 규칙,
+  머지 판정, Claude Code 훅도 여기 있었다. 공용은 `lib/picker.sh`, 탐색은 `lib/dirs.sh`,
   레이아웃은 `lib/layout.sh`, 윈도우 찾기(패널의 주인)는 `lib/panes.sh`. 키마다 도는 콜백(`change`·`result`·`enter`)과 그것이 쓰는 푸터·모드 함수는 `lib/worktree-events.sh`
   (진입 스크립트 머리의 빠른 길이 이것만 읽고 끝낸다. 아래 2026-11-23).
 - 콜백은 `--on <이벤트>` 로 같은 스크립트를 다시 부른다. 매번 새 프로세스라 문맥을 다시 갖춰야 하는데, 그 문맥은 세 가지다.
   - **피커가 정해 둔 값** (상태 `session`·`base`·`root`·`mode`): `pick` 이 뜰 때 한 번 쓰고 `picker_ctx` 가 읽는다. bash 내장
     `read` 라 프로세스를 띄우지 않는다. 피커가 떠 있는 동안 바뀌지 않는 것만 둔다. `base` 는 브랜치 이름만 고정하고 그 커밋은
     늘 새로 읽는다.
-  - **저장소 문맥** (`repo_try`: `COMMON`·`WT_LIST`·`MAIN`·`NAME`): git 을 여러 번 띄우고 워크트리 수만큼 느려진다. 워크트리
+  - **저장소 문맥** (`repo_try`: `WT_LIST`·`MAIN`. 전에는 `COMMON`·`NAME` 도): git 을 여러 번 띄우고 워크트리 수만큼 느려진다. 워크트리
     목록은 피커가 떠 있는 동안에도 바뀌므로(만들기·정리) 쓸 때마다 새로 읽는다. `in_session_dir` = `picker_ctx` + `repo_try`.
   - **이벤트 값**: fzf 가 주는 환경변수(`FZF_QUERY` 등)와 인자(커서 행).
 - **자주 도는 콜백은 가볍게 (2026-11-22).** `change`(키마다)와 `result`(검색마다)는 `picker_ctx` 만 쓰고 저장소 문맥을 만들지
@@ -437,6 +491,7 @@ prefix S 와 같다 (session-picker.md "띄우기" 절): `run-shell -b "tmux-dev
     `~/.cache/tmux-dev/marks/<브랜치 커밋>-<이름>` 에 "<기준 커밋> <상태>" 로 캐시해서, 워크트리 없는 브랜치는 캐시가 맞으면
     fork 하지 않는다(다시 읽기 4.7초 → 0.6초. 남은 것은 워크트리의 dirty). `+N` 만은 머지된 PR 목록이 새로 왔을 수 있어
     `pr_merged` 를 다시 본다. (2) `--list worktree --marks` 는 `renice -n 10` 으로 돈다(자식 git 도 물려받는다).
+    (2026-12-07: (1)의 행 캐시는 없어졌다. 상태는 `wtr ls --status` 가 내고 캐시는 `git-merged` 의 것뿐이다. "머지 판정" 절.)
   - 키마다 도는 콜백이 스크립트 전체(1700줄 + lib 넷)를 읽느라 23ms 였다(빈 bash 2ms). `change`·`result`·`enter` 와 그것이 쓰는
     함수를 `lib/worktree-events.sh` 로 옮기고, 진입 스크립트 머리에서 common·picker·events 만 읽은 뒤 바로 처리하고 끝낸다
     (bash 는 읽는 대로 실행하므로 `exit` 뒤는 파싱하지 않는다). `change` 7ms, `enter` 37ms → 8ms(저장소 문맥이 필요 없었다:
@@ -452,3 +507,5 @@ prefix S 와 같다 (session-picker.md "띄우기" 절): `run-shell -b "tmux-dev
   콜백의 규칙을 본다. 화면 동작은 위의 격리 서버 시험으로 본다.
   `test/tmux-dev/windows` 는 다른 소켓의 실제 tmux 서버와 버리는 저장소로 윈도우 찾기와 정리가 닫는 패널을 본다
   (fzf 없이 셸 호출과 `--cleanup-job` 으로. 피커 패널이 필요한 항목만 가짜 fzf 로 런처를 돌린다).
+  두 테스트 모두 저장소의 `wtr`·`git-merged`·`git-shelf` 를 임시 `bin/` 의 래퍼로 PATH 앞에 둔다(이름으로 부르는 계약 그대로).
+  `run` 의 `wtr` 래퍼는 호출을 기록해서, 자주 도는 콜백이 git·tmux 와 함께 `wtr` 도 띄우지 않는지 본다.

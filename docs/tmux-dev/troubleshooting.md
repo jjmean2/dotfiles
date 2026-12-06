@@ -31,6 +31,7 @@
 | 메시지 | 원인 | 해결 |
 |---|---|---|
 | `fd is required` | fd 가 설치되지 않았다 | `brew install fd` (데비안·우분투는 `apt install fd-find`) |
+| `wtr is not on PATH` | 워크트리 도구 `wtr` 가 없다 (`prefix W`) | `chezmoi apply` 로 `~/.jongwan/bin/wtr` 를 설치한다. `git-merged`, `git-shelf` 도 같은 자리에 있어야 한다 |
 | modal 관련 메시지 | 그 윈도우에 이미 modal 패널(다른 피커)이 떠 있다 | 떠 있는 피커를 `esc` 로 닫는다 |
 | `unknown command: new-pane` 등 | tmux 가 3.8 보다 오래됐다 | tmux 를 올린다 (`tmux -V` 로 확인) |
 
@@ -84,7 +85,9 @@ rm .git/worktrees/<이름>/index.lock            # 메인 체크아웃이면 .gi
 | 메시지·증상 | 원인 | 해결 |
 |---|---|---|
 | 벨과 함께 거절 | 메인 체크아웃, 베이스 브랜치, 원격 브랜치, locked 워크트리 | 정상 동작이다. 원격 브랜치는 GitHub 등에서 지운다 |
-| `dirty N` 과 함께 실패 | 커밋하지 않은 변경이 있다 | 그 워크트리에서 커밋하거나 `git stash`, `git restore` 후 다시 한다 |
+| `uncommitted change(s)` 로 거절 | 커밋하지 않은 변경이 있다 | 그 워크트리에서 커밋하거나 `git stash`, `git restore` 후 다시 한다 |
+| 서브모듈의 `unpushed commit(s)` 등으로 거절 | 서브모듈에만 있는 커밋·stash·변경이 워크트리와 함께 사라진다 | 서브모듈에서 푸시하거나 치운 뒤 다시 한다 |
+| 무엇이 막는지 모르겠다 | – | `wtr status <브랜치나 경로>` 에 정리를 막는 이유가 나온다. `wtr rm -n <브랜치>` 는 지우지 않고 될 일만 보여 준다 |
 | `this window closes when you leave the picker` | 정리하는 윈도우 안에서 피커를 띄웠다 | 정상 동작이다. 피커를 닫으면 윈도우도 닫힌다 |
 | 정리한 브랜치가 필요하다 | – | [지운 브랜치 되살리기](how-to.md#지운-브랜치-되살리기) |
 
@@ -125,7 +128,7 @@ git config --unset tmux-dev.layout    # 지우기
 | 증상 | 원인 | 해결 |
 |---|---|---|
 | 빈 셸 | `tmux-dev.dev` 가 없고 `package.json` 에 `scripts.dev` 도 없다 | `git config tmux-dev.dev '<명령>'` |
-| 실행 후 바로 실패 | 새 워크트리에 의존성이 없다 (`node_modules` 등) | `git config tmux-dev.worktree.setup 'pnpm install'` |
+| 실행 후 바로 실패 | 새 워크트리에 의존성이 없다 (`node_modules` 등) | `git config wtr.setup 'pnpm install'` |
 | 포트 충돌 | 여러 워크트리에서 동시에 켰다 | Vite·Next 는 다음 빈 포트로 비켜 간다. 다른 도구는 포트를 직접 지정한다 |
 
 ## 피커가 느리다
@@ -152,7 +155,7 @@ time tmux-dev project --list dir  | wc -l
 
 ### `prefix W` 의 마커(dirty)가 늦게 뜬다
 
-마커는 워크트리마다 `git status` 를 돈다. 워크트리가 많고 저장소가 크면 그 저장소에 git 의 파일 감시를 켠다
+마커는 워크트리마다 `git status` 를 돈다 (`wtr ls --status`). 워크트리가 많고 저장소가 크면 그 저장소에 git 의 파일 감시를 켠다
 (설정은 저장소 공용이라 모든 워크트리에 적용된다).
 
 ```sh
@@ -185,7 +188,10 @@ tmux-dev 는 새 세션·윈도우의 셸을 프로젝트(워크트리) 디렉�
 |---|---|
 | `tmux-dev project --list repo` | `prefix S` 저장소 모드의 후보 |
 | `tmux-dev worktree --list worktree --marks` | `prefix W` 후보와 마커 |
-| `tmux-dev worktree --path <브랜치>` | 워크트리가 만들어질 경로 |
+| `wtr ls -a --status` | 피커가 받는 목록과 상태 그대로 (`--porcelain` 이면 칸으로) |
+| `wtr status <브랜치나 경로>` | 그 행의 미리보기와 정리 판정이 쓰는 값 (머지 상태, 업스트림, 정리를 막는 이유) |
+| `wtr add -n <브랜치>` | 워크트리가 만들어질 경로 |
+| `wtr info` | 워크트리의 자리·셋업 설정과 그 출처 |
 | `tmux-dev project --layouts` | 쓸 수 있는 레이아웃 (개인 레이아웃 포함) |
 | `tmux show -gv @tmux-dev-layout` | 전역 기본 레이아웃 (비어 있으면 `plain`) |
 | `tmux display -p '#{session_path}'` | 지금 세션의 세션 디렉토리 |

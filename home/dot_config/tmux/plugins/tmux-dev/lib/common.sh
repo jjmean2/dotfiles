@@ -3,14 +3,11 @@
 # 파일 위치는 XDG 세 디렉토리에 종류별로 1:1 대응한다. 환경변수로 바꿀 수 있다 (테스트용).
 #   설정   $XDG_CONFIG_HOME/tmux-dev/ignore            디렉토리 탐색에서 뺄 경로 (gitignore 문법, 머신별. lib/dirs.sh)
 #   상태   $XDG_STATE_HOME/tmux-dev/history            prefix S 피커로 고른 곳 (최근 순)
-#   데이터 $XDG_DATA_HOME/tmux-dev/worktrees/<저장소>/<브랜치>   tmux-dev worktree 가 만드는 워크트리
-#   캐시   $XDG_CACHE_HOME/tmux-dev/marks/   워크트리 피커 행의 브랜치 상태 (지워도 다시 계산된다).
-#          머지 판정의 캐시는 git-merged 의 것이다 ($XDG_CACHE_HOME/git-merged/, ~/.jongwan/bin/git-merged 머리말)
-# 워크트리는 저장소에서 파생된 체크아웃이고 영속적인 것은 브랜치라, 도구가 관장하는 데이터 자리에 둔다.
-# 저장소별로 바꾸려면 git config tmux-dev.worktree.root (tmux-dev worktree --help).
+#   캐시   $XDG_CACHE_HOME/tmux-dev/scan/              디렉토리 탐색 결과 (@tmux-dev-scan-cache 가 on 일 때. lib/dirs.sh. 지워도 된다)
+# 워크트리는 tmux-dev 가 만들지 않는다: 워크트리 도구 wtr 가 자기 자리에 만든다 ($XDG_DATA_HOME/wtr/worktrees/<저장소>/<브랜치>.
+# git config wtr.root · wtr.location. 저장소의 docs/wtr.md). 머지 판정의 캐시는 git-merged 의 것이다 ($XDG_CACHE_HOME/git-merged/).
 TMUX_DEV_IGNORE="${TMUX_DEV_IGNORE:-${XDG_CONFIG_HOME:-$HOME/.config}/tmux-dev/ignore}"
 TMUX_DEV_HISTORY="${TMUX_DEV_HISTORY:-${XDG_STATE_HOME:-$HOME/.local/state}/tmux-dev/history}"
-TMUX_DEV_WORKTREES="${TMUX_DEV_WORKTREES:-${XDG_DATA_HOME:-$HOME/.local/share}/tmux-dev/worktrees}"
 TMUX_DEV_CACHE="${TMUX_DEV_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/tmux-dev}"
 # 새 윈도우의 레이아웃 (lib/layout.sh). 진입 스크립트가 @tmux-dev-layout 을 환경변수로 넘긴다.
 TMUX_DEV_LAYOUT="${TMUX_DEV_LAYOUT:-plain}"

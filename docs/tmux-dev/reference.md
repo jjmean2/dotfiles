@@ -171,14 +171,21 @@ tmux-dev help
 | `--layout <이름>` | 새 윈도우의 레이아웃 |
 | `--layouts` | 레이아웃 목록 출력 |
 | `-t <세션>` | 윈도우를 만들 세션. 기본: 지금 클라이언트의 세션 |
-| `--path <브랜치>` | 그 브랜치의 워크트리가 만들어질 경로만 출력 |
 | `--list [worktree\|subdirectory\|directory] [--marks]` | 후보 목록만 출력 (디버그) |
-| `--archived` | 보관된 브랜치 목록 |
-| `--hook-create` | Claude Code `WorktreeCreate` 훅. stdin JSON 으로 워크트리를 만들고 경로를 출력 |
-| `--hook-remove` | Claude Code `WorktreeRemove` 훅. 워크트리를 지우고, 머지된 브랜치만 보관 후 삭제 |
 | `--help` | 도움말 |
 
 tmux 밖에서 실행하면 윈도우를 만들지 않고 워크트리만 만든 뒤 경로를 출력한다.
+
+워크트리를 만들고 지우는 것은 워크트리 도구 `wtr` 가 하고(`~/.jongwan/bin/wtr`. [`docs/wtr.md`](../wtr.md)), 브랜치 보관은
+`git shelf` 가 한다. `tmux-dev worktree` 는 그것을 이름으로 부른다: PATH 에 없으면 `wtr is not on PATH` 로 멈춘다.
+윈도우와 상관없는 일은 그 명령을 직접 쓴다. 예전의 `--path` · `--archived` · `--hook-create` · `--hook-remove` 는 없어졌다.
+
+| 하려는 것 | 명령 |
+|---|---|
+| 워크트리가 만들어질 경로 보기 | `wtr add -n <브랜치>` |
+| 워크트리·브랜치 목록과 상태 | `wtr ls -a --status` (하나를 자세히: `wtr status <브랜치>`) |
+| 창 없이 워크트리만 만들기 / 지우기 | `wtr add <브랜치>` / `wtr rm <브랜치>` |
+| 보관한 브랜치 목록 / 되살리기 | `git shelf ls` / `git shelf restore <브랜치>` |
 
 ### tmux-dev open
 
@@ -209,10 +216,16 @@ tmux.conf 에서 `run-shell .../tmux-dev.tmux` 줄 **앞에** 둔다.
 |---|---|---|
 | `tmux-dev.layout` | (없음) | 기본 레이아웃. 저장소 값이 전역(`--global`) 값보다, 전역 값이 tmux 옵션 `@tmux-dev-layout` 보다 앞선다. 피커의 레이아웃 설정 화면이 쓰는 자리다 |
 | `tmux-dev.dev` | (없음) | dev 서버 패널에서 실행할 명령 |
-| `tmux-dev.worktree.location` | `central` | `central` 또는 `sibling` |
-| `tmux-dev.worktree.root` | `$XDG_DATA_HOME/tmux-dev/worktrees` | `central` 의 모음 디렉토리 |
-| `tmux-dev.worktree.name` | 메인 체크아웃의 디렉토리 이름 | 모음 안에서 이 저장소가 쓰는 이름 |
-| `tmux-dev.worktree.setup` | (없음) | 새 워크트리 안에서 한 번 실행할 셸 명령 |
+
+워크트리의 자리와 셋업 명령은 tmux-dev 가 아니라 `wtr` 의 설정이다 (`wtr info` 로 본다. 자세히: [`docs/wtr.md`](../wtr.md)의 "설정과 파일").
+예전의 `tmux-dev.worktree.*` 는 읽지 않는다. 남아 있으면 `wtr info` 가 알린다.
+
+| 키 | 기본값 | 뜻 |
+|---|---|---|
+| `wtr.location` | `central` | `central` 또는 `sibling` |
+| `wtr.root` | `$XDG_DATA_HOME/wtr/worktrees` | `central` 의 모음 디렉토리 |
+| `wtr.name` | 메인 체크아웃의 디렉토리 이름 | 모음 안에서 이 저장소가 쓰는 이름 |
+| `wtr.setup` | (없음) | 새 워크트리 안에서 한 번 실행할 셸 명령 |
 
 워크트리 경로 규칙:
 
@@ -221,7 +234,10 @@ tmux.conf 에서 `run-shell .../tmux-dev.tmux` 줄 **앞에** 둔다.
 | `central` | `<root>/<name>/<브랜치의 / 를 - 로>` |
 | `sibling` | `<저장소 부모>/<name>.worktrees/<브랜치의 / 를 - 로>` |
 
-`tmux-dev.worktree.setup` 이 받는 환경 변수: `TMUX_WORKTREE_MAIN`, `TMUX_WORKTREE_PATH`, `TMUX_WORKTREE_BRANCH`.
+`wtr.setup` 이 받는 환경 변수: `WTR_MAIN`, `WTR_PATH`, `WTR_BRANCH`.
+
+규칙은 새로 만들 때만 쓰인다. 이미 있는 워크트리는 어디에 있든(예전 자리 `~/.local/share/tmux-dev/worktrees`, Claude Code 의
+`.claude/worktrees`, 손으로 만든 것) 목록에 나오고 열리고 정리된다.
 
 ### 환경 변수
 
@@ -233,8 +249,7 @@ tmux.conf 에서 `run-shell .../tmux-dev.tmux` 줄 **앞에** 둔다.
 | `TMUX_DEV_SCAN_ROOT` | `$HOME` | 디렉토리 탐색 시작점 |
 | `TMUX_DEV_IGNORE` | `$XDG_CONFIG_HOME/tmux-dev/ignore` | 탐색 제외 파일 |
 | `TMUX_DEV_HISTORY` | `$XDG_STATE_HOME/tmux-dev/history` | `prefix S` 최근 기록 |
-| `TMUX_DEV_WORKTREES` | `$XDG_DATA_HOME/tmux-dev/worktrees` | 워크트리 모음 디렉토리 |
-| `TMUX_DEV_CACHE` | `$XDG_CACHE_HOME/tmux-dev` | 머지 판정 캐시 |
+| `TMUX_DEV_CACHE` | `$XDG_CACHE_HOME/tmux-dev` | 홈 탐색 결과 캐시 (`@tmux-dev-scan-cache`) |
 
 ---
 
@@ -288,9 +303,9 @@ XDG 기본 디렉토리를 종류별로 쓴다.
 | 상태 | `~/.local/state/tmux-dev/history` | `prefix S` 로 고른 곳 (최근 순, 500줄) | 안 함 |
 | 상태 | `~/.local/state/tmux-dev/windows` | `prefix W` 로 연 디렉토리 | 안 함 |
 | 상태 | `~/.local/state/tmux-dev/parents` | 위치 목록으로 무언가를 만든 곳 | 안 함 |
-| 데이터 | `~/.local/share/tmux-dev/worktrees/<저장소>/<브랜치>` | 워크트리 (`central`) | 안 함 |
+| 데이터 | `~/.local/share/wtr/worktrees/<저장소>/<브랜치>` | 워크트리 (`central`). `wtr` 의 자리다 | 안 함 |
 | 캐시 | `~/.cache/git-merged/{merged,index,prs}/` | 머지 판정 결과, main 쪽 patch-id 인덱스(저장소·베이스당 파일 하나), 머지된 GitHub PR 목록(저장소당 파일 하나). `git-merged` 의 것이다. 지워도 다시 계산한다 | 안 함 |
-| 캐시 | `~/.cache/tmux-dev/marks/` | 워크트리 피커 행의 브랜치 상태. 지워도 다시 계산한다 | 안 함 |
+| 캐시 | `~/.cache/tmux-dev/scan/` | 홈 탐색 결과 (`@tmux-dev-scan-cache` 가 `on` 일 때). 지워도 된다 | 안 함 |
 
 저장소 안 소스 위치:
 

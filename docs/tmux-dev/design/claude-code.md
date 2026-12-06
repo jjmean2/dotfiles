@@ -13,7 +13,7 @@
 3. 머지는 GitHub 버튼이나 `gh pr merge --rebase`. 원격 브랜치 삭제는 GitHub 의 자동 삭제에 맡긴다
    (`--delete-branch` 는 워크트리에 체크아웃된 로컬 브랜치를 지우려다 실패한다).
 4. `prefix W` 에서 그 행에 ctrl-x, 겹쳐 뜬 정리 목록의 `clean up` 에서 Enter. 그 워크트리 안의 패널 닫기, 워크트리 제거, 브랜치는 `refs/archive/<날짜>/<브랜치>`
-   (같은 날 같은 이름이 있으면 `-2`, `-3`)에 보관한 뒤 삭제. 머지 안 된 브랜치면 `keep branch` 가 맨 위에 오므로 한 칸 내려 고른다. 푸터에 보관 ref 와 복구
+   에 보관한 뒤 삭제 (`git shelf`. `git shelf restore <브랜치>` 로 되살린다). 머지 안 된 브랜치면 `keep branch` 가 맨 위에 오므로 한 칸 내려 고른다. 푸터에 보관 ref 와 복구
    명령이 나오고 피커는 열린 채로 남는다.
    머지 판정은 로컬 main 이 origin 보다 뒤처져 있으면 origin/main 으로 하고, 피커가 뜰 때 백그라운드로 fetch 하므로
    PR 로 머지한 뒤 pull 하지 않아도 `merged` 로 보인다. 로컬에서 머지했어도 같은 ctrl-x 다. ff·rebase·merge commit·squash
@@ -31,43 +31,30 @@
 ## 워크트리
 - 이 머신의 저장소는 메인 체크아웃에서 직접 작업하지 않는다. 메인은 기본 브랜치와 동기화만 한다.
 - 이미 git 워크트리 안에서 시작했으면 그 안에서만 작업하고, 새 워크트리를 만들지 않는다.
-- 워크트리가 필요하면 EnterWorktree 를 쓴다 (WorktreeCreate 훅이 tmux-dev 로 만들어 준다). git worktree add 를 직접 치지 않는다.
+- 워크트리가 필요하면 EnterWorktree 를 쓴다. git worktree add 를 직접 치지 않는다.
 - 작업 브랜치 이름은 짧은 kebab-case 로, 접두어 없이. 베이스는 로컬 main.
 - 머지 방식은 저장소 관례를 따르고, 없으면 rebase (스택이면 squash). 머지 뒤 정리는 사람이 prefix W 의 ctrl-x 로 한다.
 ```
 
-## 에이전트가 만드는 워크트리도 같은 자리에: WorktreeCreate / WorktreeRemove 훅
+## 에이전트가 만드는 워크트리
 
-Claude Code 의 `WorktreeCreate` 훅은 `claude -w`, EnterWorktree, 백그라운드 세션(`--bg`), 격리 서브에이전트가 워크트리를
-만들 때 발화하고 **기본 `git worktree add` 를 통째로 대체**한다. 훅을 `tmux-dev worktree --hook-create` 로 두면 에이전트가
-만드는 워크트리도 사람이 만든 것과 같은 위치(`~/.local/share/tmux-dev/worktrees/<저장소>/<브랜치>`), 같은 이름
-(`worktree-` 접두어 없음), 같은 베이스(로컬 main), 같은 셋업 훅(`tmux-dev.worktree.setup`)을 탄다. 피커는 그 모두를 한 목록에
-보여 준다. `WorktreeRemove` 는 Claude 가 워크트리를 지우기로 한 뒤 불린다. 사용자가 종료 때 "지우기" 를 고른 경우와,
-깨끗한 무명 워크트리가 세션 종료로 자동 정리되는 경우 둘 다다. 그래서 워크트리는 강제로 지우되 브랜치는 **main 에 모두
-들어 있을 때만** 보관 → 삭제하고, 머지 안 된 커밋이 있는 브랜치는 남긴다(피커에 `[ahead n]` 행으로 뜨고 ctrl-x 가 확인을
-거쳐 정리한다). tmux 윈도우는 건드리지 않는다(사람의 셸이 거기 있을 수 있다).
+`claude -w`, EnterWorktree, 백그라운드 세션(`--bg`), 격리 서브에이전트가 만드는 워크트리는 Claude Code 가 자기 자리에 만든다
+(`<저장소>/.claude/worktrees/<이름>`, 브랜치 `worktree-<이름>`). 피커는 워크트리를 git 에서 읽으므로(`wtr ls`) 이것들도 사람이 만든
+것과 같은 목록에 나오고(위치 칸에 `claude:<이름>`), 같은 방법으로 열고 정리한다. 격리 서브에이전트의 임시 워크트리처럼 Claude 가
+지우지 않고 남긴 것은 피커의 `merged`·`missing` 마커와 ctrl-x 가 청소 수단이다.
 
-`~/.claude/settings.json` 의 `hooks` 에 추가 (이 파일은 dotfiles 밖이다):
+워크트리를 `wtr` 의 자리에 두려면 워크트리를 먼저 만들고 그 안에서 에이전트를 띄운다 (위 "기본 흐름", 아래 handoff).
 
-```json
-{
-  "hooks": {
-    "WorktreeCreate": [
-      { "hooks": [ { "type": "command", "command": "$HOME/.config/tmux/plugins/tmux-dev/bin/tmux-dev worktree --hook-create" } ] }
-    ],
-    "WorktreeRemove": [
-      { "hooks": [ { "type": "command", "command": "$HOME/.config/tmux/plugins/tmux-dev/bin/tmux-dev worktree --hook-remove" } ] }
-    ]
-  }
-}
-```
+**훅은 없앴다 (2026-12-07).** 전에는 `WorktreeCreate` / `WorktreeRemove` 훅에 `tmux-dev worktree --hook-create` / `--hook-remove` 를
+걸어, 에이전트가 만드는 워크트리도 tmux-dev 의 자리·이름·베이스·셋업을 타게 할 수 있었다 (`WorktreeCreate` 훅은 기본
+`git worktree add` 를 통째로 대체한다. 2026-11-05 실측: 훅이 저장소 밖 경로를 돌려줘도 `claude -p -w <이름>` 은 승인 요구 없이 그
+워크트리에서 돈다). 워크트리 만들기·지우기가 `wtr` 로 옮겨 가면서 이 연결을 tmux-dev 에 둘 이유가 없어졌고, 다시 만들지도 않았다:
+읽기(목록·찾기·상태)가 위치와 무관해서 Claude 의 워크트리가 `wtr` 를 거치지 않아도 잃는 것이 없다 (`docs/wtr.md` "정한 것").
+`~/.claude/settings.json` 에 그 훅이 남아 있으면 지운다 (남아 있으면 `unknown option` 으로 실패해 워크트리가 만들어지지 않는다).
+필요해지면 jw 플러그인에 얇은 연결(훅의 JSON 을 읽어 `wtr add` · `wtr rm` 을 부른다)로 둔다.
 
-확인된 것(2026-11-05 실측): 훅이 저장소 밖 경로를 돌려줘도 `claude -p -w <이름>` 은 승인 요구 없이 그 워크트리에서
-세션을 돈다. 알아 둘 것:
-- 격리 서브에이전트의 임시 워크트리도 이 훅으로 중앙 디렉토리에 생기지만 `WorktreeRemove` 는 그들에겐 발화하지 않는다.
-  피커의 `merged`·`prunable` 마커와 ctrl-x 가 청소 수단이다.
-- 훅이 만든 브랜치는 Claude 가 지우지 않는다. 삭제는 `--hook-remove` 또는 ctrl-x 가 한다(둘 다 보관 먼저).
-- Bash 로 직접 친 `git worktree add` 에는 훅이 발화하지 않는다. 그래서 위 지침에 "직접 치지 않는다" 가 있다.
+알아 둘 것: Bash 로 직접 친 `git worktree add` 로 만든 것도 목록에는 나온다. 다만 자리와 셋업 규칙을 타지 않으므로 위 지침에
+"직접 치지 않는다" 가 있다.
 
 ## 메인에서 설계하다가 넘기기: jw 플러그인의 handoff
 
@@ -82,8 +69,8 @@ dotfiles 저장소의 `claude-plugins/jw/README.md` 참고 (이 파일은 홈에
 
 ## 백그라운드 변형
 
-폰이나 다른 세션에서 `claude --bg -w <이름> -p "..."`. 훅이 중앙 위치에 워크트리를 만들고 세션이 거기서 돈다.
-나중에 `prefix W` → 그 행에 Enter 로 윈도우를 열고, 셸에서 `claude attach <id>`. 끝나면 ctrl-x.
+폰이나 다른 세션에서 `claude --bg -w <이름> -p "..."`. Claude 가 `.claude/worktrees/<이름>` 에 워크트리를 만들고 세션이 거기서 돈다.
+나중에 `prefix W` → 그 행(`claude:<이름>`)에 Enter 로 윈도우를 열고, 셸에서 `claude attach <id>`. 끝나면 ctrl-x.
 
 ## 스택(gh stack)
 

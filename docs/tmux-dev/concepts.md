@@ -10,7 +10,7 @@ tmux 는 세션 → 윈도우 → 패널의 세 층을 가진다. tmux-dev 는 �
 ```
 tmux 세션 "dotfiles"   = 프로젝트   ~/dev/jwlee/dotfiles          ← prefix S
  ├─ 윈도우 "main"      = 워크트리   ~/dev/jwlee/dotfiles (메인)   ← prefix W
- ├─ 윈도우 "feat-a"    = 워크트리   ~/.local/share/tmux-dev/worktrees/dotfiles/feat-a
+ ├─ 윈도우 "feat-a"    = 워크트리   ~/.local/share/wtr/worktrees/dotfiles/feat-a
  │   └─ 패널           = 역할       셸 (레이아웃이 정한다)
  └─ 윈도우 "notes"     = 디렉토리   ~/notes
 ```
@@ -39,8 +39,13 @@ tmux 세션 "dotfiles"   = 프로젝트   ~/dev/jwlee/dotfiles          ← pref
 `prefix W` 의 `worktree` 모드는 브랜치 하나를 워크트리 하나와 윈도우 하나에 묶는다. 브랜치마다 체크아웃이 따로 있으므로
 브랜치를 바꾸려고 작업을 stash 할 필요가 없고, 여러 브랜치에서 에이전트나 dev 서버를 동시에 돌릴 수 있다.
 
-워크트리는 기본으로 저장소 밖 `~/.local/share/tmux-dev/worktrees/` 에 모인다. 워크트리는 저장소에서 파생된 체크아웃이고
+워크트리는 기본으로 저장소 밖 `~/.local/share/wtr/worktrees/` 에 모인다. 워크트리는 저장소에서 파생된 체크아웃이고
 오래 남는 것은 브랜치이므로, 도구가 관리하는 데이터 위치에 둔다. 이 위치는 눈에 잘 띄지 않으므로 정리는 피커의 `ctrl-x` 로 한다.
+
+워크트리를 만들고 지우는 일, 목록과 상태를 읽는 일은 tmux-dev 가 직접 하지 않고 워크트리 도구 `wtr` 에 맡긴다
+([`docs/wtr.md`](../wtr.md)). tmux-dev 에 남는 것은 피커(화면)와 tmux 쪽(윈도우 찾기·열기·패널 닫기)이다. 그래서 셸의 `wtr`,
+handoff 처럼 다른 길로 만든 워크트리도 같은 자리에 생기고, 피커는 어디에 있는 워크트리든(Claude Code 의 `.claude/worktrees` 포함)
+같은 목록에 보여 준다.
 
 "이 워크트리의 윈도우가 이미 열려 있는가" 는 패널의 경로로 판정한다. tmux 는 패널마다 시작 경로(`pane_start_path`)와
 현재 경로(`pane_current_path`)를 들고 있다.
@@ -119,12 +124,15 @@ tmux 세션 "dotfiles"   = 프로젝트   ~/dev/jwlee/dotfiles          ← pref
 둘 다를 담으므로 "로컬 main 또는 origin/main 에 들어 있으면 머지됨" 을 한 번의 계산으로 얻는다. 피커가 뜰 때 백그라운드에서
 `git fetch --prune origin` 을 하고, 원격 ref 가 바뀌었으면 목록을 다시 읽는다. 그래서 GitHub 에서 PR 을 머지한 직후에도 pull 없이 `merged` 가 보인다.
 
-판정은 행마다 git 을 여러 번 돌려 비싸다. 그래서 마커 없는 목록을 먼저 띄우고 마커는 뒤에서 얹으며, 결과는
-`~/.cache/git-merged/` 에 커밋 해시 기준으로 캐시한다.
+판정은 비싸다 (워크트리마다 `git status`, 브랜치마다 머지 판정). 그래서 마커 없는 목록을 먼저 띄우고 마커는 뒤에서 얹으며,
+판정 결과는 `~/.cache/git-merged/` 에 커밋 해시 기준으로 캐시한다.
 
-**터미널에서 직접.** 판정은 독립 명령 `git-merged` (`~/.jongwan/bin`)가 하고 피커는 그것을 쓴다. 그래서 같은 답을 셸에서 볼 수 있다.
+**터미널에서 직접.** 피커는 목록과 상태를 `wtr ls --status` 에서 받고, `wtr` 는 판정을 독립 명령 `git-merged` (`~/.jongwan/bin`)에
+묻는다. 그래서 같은 답을 셸에서 볼 수 있다.
 
 ```sh
+wtr ls -a --status           # 피커의 목록 그대로: 워크트리 · 브랜치 · 원격, 상태 칸까지
+wtr status feat              # 하나를 자세히 (머지 상태, 업스트림, 정리할 수 있는지)
 git merged feat              # 한 줄: merged(방법) 또는 +N. 종료 코드 0 = 머지됨, 1 = 아님
 git merged --explain feat    # 다섯 방법을 모두 돌려 각각의 결과와 이유
 git merged --all             # 로컬 브랜치 전부
@@ -135,15 +143,19 @@ git merged -q feat && git branch -D feat
 
 ## 정리는 되돌릴 수 있게
 
-`clean up` 은 브랜치를 지우기 전에 항상 `refs/archive/<날짜>/<브랜치>` 에 보관한다. 이 ref 는 `refs/heads` 밖이라 브랜치 목록에는
-나오지 않지만 git 이 커밋을 지우지 않고 남긴다. 그래서 머지되지 않은 브랜치도 부담 없이 정리하고 필요하면 되살린다.
+`clean up` 은 브랜치를 지우기 전에 항상 `refs/archive/<날짜>/<브랜치>` 에 보관한다 (`git shelf`). 이 ref 는 `refs/heads` 밖이라
+브랜치 목록에는 나오지 않지만 git 이 커밋을 지우지 않고 남긴다. 그래서 머지되지 않은 브랜치도 부담 없이 정리하고 필요하면
+되살린다 (`git shelf restore <브랜치>`).
 
 정리 순서는 패널 닫기 → 워크트리 제거 → 보관 → 브랜치 삭제다. 패널을 먼저 닫아 그 안의 셸, nvim, 에이전트를 먼저 끝낸다.
 닫는 것은 그 워크트리가 주인인 패널이다. 어떻게 연 윈도우든 가리지 않고, 한 윈도우에 다른 곳의 패널이 섞여 있으면 그 패널과
 윈도우는 남는다. 정리 목록의 미리보기가 닫을 윈도우·패널과 거기서 도는 프로그램을 보여 준다. 범위는 지금 세션이다.
 
 워크트리 제거는 빠르게 보이도록 두 단계로 한다. 먼저 같은 파일시스템의 `.trash/` 로 `git worktree move` 해서(이름 바꾸기라 즉시 끝난다)
-목록과 원래 경로를 바로 비우고, 실제 삭제는 그 뒤에 한다. 중간에 끊겨 남은 것은 다음에 피커가 뜰 때 마저 지운다.
+목록과 원래 경로를 바로 비우고, 실제 삭제는 그 뒤에 한다 (`wtr rm --defer`, `wtr gc`). 중간에 끊겨 남은 것은 다음에 피커가 뜰 때 마저 지운다.
+
+지우기 전의 검사도 `wtr` 의 것이다: 메인 체크아웃·베이스 브랜치·locked 는 하지 않고, 커밋하지 않은 변경이나 서브모듈에만 있는
+커밋이 있으면 거절한다. 피커는 강제로 지우지 않는다. 강제가 필요하면 셸에서 `wtr rm --force` 를 직접 쓴다.
 
 ## 피커는 modal floating pane 이다
 
