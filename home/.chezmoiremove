@@ -53,3 +53,8 @@
 .fasd-init-zsh
 .fasd-init-bash
 .fasd-init-posix-shell
+
+# wtp → wtr (2026-12-06). 워크트리 경로만 찾던 wtp 를 워크트리 도구 wtr 가 대신한다 (docs/wtr.md).
+# wcd 는 rc.d/wtr.sh 가 정의한다. 남은 rc.d/wtp.sh 는 wtp 가 없어 아무 일도 하지 않지만 낡은 파일이라 지운다.
+.jongwan/bin/wtp
+.config/shell/rc.d/wtp.sh
