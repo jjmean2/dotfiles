@@ -149,11 +149,13 @@
 
 ### 지운 브랜치 되살리기
 
-`clean up` 은 브랜치를 지우기 전에 항상 `refs/archive/<날짜>/<브랜치>` 에 보관한다. 같은 날 같은 이름이 있으면 `-2`, `-3` 이 붙는다.
+`clean up` 은 브랜치를 지우기 전에 항상 보관한다 (`git shelf`. `refs/archive/<날짜>/<브랜치>`). 같은 날 같은 브랜치를 또
+보관하면 날짜에 번호가 붙는다 (`2026-12-07.2/feat-x`). 정리 결과에도 복구 명령이 나온다.
 
 ```sh
-tmux-dev worktree --archived                                 # 보관 목록
-git branch feat-x refs/archive/2026-11-09/feat-x             # 브랜치 복구
+git shelf ls                             # 보관 목록 (최근에 보관한 것부터)
+git shelf restore feat-x                 # 가장 최근에 보관한 feat-x 를 브랜치로 되살린다 (그 보관은 지워진다)
+git shelf restore 2026-12-07/feat-x      # 어느 것인지 짚어서
 ```
 
 복구한 브랜치는 `prefix W` 목록에 다시 나온다. 그 행에서 `enter` 로 워크트리를 다시 만든다.
@@ -294,44 +296,50 @@ git config tmux-dev.dev 'make serve'
 
 ## 워크트리 위치와 초기 설정 바꾸기
 
-워크트리 설정은 tmux 옵션이 아니라 git config 에 둔다. 셸과 Claude Code 훅처럼 tmux 밖에서도 같은 규칙을 써야 하기 때문이다.
-`--global` 로 두면 모든 저장소에, 저장소 안에서 두면 그 저장소에만 적용된다.
+워크트리의 자리와 초기 명령은 tmux-dev 의 설정이 아니라 워크트리 도구 `wtr` 의 설정이다 (git config `wtr.*`.
+[`docs/wtr.md`](../wtr.md)). 피커가 만드는 워크트리도, 셸의 `wtr add` 나 handoff 가 만드는 워크트리도 같은 규칙을 쓴다.
+`--global` 로 두면 모든 저장소에, 저장소 안에서 두면 그 저장소에만 적용된다. 지금 값은 `wtr info` 로 본다.
 
 ### 위치 바꾸기
 
 기본(`central`)은 한곳에 모은다. `sibling` 은 저장소 옆에 둔다.
 
 ```sh
-# central (기본): ~/.local/share/tmux-dev/worktrees/<저장소>/<브랜치의 / 를 - 로>
-git config tmux-dev.worktree.location central
-git config tmux-dev.worktree.root ~/worktrees      # 모음 디렉토리 바꾸기
-git config tmux-dev.worktree.name my-app           # 모음 안에서 쓸 저장소 이름
+# central (기본): ~/.local/share/wtr/worktrees/<저장소>/<브랜치의 / 를 - 로>
+git config wtr.location central
+git config wtr.root ~/worktrees      # 모음 디렉토리 바꾸기
+git config wtr.name my-app           # 모음 안에서 쓸 저장소 이름
 
 # sibling: <저장소 부모>/<저장소>.worktrees/<브랜치>
-git config tmux-dev.worktree.location sibling
+git config wtr.location sibling
 ```
 
 새 워크트리가 만들어질 경로를 미리 보려면:
 
 ```sh
-tmux-dev worktree --path feat/login
+wtr add -n feat/login
 ```
+
+규칙은 새로 만들 때만 쓰인다. 이미 있는 워크트리는 옮기지 않고, 어디에 있든 목록에 나온다.
+
+> **참고:** 예전 설정 `tmux-dev.worktree.*` 는 읽지 않는다 (남아 있으면 `wtr info` 가 알린다). 같은 값을 `wtr.*` 로 옮긴다.
+> 예전 자리(`~/.local/share/tmux-dev/worktrees`)에 만들어 둔 워크트리는 그대로 쓰인다.
 
 ### 새 워크트리에서 초기 명령 실행하기
 
-`tmux-dev.worktree.setup` 은 새 워크트리를 만든 직후 그 안에서 한 번 실행된다.
+`wtr.setup` 은 새 워크트리를 만든 직후 그 안에서 한 번 실행된다.
 
 ```sh
-git config tmux-dev.worktree.setup 'cp "$TMUX_WORKTREE_MAIN/.env" . && pnpm install'
+git config wtr.setup 'cp "$WTR_MAIN/.env" . && pnpm install'
 ```
 
 명령은 다음 환경 변수를 받는다.
 
 | 변수 | 값 |
 |---|---|
-| `TMUX_WORKTREE_MAIN` | 메인 체크아웃 경로 |
-| `TMUX_WORKTREE_PATH` | 새 워크트리 경로 |
-| `TMUX_WORKTREE_BRANCH` | 브랜치 이름 |
+| `WTR_MAIN` | 메인 체크아웃 경로 |
+| `WTR_PATH` | 새 워크트리 경로 |
+| `WTR_BRANCH` | 브랜치 이름 |
 
 ### 베이스 브랜치 바꾸기
 
@@ -455,12 +463,14 @@ run-shell ~/.config/tmux/plugins/tmux-dev/tmux-dev.tmux
 tmux-dev project ~/dev/my-app              # 그 디렉토리의 세션으로 (있는 디렉토리만)
 tmux-dev project --layout ide ~/dev/my-app # 새 세션이면 ide 레이아웃으로
 tmux-dev worktree feat-login               # 지금 세션에 그 브랜치의 윈도우 (없으면 묻고 만든다)
-tmux-dev worktree --archived               # 보관된 브랜치 목록
 ```
 
 tmux 밖에서 `tmux-dev worktree <브랜치>` 를 실행하면 윈도우 없이 워크트리만 만들고(있으면 그대로) 경로를 출력한다.
 없는 브랜치면 만들기 전에 `[Y/n]` 으로 묻는다. 이 질문도 표준 출력으로 나오므로, `cd "$(tmux-dev worktree …)"` 처럼
 명령 치환에 쓸 때는 이미 있는 브랜치나 워크트리를 넘긴다.
+
+윈도우와 상관없는 일(워크트리만 만들기·지우기, 목록과 상태, 보관한 브랜치)은 `wtr` 와 `git shelf` 를 직접 쓴다
+([레퍼런스](reference.md#tmux-dev-worktree)의 표).
 
 모든 옵션은 [레퍼런스: 명령줄](reference.md#명령줄)과 `tmux-dev project --help`, `tmux-dev worktree --help` 를 본다.
 
@@ -479,30 +489,18 @@ tmux 밖에서 `tmux-dev worktree <브랜치>` 를 실행하면 윈도우 없이
 
 새 윈도우에서 `claude` 를 자동으로 띄우려면 [나만의 레이아웃](#나만의-레이아웃-추가하기)의 `agent` 예시를 쓴다.
 
-### 에이전트가 만드는 워크트리도 같은 위치에 두기
+### 에이전트가 만드는 워크트리
 
-`claude -w`, EnterWorktree, 백그라운드 세션이 만드는 워크트리를 tmux-dev 와 같은 위치·이름·베이스로 만들려면
-`~/.claude/settings.json` 에 훅을 추가한다. 이 파일은 dotfiles 밖에 있다.
+`claude -w`, EnterWorktree, 백그라운드 세션이 만드는 워크트리는 Claude Code 가 자기 자리(`<저장소>/.claude/worktrees/<이름>`)에
+만든다. 피커는 워크트리를 git 에서 읽으므로 이것들도 같은 목록에 나오고(`claude:<이름>` 으로 표시된다), 같은 방법으로 열고 정리한다.
 
-```json
-{
-  "hooks": {
-    "WorktreeCreate": [
-      { "hooks": [ { "type": "command", "command": "$HOME/.config/tmux/plugins/tmux-dev/bin/tmux-dev worktree --hook-create" } ] }
-    ],
-    "WorktreeRemove": [
-      { "hooks": [ { "type": "command", "command": "$HOME/.config/tmux/plugins/tmux-dev/bin/tmux-dev worktree --hook-remove" } ] }
-    ]
-  }
-}
-```
+워크트리를 `wtr` 의 자리에 두고 싶으면 워크트리를 먼저 만들고(`prefix W`, 또는 `wtr add <브랜치>`) 그 안에서 `claude` 를 띄운다.
 
-| 훅 | 동작 |
-|---|---|
-| `--hook-create` | 워크트리를 만들고 경로만 출력한다. 브랜치 이름은 요청 이름 그대로, 베이스는 로컬 `main`, `setup` 명령도 실행한다 |
-| `--hook-remove` | 워크트리를 지운다. 브랜치는 베이스에 모두 들어 있을 때만 보관 후 삭제한다. tmux 윈도우는 건드리지 않는다 |
+격리 서브에이전트의 임시 워크트리처럼 Claude 가 지우지 않고 남긴 것은 `prefix W` 의 `ctrl-t` → `ctrl-x` 로 정리한다.
 
-격리 서브에이전트의 임시 워크트리에는 `WorktreeRemove` 가 불리지 않는다. 남은 것은 `prefix W` 의 `ctrl-t` → `ctrl-x` 로 정리한다.
+> **참고:** 예전에는 Claude Code 의 `WorktreeCreate` / `WorktreeRemove` 훅에 `tmux-dev worktree --hook-create` / `--hook-remove` 를
+> 걸 수 있었다. 이 옵션은 없어졌다. `~/.claude/settings.json` 에 그 훅이 남아 있으면 지운다. 남아 있으면 훅이 `unknown option`
+> 으로 실패하고, `WorktreeCreate` 훅은 기본 동작을 대체하므로 Claude 가 워크트리를 만들지 못한다.
 
 전역 `~/.claude/CLAUDE.md` 에 둘 지침과 백그라운드 세션 흐름은 [`design/claude-code.md`](design/claude-code.md) 를 본다.
 
@@ -527,5 +525,9 @@ tmux-dev 는 tmux 플러그인 API 가 아니라 `run-shell` 한 줄로 동작�
    ```sh
    export PATH="$HOME/.config/tmux/plugins/tmux-dev/bin:$PATH"
    ```
+
+   `prefix W` 의 worktree 모드는 세 명령을 이름으로 부른다: `wtr`, `git-merged`, `git-shelf`
+   (`home/dot_jongwan/bin/executable_*`. `executable_` 을 떼고 PATH 의 디렉토리에 둔다). tmux 서버의 PATH 에 없어도
+   `~/.jongwan/bin` 에 있으면 찾는다. 없으면 `wtr is not on PATH` 로 멈춘다. `prefix S` 와 디렉토리 모드는 없어도 된다.
 
 4. tmux 설정을 다시 읽는다: `tmux source-file ~/.config/tmux/tmux.conf`

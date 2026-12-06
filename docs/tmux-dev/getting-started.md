@@ -19,8 +19,10 @@
 | fd | 데비안·우분투의 `fdfind` 도 된다 | `fd --version` |
 | git | 워크트리 기능을 쓰려면 필요 | `git --version` |
 | jq | 선택. 없으면 `package.json` 판정을 grep 으로 한다 | `jq --version` |
+| wtr, git-merged, git-shelf | `prefix W` 의 worktree 모드가 부른다 (워크트리 만들기·지우기, 머지 판정, 브랜치 보관) | `command -v wtr git-merged git-shelf` |
 
 fzf 와 fd 는 이 저장소의 `home/.chezmoidata/packages.yaml` 에 들어 있어 `chezmoi apply` 로 설치된다.
+`wtr`, `git-merged`, `git-shelf` 도 이 저장소의 것이다 (`home/dot_jongwan/bin` → `~/.jongwan/bin`).
 
 ### 설치 확인
 
@@ -89,7 +91,7 @@ dotfiles 없이 설치하는 방법은 [작업별 안내의 "다른 tmux 설정�
 
 **결과:**
 
-- `~/.local/share/tmux-dev/worktrees/<저장소>/try-tmux-dev` 에 워크트리가 생긴다.
+- `~/.local/share/wtr/worktrees/<저장소>/try-tmux-dev` 에 워크트리가 생긴다.
 - 지금 세션에 `try-tmux-dev` 라는 윈도우가 생기고 그리로 이동한다. 윈도우의 셸은 워크트리 디렉토리에서 시작한다.
 
 다시 `prefix W` 를 누르면 그 행 앞에 `●N`(N 번 윈도우가 열려 있음)이 붙어 있다. 그 행에서 `enter` 를 누르면 윈도우로 간다.
@@ -131,8 +133,8 @@ echo test > note.txt && git add note.txt && git commit -m "try tmux-dev"
 보관한 브랜치를 되살리려면:
 
 ```sh
-tmux-dev worktree --archived                                     # 보관 목록
-git branch try-tmux-dev refs/archive/2026-11-09/try-tmux-dev     # 복구
+git shelf ls                        # 보관 목록
+git shelf restore try-tmux-dev      # 복구
 ```
 
 ## 다음 단계

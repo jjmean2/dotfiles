@@ -51,7 +51,7 @@ layout_register plain "a single shell" \
 #   > 없음. 없으면 그 패널은 빈 셸로 남는다 (원하는 걸 직접 친다).
 #   예) git config tmux-dev.dev 'pnpm --filter web dev'   또는   git config tmux-dev.dev 'make serve'
 # 셸 위에서 send-keys 로 실행하므로 Ctrl-C 로 서버를 끄면 셸이 남고, ↑ Enter 로 다시 켠다.
-# 새 워크트리에 node_modules 가 없으면 서버가 실패한다. 설치는 워크트리 셋업 훅(git config tmux-dev.worktree.setup) 몫.
+# 새 워크트리에 node_modules 가 없으면 서버가 실패한다. 설치는 워크트리 셋업 명령(git config wtr.setup. wtr add 가 돌린다) 몫.
 # 워크트리 여러 개에서 동시에 켜면 포트가 겹친다. Vite·Next 는 다음 빈 포트로 비켜 간다.
 dev_command() {   # $1 디렉토리 → 실행할 명령 한 줄. 없으면 빈 출력
   local dir=$1 cmd

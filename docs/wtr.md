@@ -584,9 +584,9 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | `wtp` | 없어진다. `wtr path` 와 `wtr init` 이 대신한다 |
 | `branch-worktree` (jw) | 없어진다. `find` → `wtr find`, `ensure` → `wtr add`. 스택 테스트가 `test/wtr/run` 으로 온다. `pr-review-fetch` 도 `wtr find` 를 쓴다 |
 | `worktree-handoff` (jw) | `wtr` 를 이름으로 부른다. `create=git\|tmux-dev` 설정과 git 으로 물러나는 길을 없앤다. `plan` 이 `wtr` 가 없으면 알린다 |
-| `tmux-dev-worktree` | 위치 규칙, 목록 파싱, 만들기, dirty·서브모듈 검사, 휴지통, 보관, 상태 계산과 캐시를 잃는다. 피커와 tmux 쪽이 남는다 |
-| `tmux-dev worktree --hook-create/remove` | jw 플러그인의 얇은 연결로 옮긴다 (JSON 을 읽어 `wtr add`·`wtr rm` 을 부른다). 선택 사항이다 |
-| `git-merged` | 그대로 |
+| `tmux-dev-worktree` | 위치 규칙, 목록 파싱, 만들기, dirty·서브모듈 검사, 휴지통, 보관, 상태 계산과 캐시를 잃는다. 피커와 tmux 쪽이 남는다. `--path` · `--archived` · `--empty-trash` 와 `tmux-dev.worktree.*` 설정도 없어진다 |
+| `tmux-dev worktree --hook-create/remove` | 없어진다. Claude 가 만드는 워크트리는 `wtr` 를 거치지 않아도 된다 (읽기가 위치와 무관하다). 필요해지면 jw 플러그인의 얇은 연결로 둔다 (JSON 을 읽어 `wtr add`·`wtr rm` 을 부른다) |
+| `git-merged` | 그대로. tmux-dev 가 source 하지 않게 된다 (`wtr` 가 부르고, 피커는 `--fetch` 만 직접 부른다) |
 
 ## 구현 순서
 
@@ -598,7 +598,7 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | 4 | `git-shelf` | 됨 (스택의 맨 아래 층) |
 | 5 | `add`, `rm`, `gc` | 됨 |
 | 6 | handoff · pr-review-fetch 가 `wtr` 를 부른다. `branch-worktree` 를 지운다 (jw 0.14.0) | 됨 |
-| 7 | tmux-dev 가 `wtr` 를 부른다 | |
+| 7 | tmux-dev 가 `wtr` 를 부른다: 만들기(`add`) → 정리(`rm --defer`, `gc`) → 목록·상태(`ls`, `status`). `git-merged` 를 source 하지 않는다 | 됨 |
 
 조각 1~3 은 다른 도구를 건드리지 않는다.
 
@@ -627,6 +627,21 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 
 1.98초 가운데 `git merged` 가 0.9초, 상태 없는 목록이 0.45초이고, 나머지는 `wtr` 가 `new` 를 가르느라 reflog 파일을
 읽는 것(이 저장소에서는 666개)과 줄을 맞추는 일이다.
+
+**tmux-dev 의 피커가 `wtr` 를 부른 뒤** (조각 7. 2026-12-07, 같은 머신, 캐시가 있을 때 가장 빠른 것). 피커는 마커 없는 목록
+(`wtr ls -a`)을 먼저 띄우고 `--status` 로 다시 읽는다. 전에는 피커가 `git-merged` 를 source 하고 행의 상태를 따로 캐시했다.
+
+| 저장소 | 첫 목록 (전 → 후) | 마커 (전 → 후) | 그 안의 `wtr ls -a` / `--status` |
+|---|---|---|---|
+| 이 저장소 (워크트리 14 · 브랜치 18) | 0.18초 → 0.15초 | 0.38초 → 0.41초 | 0.09초 / 0.38초 |
+| 브랜치 1,001개 (#263 의 `git-merged`) | 0.31초 → 0.39초 | 0.73초 → 1.27초 | 0.32초 / 1.21초 |
+| 브랜치 1,001개 (예전 `git-merged`) | — | → 13.5초 | — |
+
+브랜치가 아주 많을 때 마커가 0.5초쯤 느려진 것은 피커의 행 캐시가 없어진 값이다. 받아들였다: 캐시는 `git-merged` 한 곳에만 두고,
+피커는 첫 목록을 먼저 띄우므로 그동안에도 고를 수 있다. #263 이 없으면 전에는 행 캐시가 가리던 13초가 드러나므로 #263 을 먼저 합친다.
+
+`wtr status` 는 미리보기가 커서를 옮길 때마다 부른다. 대상이 워크트리(경로, 또는 워크트리에 체크아웃된 브랜치)면 워크트리의 브랜치만
+읽고, 브랜치 전부를 읽는 것은 워크트리가 없는 브랜치를 물었을 때뿐이다.
 
 ## 검증
 

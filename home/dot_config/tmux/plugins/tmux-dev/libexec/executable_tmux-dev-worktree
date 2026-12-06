@@ -378,7 +378,7 @@ created from this picker; the title shows "layout: name".
 
 ${B}clean up (ctrl-x)${R}
 A menu opens: "clean up" closes the worktree's window, removes the
-worktree, archives the branch to refs/archive/<date>/<branch> and
+worktree, shelves the branch (git shelf restore brings it back) and
 deletes it; "keep branch" only closes the window and removes the
 worktree. If the branch is not merged, the safe row comes first
 ("keep branch", or "back") and "clean up" carries a warning.
