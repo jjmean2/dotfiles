@@ -160,11 +160,11 @@ wtr [-C <디렉토리>] <명령> [옵션] [인자]
 | `--dirty` / `--clean` | 변경이 있는 / 없는 워크트리만 |
 | `--missing` | 디렉토리가 사라진 것만 |
 | `--managed` | `wtr` 루트 아래의 것만 |
-| `--base <ref>` | 상태를 판정할 베이스 |
+| `--base <ref>` | 상태를 판정할 베이스 (`--status` 를 켠다) |
 
 - 검색어는 브랜치 이름과 워크트리 디렉토리 이름을 본다. 조각이 모두 들어 있어야 하고(순서 무관), 대문자가 있을 때만
   대소문자를 가린다.
-- 상태로 거르는 옵션(`--merged`, `--dirty`, `--clean`)은 `--status` 를 스스로 켠다.
+- 상태로 거르는 옵션(`--merged`, `--dirty`, `--clean`)과 `--base` 는 `--status` 를 스스로 켠다.
 - 순서: 메인 → 워크트리(최근 커밋 순) → 브랜치(최근 커밋 순) → 원격. 최근 사용 순 같은 정렬은 부르는 쪽의 일이다.
 - 종료 코드: 목록이 비어도 0.
 
@@ -290,8 +290,13 @@ Entry & {
 }
 ```
 
-porcelain: `키<탭>값` 줄 (ls 의 칸 이름 그대로) 뒤에 `change<탭>코드<탭>경로`, `blocker<탭>이유<탭>forceable(1/0)<탭>설명`,
-`removable<탭>1/0`, `branch_action<탭>값`.
+porcelain: `키<탭>값` 줄 (`kind` `path` `branch` `head` `flags` `managed` `commit_time` `dirty` `state` `base` `upstream`
+`upstream_ref` `subject`. 값이 없는 키는 내지 않는다) 뒤에 `change<탭>코드<탭>경로`, `blocker<탭>이유<탭>forceable(1/0)<탭>설명`,
+`removable<탭>1/0`, `branch_action<탭>값`. `base` 는 판정 기준, `upstream` 은 `ls` 의 10번 칸과 같은 꼴, `upstream_ref` 는 그 ref 다.
+
+`branch_action` 은 지울 때 브랜치가 어떻게 되는지다: `delete` 머지됐거나(`merged`) 커밋한 적이 없다(`new`. 잃을 커밋이 없다) ·
+`keep` 베이스에 없는 커밋이 있다(`+N`) · `none` 브랜치가 없거나(detached) 베이스 브랜치다.
+막는 이유 가운데 `submodule` 은 아직 내지 않는다 (`rm` 과 함께 넣는다).
 
 사람용:
 
@@ -579,6 +584,18 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 
 그래서 `wtr` 는 상태 캐시를 두지 않는다. `--status` 는 볼 브랜치 이름을 모아 `git merged --porcelain <이름…>` 을 한 번
 부른다. PR #263 이 없는 `git-merged` 와도 같은 답을 내고, 브랜치가 많을 때 느릴 뿐이다.
+
+끝에서 끝까지 잰 것 (2026-12-07, 같은 임시 저장소, 캐시가 있을 때):
+
+| 호출 | #263 의 `git-merged` | 예전 `git-merged` |
+|---|---|---|
+| `wtr ls -a --status` (브랜치 1,001개) | 1.98초 | 13.2초 |
+| `wtr ls --status` (워크트리만) | 0.07초 | — |
+| `wtr ls -a` (상태 없이) | 0.45초 | — |
+| 이 저장소(워크트리 13 · 브랜치 15)의 `wtr ls -a --status` | 0.47초 | 0.49초 |
+
+1.98초 가운데 `git merged` 가 0.9초, 상태 없는 목록이 0.45초이고, 나머지는 `wtr` 가 `new` 를 가르느라 reflog 파일을
+읽는 것(이 저장소에서는 666개)과 줄을 맞추는 일이다.
 
 ## 검증
 

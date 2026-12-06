@@ -4,7 +4,7 @@
 #   wtr ls [-a] [--status] [검색어…]                워크트리 목록 (-a: 워크트리 없는 브랜치·원격 브랜치도)
 #          --status                                 커밋 안 된 변경 수 · 베이스 대비 상태(merged | new | +N) · 업스트림 대비
 #          --merged | --dirty | --clean             상태로 거르기 (--status 를 켠다).  --missing | --managed 도 거르기
-#          --base <ref>                             상태를 판정할 베이스 (기본: 베이스 브랜치)
+#          --base <ref>                             상태를 판정할 베이스 (기본: 베이스 브랜치. --status 를 켠다)
 #   wtr status [<브랜치|경로>]                      하나를 자세히: 변경 목록, 지울 수 있는지와 막는 이유 (기본: 지금 워크트리)
 #   wtr path [-i] [검색어…]                         검색어에 맞는 워크트리의 경로 (-i: 여럿이면 하나를 고른다)
 #   wtr find [--tip <커밋>] <브랜치>                이 브랜치를 고칠 곳: self | stack | none
@@ -447,7 +447,7 @@ cmd_ls() {
       --merged) only_merged=1; status=1 ;;
       --dirty) only_dirty=1; status=1 ;;
       --clean) only_clean=1; status=1 ;;
-      --base) [ $# -ge 2 ] || die "ls: --base needs a ref"; base=$2; shift ;;
+      --base) [ $# -ge 2 ] || die "ls: --base needs a ref"; base=$2; status=1; shift ;;   # 기준을 줬으면 상태를 본다는 뜻이다
       --missing) only_missing=1 ;;
       --managed) only_managed=1 ;;
       --porcelain) FMT=porcelain ;;

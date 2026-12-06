@@ -373,6 +373,8 @@ suite() {
   json "ls --status --json: 베이스 브랜치의 state 는 null, 원격 항목도" '[.entries[] | select(.kind == "main" or .kind == "remote") | .status.state] | unique | tostring' '[null]'
   CWD=$ST; w ls --status --base work --json sq
   json "ls --base: 그 ref 로 판정한다 (work 에는 ffd 와 sq 의 커밋 셋이 없다)" '[.base, (.entries | map("\(.branch):\(.status.state.kind):\(.status.state.commits)") | join(" "))] | @csv' '"work","sq:ahead:3"'
+  CWD=$ST; w ls --base work --porcelain sq
+  eq "ls --base: --status 없이 줘도 상태를 본다" "$(col "$OUT" 9)" "+3"
   ( cd "$ST" && PATH=$(dirname "$(command -v git)"):/usr/bin:/bin "$SH" "$WTR" ls --status ) > "$T/out" 2> "$T/err"; eq "ls --status: git-merged 가 PATH 에 없으면 2" $? 2
   has "ls --status: 그 이유" "$(cat "$T/err")" 'git-merged is not on PATH'
   eq "ls --status: 그때 stdout 은 빈다" "$(cat "$T/out")" ""
