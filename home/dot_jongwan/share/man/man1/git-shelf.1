@@ -1,0 +1,145 @@
+.\" git-shelf(1). 명령은 ~/.jongwan/bin/git-shelf, 이 파일은 ~/.jongwan/share/man/man1/ 에 놓인다.
+.\" man 은 PATH 의 X/bin 마다 X/share/man 을 찾으므로 MANPATH 설정 없이 `git shelf --help` 가 이 페이지를 연다
+.\" (git 은 --help 를 명령에 넘기지 않고 `git help shelf` 로 바꾼다).
+.\" 옵션을 바꾸면 명령의 머리말(-h 가 출력한다)과 여기를 같이 고친다. test/git-shelf/run 이 옵션이 모두 적혀 있는지 본다.
+.TH GIT\-SHELF 1 "2026-12-07" "dotfiles" "Git Manual"
+.SH NAME
+git\-shelf \- 브랜치를 refs/<네임스페이스>/ 아래에 보관하고 되살린다
+.SH SYNOPSIS
+.B git shelf add
+[\fB\-\-keep\fR]
+\fI<브랜치>\fR...
+.br
+.B git shelf ls
+[\fI<검색어>\fR...]
+.br
+.B git shelf restore
+[\fB\-\-keep\fR]
+[\fB\-\-as\fR \fI<이름>\fR]
+\fI<이름>\fR
+.br
+.B git shelf drop
+[\fB\-n\fR]
+(\fI<이름>\fR... | \fB\-\-older\-than\fR \fI<일>\fR)
+.PP
+모든 명령에 (명령 앞에 둬도 된다):
+[\fB\-N\fR \fI<이름>\fR | \fB\-\-namespace\fR \fI<이름>\fR]
+[\fB\-\-porcelain\fR | \fB\-\-json\fR]
+.SH DESCRIPTION
+브랜치를 \fBrefs/\fR\fI<네임스페이스>\fR\fB/\fR\fI<날짜>\fR\fB/\fR\fI<브랜치>\fR 에 보관한다.
+이 ref 는 \fBrefs/heads\fR 밖이라 브랜치 목록에는 나오지 않지만 git 이 그 커밋을 지우지 않고 남긴다.
+그래서 머지되지 않은 브랜치도 부담 없이 치우고 필요하면 되살린다.
+.PP
+보관 ref 는 기본 refspec 에 들지 않아 push 와 fetch 로 옮겨지지 않는다. 그 저장소에만 남는다.
+.SH COMMANDS
+.TP
+\fBadd\fR \fI<브랜치>\fR...
+브랜치를 보관하고 지운다. 브랜치의 설정(\fBbranch.\fR\fI<이름>\fR\fB.*\fR)도 함께 치운다.
+.TP
+\fBls\fR [\fI<검색어>\fR...]
+보관 목록을 최근에 보관한 것부터 보인다. 검색어는 브랜치 이름에 모두 들어 있어야 하고, 대문자가 있을 때만 대소문자를 가린다.
+.TP
+\fBrestore\fR \fI<이름>\fR
+보관한 것을 브랜치로 되살리고 그 보관을 지운다. 브랜치를 체크아웃하지는 않는다.
+.TP
+\fBdrop\fR \fI<이름>\fR...
+보관을 지운다. 그 커밋이 다른 브랜치나 보관에서 닿지 않으면 이때 잃는다.
+.SH OPTIONS
+.TP
+\fB\-\-keep\fR
+\fBadd\fR: 보관만 하고 브랜치는 둔다. \fBrestore\fR: 되살린 뒤에도 보관을 남긴다.
+.TP
+\fB\-\-as\fR \fI<이름>\fR
+\fBrestore\fR: 다른 이름의 브랜치로 되살린다.
+.TP
+\fB\-\-older\-than\fR \fI<일>\fR
+\fBdrop\fR: 보관한 날로부터 그 날 수가 지난 것을 모두 지운다. 이름과 함께 줄 수 없다.
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+\fBdrop\fR: 지울 것만 내고 지우지 않는다. 출력의 모양은 같다 (\fB\-\-json\fR 은 \fBdry_run\fR 이 true 다).
+\fB\-\-older\-than\fR 으로 무엇이 걸리는지 먼저 볼 때 쓴다.
+.TP
+\fB\-N\fR \fI<이름>\fR, \fB\-\-namespace\fR \fI<이름>\fR
+보관 자리 \fBrefs/\fR\fI<이름>\fR\fB/\fR. 주지 않으면 \fBgit config shelf.namespace\fR, 그것도 없으면 \fBarchive\fR.
+\fBteam/attic\fR 처럼 여러 단계도 된다. git 이 쓰는 자리(heads, tags, remotes, notes, stash, bisect, replace, rewritten,
+worktree, original, prefetch, namespaces)는 거절한다. \fBls\fR, \fBrestore\fR, \fBdrop\fR 은 정해진 네임스페이스 하나만 본다.
+.TP
+\fB\-\-porcelain\fR
+스크립트용 탭 형식. 출력이 터미널이 아니면 기본이다. 빈 칸은 \fB\-\fR 로 쓴다.
+.TP
+\fB\-\-json\fR
+객체 하나로 낸다.
+.TP
+\fB\-h\fR
+짧은 도움말. \fBgit shelf \-\-help\fR 는 이 페이지를 연다.
+.SH NAMES
+보관 하나의 이름은 \fI<날짜>\fR\fB/\fR\fI<브랜치>\fR 다 (\fB2026\-12\-07/feat/x\fR).
+같은 날 같은 브랜치를 또 보관하면 날짜에 번호를 붙인다 (\fB2026\-12\-07.2/feat/x\fR). 브랜치 이름은 건드리지 않는다.
+같은 날 \fBfeat\fR 와 \fBfeat/x\fR 를 보관할 때도 그렇다 (ref 는 파일이면서 디렉토리일 수 없다).
+.PP
+\fBrestore\fR 와 \fBdrop\fR 에 주는 \fI<이름>\fR 은 전체 ref, \fI<날짜>\fR\fB/\fR\fI<브랜치>\fR, \fI<브랜치>\fR 가운데 하나다.
+\fI<브랜치>\fR 만 주면 \fBrestore\fR 는 가장 최근에 보관한 것을 고르고, \fBdrop\fR 은 하나뿐일 때만 지운다.
+.SH OUTPUT
+\fB\-\-porcelain\fR 은 한 줄에 하나씩, 탭으로 나눈 칸이다. 칸은 뒤에만 늘린다.
+.TP
+\fBadd\fR
+\fI<브랜치>\fR  \fI<ref | \->\fR  \fI<deleted 1|0>\fR  \fI<이유 | \->\fR  \fI<설명 | \->\fR
+.TP
+\fBls\fR
+\fI<ref>\fR  \fI<브랜치>\fR  \fI<날짜>\fR  \fI<커밋>\fR  \fI<커밋 시각>\fR  \fI<제목>\fR
+.TP
+\fBrestore\fR
+\fI<ref>\fR  \fI<브랜치>\fR  \fI<커밋>\fR  \fI<이유 | \->\fR  \fI<설명 | \->\fR
+.TP
+\fBdrop\fR
+\fI<ref | \->\fR  \fI<준 이름>\fR  \fI<이유 | \->\fR  \fI<설명 | \->\fR
+.PP
+\fB\-\-json\fR 은 객체 하나다. 키는 뒤에만 늘린다. \fBblocked\fR 는 막히지 않았으면 null, 막혔으면 {reason, detail} 이다.
+.nf
+add      {namespace, results: [{branch, ref | null, deleted, blocked}]}
+ls       {namespace, entries: [{ref, branch, date, head, commit_time, subject}]}
+restore  {ref | null, branch | null, head | null, blocked}
+drop     {namespace, dropped: [<ref>], not_dropped: [{name, blocked}], dry_run}
+.fi
+.PP
+여러 개를 줬을 때 하나가 막혀도 나머지는 한다. 막힌 것은 아무것도 바꾸지 않는다. 이유는 다음 가운데 하나다:
+.TP
+\fBchecked\-out\fR
+브랜치가 워크트리에 체크아웃돼 있거나 거기서 rebase 나 bisect 중이라 지울 수 없다.
+\fB\-\-keep\fR 으로 보관만 하거나 워크트리부터 치운다.
+.TP
+\fBbase\fR
+베이스 브랜치다 (origin/HEAD 가 가리키는 이름의 로컬 브랜치, 없으면 main, 그다음 master). \fB\-\-keep\fR 은 된다.
+.TP
+\fBnot\-found\fR
+그런 브랜치나 보관이 없다.
+.TP
+\fBambiguous\fR
+\fBdrop\fR 에 준 브랜치 이름의 보관이 여럿이다. \fI<날짜>\fR\fB/\fR\fI<브랜치>\fR 로 고른다.
+.TP
+\fBexists\fR
+되살릴 이름의 브랜치가 이미 있다. \fB\-\-as\fR 로 다른 이름을 준다.
+.TP
+\fBfailed\fR
+git 이 거절했다. 설명에 이유가 실린다.
+.SH EXIT STATUS
+.TP
+\fB0\fR
+성공.
+.TP
+\fB1\fR
+없음, 또는 막혀서 하지 않은 것이 있다 (나머지는 했다).
+.TP
+\fB2\fR
+잘못된 사용이나 실패.
+.SH EXAMPLES
+.nf
+git shelf add feat/old                  # 보관하고 브랜치를 지운다
+git shelf ls old                        # 이름에 old 가 든 보관
+git shelf restore feat/old              # 가장 최근에 보관한 것을 되살린다
+git shelf restore \-\-as try 2026\-12\-07/feat/old
+git shelf drop \-\-older\-than 90          # 석 달 지난 보관을 지운다
+git shelf \-N attic add \-\-keep main      # refs/attic/ 에 main 의 사본을 남긴다
+.fi
+.SH SEE ALSO
+\fBgit\-merged\fR(1), \fBgit\-update\-ref\fR(1), \fBgit\-for\-each\-ref\fR(1)

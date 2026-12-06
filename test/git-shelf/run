@@ -1,0 +1,276 @@
+#!/bin/bash
+# test/git-shelf/run — git-shelf (home/dot_jongwan/bin) 를 임시 저장소에서 확인한다. 네트워크는 쓰지 않는다.
+#
+#   test/git-shelf/run        실패한 항목이 있으면 종료 코드 1
+#
+# 같은 사례를 /bin/bash (macOS 는 3.2) 와 PATH 의 bash 로 한 번씩 돌린다 (둘이 같은 버전이면 한 번).
+# 날짜는 GIT_SHELF_TODAY 로 고정한다.
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+GS=$ROOT/home/dot_jongwan/bin/executable_git-shelf
+MAN=$ROOT/home/dot_jongwan/share/man/man1/git-shelf.1
+TOP=$(mktemp -d "${TMPDIR:-/tmp}/gitshelftest.XXXXXX"); TOP=$(cd "$TOP" && pwd -P)
+trap '/bin/rm -rf "$TOP"' EXIT
+pass=0; fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/       | /'; }
+
+export GIT_CONFIG_SYSTEM=/dev/null
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+unset NO_COLOR
+TAB=$'\t'
+
+OUT=""; ERR=""; RC=0
+s() {  # git-shelf 를 저장소에서 돌려 OUT ERR RC 를 채운다
+  OUT=$(cd "$R" && "$SH" "$GS" "$@" 2>"$T/err"); RC=$?
+  ERR=$(cat "$T/err")
+}
+has() { case $2 in *"$3"*) ok "$1" ;; *) no "$1" "expected: $3"$'\n'"got: $2" ;; esac; }
+hasnt() { case $2 in *"$3"*) no "$1" "unexpected: $3"$'\n'"in: $2" ;; *) ok "$1" ;; esac; }
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "expected: $3"$'\n'"got:      $2"; fi; }
+rc() { if [ "$RC" = "$2" ]; then ok "$1"; else no "$1" "expected rc $2, got $RC"$'\n'"$OUT"$'\n'"$ERR"; fi; }
+g() { git -C "$R" "$@"; }
+ci() { g commit -q --allow-empty -m "$1"; }
+refs() { g for-each-ref --format='%(refname)' "${1:-refs/archive}" | tr '\n' ' '; }
+branch_exists() { g show-ref -q --verify "refs/heads/$1"; }
+json() {  # $1 이름 $2 jq 식 $3 기대값. jq 가 없으면 건너뛴다
+  command -v jq >/dev/null 2>&1 || return 0
+  local got; got=$(printf '%s' "$OUT" | jq -er "$2" 2>&1) || { no "$1" "jq failed: $got"$'\n'"$OUT"; return; }
+  eq "$1" "$got" "$3"
+}
+
+suite() {
+  T=$TOP/$1; R=$T/repo
+  mkdir -p "$T/home"
+  export HOME=$T/home GIT_CONFIG_GLOBAL=$T/gitconfig GIT_SHELF_TODAY=2026-12-07
+  : > "$GIT_CONFIG_GLOBAL"
+  echo "# $("$SH" --version | head -1)"
+
+  git init -q -b main "$R"; ci init
+  local c_one c_two c_q
+  g switch -q -c one; ci one; c_one=$(g rev-parse HEAD)
+  g switch -q -c feat/two main; ci two; c_two=$(g rev-parse HEAD)
+  g switch -q -c quote main; ci $'quote " back\\slash 한글\ttab'; c_q=$(g rev-parse HEAD)
+  g switch -q main
+  g branch Upper main; g branch keepme main
+  g worktree add -q -b inwt "$T/wt"
+
+  # --- add -------------------------------------------------------------------------
+  s add --porcelain one
+  rc "add: 0" 0
+  eq "add: <브랜치> <ref> <deleted> - -" "$OUT" "one${TAB}refs/archive/2026-12-07/one${TAB}1${TAB}-${TAB}-"
+  eq "add: 보관한 ref 는 그 커밋을 가리킨다" "$(g rev-parse refs/archive/2026-12-07/one)" "$c_one"
+  branch_exists one && no "add: 브랜치를 지운다" || ok "add: 브랜치를 지운다"
+  g branch one "$c_one"; ci_other=$(g commit-tree -p "$c_one" -m again "$(g rev-parse "$c_one^{tree}")"); g update-ref refs/heads/one "$ci_other"
+  s add --porcelain one
+  eq "add: 같은 날 같은 브랜치는 날짜에 번호를 붙인다 (브랜치 이름은 그대로)" "$(cut -f2 <<< "$OUT")" "refs/archive/2026-12-07.2/one"
+  g branch one "$c_one"
+  s add --porcelain one
+  eq "add: 셋째는 .3" "$(cut -f2 <<< "$OUT")" "refs/archive/2026-12-07.3/one"
+  s add --keep --porcelain feat/two
+  eq "add --keep: 보관만 하고 브랜치는 둔다" "$OUT" "feat/two${TAB}refs/archive/2026-12-07/feat/two${TAB}0${TAB}-${TAB}-"
+  branch_exists feat/two && ok "add --keep: 브랜치가 남아 있다" || no "add --keep: 브랜치가 남아 있다"
+  g config branch.keepme.remote origin; g config branch.keepme.merge refs/heads/keepme
+  s add --porcelain keepme
+  eq "add: 브랜치의 설정(branch.<이름>.*)도 치운다" "$(g config --get-regexp '^branch\.keepme\.' | wc -l | tr -d ' ')" 0
+  # 막는 이유
+  s add --porcelain nosuch
+  rc "add: 없는 브랜치는 1" 1
+  eq "add: not-found" "$(cut -f2,3,4 <<< "$OUT")" "-${TAB}0${TAB}not-found"
+  s add --porcelain main
+  eq "add: 베이스 브랜치는 치우지 않는다" "$(cut -f2,3,4 <<< "$OUT")" "-${TAB}0${TAB}base"
+  s add --keep --porcelain main
+  rc "add --keep: 베이스 브랜치도 보관만은 된다" 0
+  s add --porcelain inwt
+  eq "add: 워크트리에 체크아웃된 브랜치는 지울 수 없다" "$(cut -f2,3,4 <<< "$OUT")" "-${TAB}0${TAB}checked-out"
+  has "add: 그 워크트리를 알려 준다" "$(cut -f5 <<< "$OUT")" "$T/wt"
+  branch_exists inwt && ok "add: 막혔으면 아무것도 바꾸지 않는다" || no "add: 막혔으면 아무것도 바꾸지 않는다"
+  s add --keep --porcelain inwt
+  rc "add --keep: 체크아웃된 브랜치도 보관만은 된다" 0
+  s add --porcelain nosuch quote Upper
+  rc "add: 하나가 막혀도 나머지는 하고 1" 1
+  eq "add: 준 순서대로 한 줄씩" "$(cut -f1,3,4 <<< "$OUT" | tr '\t\n' ':,')" "nosuch:0:not-found,quote:1:-,Upper:1:-,"
+  local kind a b c d e got=""
+  while IFS=$TAB read -r a b c d e; do got+="$a|$b|$c|$d " ; done <<< "$OUT"
+  eq "add: IFS=탭 read 로 읽어도 칸이 밀리지 않는다" "$got" "nosuch|-|0|not-found quote|refs/archive/2026-12-07/quote|1|- Upper|refs/archive/2026-12-07/Upper|1|- "
+  g branch jsonb main
+  s add --json jsonb nosuch
+  json "add --json" '[.namespace, .results[0].branch, .results[0].ref, .results[0].deleted, .results[0].blocked, .results[1].ref, .results[1].blocked.reason] | @csv' \
+    '"archive","jsonb","refs/archive/2026-12-07/jsonb",true,,,"not-found"'
+  s add
+  rc "add: 브랜치를 안 주면 2" 2
+  s add --bogus one
+  rc "add: 모르는 옵션은 2" 2
+  eq "add: 실패하면 stdout 이 빈다" "$OUT" ""
+
+  # --- ls --------------------------------------------------------------------------
+  # 다른 날의 것, 그리고 보관이 아닌 ref (날짜 자리가 날짜가 아니다)
+  g update-ref refs/archive/2026-11-01/old "$c_one"; g update-ref refs/archive/2026-11-20/feat/two "$c_two"
+  g update-ref refs/archive/notadate/x "$c_one"; g update-ref refs/archive/loose "$c_one"
+  s ls --porcelain
+  rc "ls: 0" 0
+  eq "ls: 칸 여섯" "$(awk -F"$TAB" '{print NF}' <<< "$OUT" | sort -u)" 6
+  eq "ls: 최근에 보관한 것부터 (날짜 → 그날의 번호 → 이름)" "$(cut -f3,2 <<< "$OUT" | awk -F"$TAB" '{print $2 "/" $1}' | tr '\n' ' ')" \
+    "2026-12-07.3/one 2026-12-07.2/one 2026-12-07/Upper 2026-12-07/feat/two 2026-12-07/inwt 2026-12-07/jsonb 2026-12-07/keepme 2026-12-07/main 2026-12-07/one 2026-12-07/quote 2026-11-20/feat/two 2026-11-01/old "
+  hasnt "ls: 날짜 자리가 날짜가 아닌 ref 는 보관이 아니다" "$OUT" notadate
+  hasnt "ls: 네임스페이스 바로 아래의 ref 도" "$OUT" "refs/archive/loose"
+  has "ls: 제목의 탭은 공백으로" "$(grep "${TAB}quote${TAB}" <<< "$OUT" | cut -f6)" '한글 tab'
+  eq "ls: 커밋과 커밋 시각" "$(grep "${TAB}quote${TAB}" <<< "$OUT" | cut -f4)" "$c_q"
+  s ls --porcelain two
+  eq "ls 검색어: 브랜치 이름의 조각" "$(cut -f1 <<< "$OUT" | tr '\n' ' ')" "refs/archive/2026-12-07/feat/two refs/archive/2026-11-20/feat/two "
+  s ls --porcelain upper
+  eq "ls 검색어: 소문자는 대문자와도 맞는다" "$(cut -f2 <<< "$OUT")" Upper
+  s ls --porcelain UPPER
+  eq "ls 검색어: 대문자가 있으면 가린다" "$RC $OUT" "0 "
+  s ls --json
+  json "ls --json: jq 를 통과한다 (따옴표·역슬래시·탭·한글)" '.entries | length' 12
+  json "ls --json: 제목이 그대로다" '.entries[] | select(.branch == "quote") | .subject' $'quote " back\\slash 한글\ttab'
+  json "ls --json: 항목" '.entries[0] | [.ref, .branch, .date, (.head | length), (.commit_time > 0)] | @csv' '"refs/archive/2026-12-07.3/one","one","2026-12-07.3",40,true'
+
+  # --- restore ---------------------------------------------------------------------
+  s restore --porcelain one
+  rc "restore: 0" 0
+  eq "restore: <브랜치> 만 주면 가장 최근에 보관한 것" "$(cut -f1,2 <<< "$OUT")" "refs/archive/2026-12-07.3/one${TAB}one"
+  eq "restore: 브랜치가 그 커밋으로 생긴다" "$(g rev-parse one)" "$c_one"
+  hasnt "restore: 되살린 보관은 지운다" "$(refs)" "refs/archive/2026-12-07.3/one"
+  s restore --porcelain one
+  rc "restore: 같은 이름의 브랜치가 있으면 1" 1
+  eq "restore: exists" "$(cut -f4 <<< "$OUT")" exists
+  has "restore: 막혔으면 보관은 그대로다" "$(refs)" "refs/archive/2026-12-07.2/one"
+  s restore --as one-again --keep --porcelain 2026-12-07/one
+  eq "restore --as: 다른 이름으로. <날짜>/<브랜치> 로 고른다" "$(cut -f1,2 <<< "$OUT")" "refs/archive/2026-12-07/one${TAB}one-again"
+  has "restore --keep: 보관도 남긴다" "$(refs)" "refs/archive/2026-12-07/one "
+  s restore --porcelain refs/archive/2026-11-20/feat/two
+  rc "restore: 전체 ref 로 골라도, 브랜치가 있으면 1" 1
+  g branch -q -D feat/two
+  s restore --json refs/archive/2026-11-20/feat/two
+  json "restore --json" '[.ref, .branch, (.head | length), .blocked] | @csv' '"refs/archive/2026-11-20/feat/two","feat/two",40,'
+  s restore --json nosuch
+  rc "restore: 없는 이름은 1" 1
+  json "restore --json: not-found" '[.ref, .blocked.reason] | @csv' ',"not-found"'
+  s restore --as 'bad..name' old
+  rc "restore: 브랜치 이름으로 쓸 수 없으면 2" 2
+  s restore
+  rc "restore: 이름을 안 주면 2" 2
+  s restore a b
+  rc "restore: 이름은 하나만 (2)" 2
+
+  # --- drop ------------------------------------------------------------------------
+  # --dry-run: 지울 것과 막히는 것을 실제와 같게 내고 아무것도 지우지 않는다
+  local before; before=$(refs)
+  s drop -n --porcelain 2026-12-07.2/one one nosuch
+  rc "drop -n: 막히는 것이 있으면 실제처럼 1" 1
+  eq "drop -n: 줄은 실제와 같다" "$(cut -f1,3 <<< "$OUT" | tr '\t\n' ':,')" "refs/archive/2026-12-07.2/one:-,-:ambiguous,-:not-found,"
+  eq "drop -n: 아무것도 지우지 않았다" "$(refs)" "$before"
+  s drop --dry-run --json --older-than 30
+  rc "drop --dry-run --older-than: 0" 0
+  json "drop --dry-run --json: 지울 것과 dry_run" '[.dropped[0], .dry_run] | @csv' '"refs/archive/2026-11-01/old",true'
+  eq "drop --dry-run --older-than: 아무것도 지우지 않았다" "$(refs)" "$before"
+  s drop --porcelain one
+  rc "drop: 그 브랜치의 보관이 여럿이면 1 (어느 것인지 말해야 한다)" 1
+  eq "drop: ambiguous" "$(cut -f1,3 <<< "$OUT")" "-${TAB}ambiguous"
+  has "drop: 후보를 알려 준다" "$OUT" "2026-12-07.2/one 2026-12-07/one"
+  has "drop: 막혔으면 지우지 않는다" "$(refs)" "refs/archive/2026-12-07.2/one"
+  s drop --porcelain 2026-12-07.2/one Upper nosuch
+  rc "drop: 없는 것이 섞이면 1" 1
+  eq "drop: 준 순서대로 한 줄씩" "$(cut -f1,3 <<< "$OUT" | tr '\t\n' ':,')" "refs/archive/2026-12-07.2/one:-,refs/archive/2026-12-07/Upper:-,-:not-found,"
+  hasnt "drop: 지웠다" "$(refs)" "refs/archive/2026-12-07/Upper"
+  s drop --porcelain --older-than 30
+  rc "drop --older-than: 0" 0
+  eq "drop --older-than: 그보다 전에 보관한 것만 (오늘은 2026-12-07)" "$(cut -f1 <<< "$OUT")" "refs/archive/2026-11-01/old"
+  s drop --json --older-than 0
+  json "drop --json: 오늘 것은 0일로도 남는다" '[(.dropped | length), (.not_dropped | length)] | @csv' '0,0'
+  s drop --json jsonb nosuch
+  json "drop --json" '[.namespace, .dropped[0], .not_dropped[0].name, .not_dropped[0].blocked.reason, .dry_run] | @csv' '"archive","refs/archive/2026-12-07/jsonb","nosuch","not-found",false'
+  has "drop: 보관이 아닌 ref 는 건드리지 않는다" "$(refs)" "refs/archive/notadate/x"
+  s drop
+  rc "drop: 아무것도 안 주면 2" 2
+  s drop --older-than 3 one
+  rc "drop: 이름과 --older-than 을 같이 주면 2" 2
+  s drop --older-than soon
+  rc "drop: 날 수가 숫자가 아니면 2" 2
+
+  # --- 막히거나 실패한 것은 아무것도 바꾸지 않는다 -------------------------------------
+  # 같은 날 dfa 와 dfa/x: ref 는 파일이면서 디렉토리일 수 없다 → 다음 번호 자리에 쓴다 (양쪽 순서 모두)
+  g branch dfa main; s add --porcelain dfa
+  g branch dfa/x main; s add --porcelain dfa/x
+  rc "add: 같은 날 dfa 다음에 dfa/x 도 된다" 0
+  eq "add: 이름이 겹치면 다음 번호 자리에" "$(cut -f2,3 <<< "$OUT")" "refs/archive/2026-12-07.2/dfa/x${TAB}1"
+  g branch dfb/x main; s add --porcelain dfb/x
+  g branch dfb main; s add --porcelain dfb
+  eq "add: 반대 순서(dfb/x 다음에 dfb)도" "$(cut -f2,3 <<< "$OUT")" "refs/archive/2026-12-07.2/dfb${TAB}1"
+  # 워크트리에서 rebase 중인 브랜치: 체크아웃된 것으로 보이지 않지만 git 이 지우기를 거절한다
+  g branch reb main; g worktree add -q "$T/rebwt" reb
+  ( cd "$T/rebwt" && echo a > a && git add a && git commit -qm a && echo b > a && git commit -qam b &&
+    GIT_SEQUENCE_EDITOR='sed -i.bak 1s/^pick/edit/' git rebase -q -i HEAD~1 ) > /dev/null 2>&1
+  g branch okb main; g branch okc main
+  s add --porcelain okb reb okc
+  rc "add: rebase 중인 브랜치는 막히고 1" 1
+  eq "add: 그 이유는 checked-out, 앞뒤의 것은 그대로 한다" "$(cut -f1,3,4 <<< "$OUT" | tr '\t\n' ':,')" "okb:1:-,reb:0:checked-out,okc:1:-,"
+  hasnt "add: 막힌 것의 보관은 되돌린다 (보관만 되고 브랜치가 남지 않게)" "$(refs)" "/reb "
+  branch_exists reb && ok "add: 막힌 브랜치는 그대로다" || no "add: 막힌 브랜치는 그대로다"
+  s add --json reb
+  json "add --json: 막힌 것" '.results[0] | [.ref, .deleted, .blocked.reason] | @csv' ',false,"checked-out"'
+  ( cd "$T/rebwt" && git rebase --abort ) > /dev/null 2>&1; g worktree remove --force "$T/rebwt"
+  # 베이스가 아닌 브랜치가 메인 체크아웃에 체크아웃돼 있을 때
+  g switch -q -c inmain; s add --porcelain inmain; g switch -q main
+  eq "add: 메인 체크아웃에 체크아웃된 브랜치도 막는다" "$(cut -f3,4 <<< "$OUT")" "0${TAB}checked-out"
+  # 예전 도구(tmux-dev)는 같은 날 같은 이름에 -2 를 붙였다: 그런 것은 그 이름의 브랜치로 보인다. --as 로 되살린다
+  g update-ref refs/archive/2026-11-05/legacy-2 "$c_one"
+  s ls --porcelain legacy
+  eq "ls: 예전 방식의 -2 는 이름의 일부로 보인다" "$(cut -f2,3 <<< "$OUT")" "legacy-2${TAB}2026-11-05"
+  s restore --as legacy --porcelain legacy-2
+  eq "restore --as: 원래 이름으로 되살린다" "$(cut -f2 <<< "$OUT") $(g rev-parse legacy)" "legacy $c_one"
+
+  # --- 네임스페이스 ------------------------------------------------------------------
+  g branch nsb main
+  s add -N team/attic --porcelain nsb
+  eq "-N: 다른 자리에 보관한다 (여러 단계도 된다)" "$(cut -f2 <<< "$OUT")" "refs/team/attic/2026-12-07/nsb"
+  s ls --porcelain nsb
+  eq "ls: 정해진 네임스페이스 하나만 본다" "$OUT" ""
+  s ls --namespace=team/attic --porcelain
+  eq "ls --namespace=" "$(cut -f2 <<< "$OUT")" nsb
+  s -N team/attic --json ls
+  json "-N · --json 은 명령 앞에 둬도 된다" '[.namespace, .entries[0].branch] | @csv' '"team/attic","nsb"'
+  s -N
+  rc "-N: 값이 없으면 2" 2
+  g config shelf.namespace team/attic
+  s ls --json
+  json "설정: git config shelf.namespace" '[.namespace, (.entries | length)] | @csv' '"team/attic",1'
+  s restore -N archive --porcelain --as fromarchive quote
+  rc "-N 이 설정보다 먼저다" 0
+  g config --unset shelf.namespace
+  git config --global shelf.namespace refs/global/
+  s ls --json
+  json "설정: 전역 값. refs/ 와 끝의 / 는 뗀다" .namespace global
+  git config --global --unset shelf.namespace
+  for n in heads tags remotes notes stash bisect replace rewritten worktree original prefetch namespaces heads/x; do
+    s ls -N "$n"; [ "$RC" = 2 ] || { no "-N: git 이 쓰는 자리 refs/$n 는 거절한다" "rc=$RC"; n=""; break; }
+  done
+  [ -z "$n" ] || ok "-N: git 이 쓰는 자리(heads · tags · stash …)는 거절한다"
+  has "-N: 이유" "$ERR" 'belongs to git'
+  s ls -N 'bad..ns'
+  rc "-N: ref 이름으로 쓸 수 없으면 2" 2
+
+  # --- 그 밖 -----------------------------------------------------------------------
+  s
+  rc "명령이 없으면 사용법과 2" 2
+  s nope
+  rc "모르는 명령은 2" 2
+  OUT=$(cd "$T" && "$SH" "$GS" ls 2>&1); eq "저장소 밖에서는 2" $? 2
+  s -h
+  rc "-h: 0" 0
+  # man 페이지(git shelf --help 가 연다)와 -h 에 옵션이 모두 적혀 있다. 옵션은 인자를 읽는 case 문에서 뽑는다
+  local opts miss="" o
+  opts=$(grep -oE '^ +(-[A-Za-z-]+(=\*)?\|?)+\)' "$GS" | tr -d ' )' | tr '|' '\n' | sed 's/=\*$//' | grep -v -e '^--$' -e '^--help$' -e '^-$' | sort -u)
+  for o in $opts; do grep -qF -- "$(sed 's/-/\\-/g' <<< "$o")" "$MAN" || miss+="$o "; done
+  [ -n "$opts" ] && [ -z "$miss" ] && ok "man page: 옵션이 모두 있다 ($(wc -w <<< "$opts" | tr -d ' '))" || no "man page: 옵션이 모두 있다" "missing: $miss / found: $opts"
+  miss=""; for o in $opts; do grep -qF -- "$o" <<< "$OUT" || miss+="$o "; done
+  [ -z "$miss" ] && ok "-h: 옵션이 모두 있다" || no "-h: 옵션이 모두 있다" "$miss"
+}
+
+SH=/bin/bash; suite sys
+ALT=$(command -v bash)
+if [ -n "$ALT" ] && [ "$("$ALT" -c 'echo $BASH_VERSION')" != "$(/bin/bash -c 'echo $BASH_VERSION')" ]; then SH=$ALT; suite alt; fi
+
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" = 0 ]

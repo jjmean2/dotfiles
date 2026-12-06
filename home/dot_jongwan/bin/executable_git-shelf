@@ -1,0 +1,440 @@
+#!/usr/bin/env bash
+# git-shelf — 브랜치를 refs/<네임스페이스>/<날짜>/<브랜치> 에 보관하고 되살린다. 워크트리와 무관하게 쓴다.
+#
+#   git shelf add [--keep] <브랜치>...             보관하고 브랜치를 지운다. --keep 이면 보관만 한다 (브랜치는 둔다)
+#   git shelf ls [<검색어>...]                     보관 목록 (최근에 보관한 것부터)
+#   git shelf restore [--keep] [--as <이름>] <이름>  브랜치로 되살린다. --keep 이면 보관도 남긴다. --as 는 다른 이름으로
+#   git shelf drop [-n] (<이름>... | --older-than <일>)  보관을 지운다 (커밋이 다른 데서 닿지 않으면 이때 잃는다).
+#                                                  -n, --dry-run 이면 지울 것만 내고 지우지 않는다
+#     -N, --namespace <이름>   보관 자리 refs/<이름>/. 기본: git config shelf.namespace, 없으면 archive
+#     --porcelain              스크립트용 탭 형식 (터미널이 아니면 기본). --json 은 객체 하나
+#     (이 셋은 명령 앞에 둬도 된다: git shelf -N attic ls)
+#     -h                       이 도움말. git shelf --help 는 man 페이지를 연다
+#   종료 코드: 0 성공 · 1 없음, 또는 막혀서 하지 않은 것이 있다 · 2 잘못된 사용이나 실패
+#
+# 보관한 ref 는 refs/heads 밖이라 브랜치 목록에는 나오지 않지만 git 이 그 커밋을 지우지 않고 남긴다.
+# 그래서 머지되지 않은 브랜치도 부담 없이 치우고 필요하면 되살린다. 보관 ref 는 기본 refspec 에 들지 않아
+# push · fetch 되지 않는다 (이 저장소에만 남는다).
+#
+# 이름
+#   보관 하나의 이름은 <날짜>/<브랜치> 다 (2026-12-07/feat/x). 같은 날 같은 브랜치를 또 보관하면 날짜에 번호를 붙인다
+#   (2026-12-07.2/feat/x). 브랜치 이름은 건드리지 않는다: feat-2 가 "feat 의 두 번째" 인지 "feat-2 라는 브랜치" 인지
+#   헷갈리지 않게.
+#   restore · drop 에 주는 <이름>: 전체 ref · <날짜>/<브랜치> · <브랜치>.
+#     <브랜치> 만 주면 restore 는 가장 최근에 보관한 것을 고르고, drop 은 하나뿐일 때만 지운다 (여럿이면 1 로 끝나며 알린다)
+#
+# 네임스페이스
+#   --namespace → git config shelf.namespace (저장소 → 전역) → archive.  team/attic 처럼 여러 단계도 된다.
+#   git 이 쓰는 자리는 거절한다: heads tags remotes notes stash bisect replace rewritten worktree original prefetch namespaces
+#   ls · restore · drop 은 정해진 네임스페이스 하나만 본다.
+#
+# 막는 이유 (종료 코드 1. 응답에 이유가 실린다)
+#   checked-out  브랜치가 워크트리에 체크아웃돼 있거나 거기서 rebase · bisect 중이다 (지울 수 없다. --keep 으로 보관만
+#                하거나, 워크트리부터 치운다)
+#   base         베이스 브랜치다 (origin/HEAD 가 가리키는 이름의 로컬 브랜치 → main → master). --keep 은 된다
+#   not-found    그런 브랜치나 보관이 없다
+#   ambiguous    drop 에 준 브랜치 이름의 보관이 여럿이다
+#   exists       되살릴 이름의 브랜치가 이미 있다
+#   failed       git 이 거절했다 (설명에 이유). 그 항목은 아무것도 바꾸지 않은 채로 둔다
+#
+# 출력 (--porcelain: 탭으로 나눈 줄. 빈 칸은 - 로 쓴다: IFS=탭 read 가 이어진 탭을 하나로 합치기 때문이다. 칸은 뒤에만 늘린다)
+#   add      <브랜치>  <ref | ->  <deleted 1|0>  <이유 | ->  <설명 | ->
+#   ls       <ref>  <브랜치>  <날짜>  <커밋>  <커밋 시각>  <제목>
+#   restore  <ref>  <브랜치>  <커밋>  <이유 | ->  <설명 | ->
+#   drop     <ref | ->  <준 이름>  <이유 | ->  <설명 | ->
+# --json (객체 하나. 키는 뒤에만 늘린다. blocked 는 막히지 않았으면 null, 막혔으면 {reason, detail})
+#   add      {namespace, results: [{branch, ref | null, deleted, blocked}]}
+#   ls       {namespace, entries: [{ref, branch, date, head, commit_time, subject}]}
+#   restore  {ref | null, branch | null, head | null, blocked}
+#   drop     {namespace, dropped: [<ref>], not_dropped: [{name, blocked}], dry_run}   (dry_run 이면 dropped 는 지울 것이다)
+# 여러 개를 줬을 때 하나가 막혀도 나머지는 한다. 막힌 것은 아무것도 바꾸지 않는다 (보관만 되고 브랜치가 남는 일이 없다).
+# bash 3.2 에서 돈다.
+#
+# man 페이지: ~/.jongwan/share/man/man1/git-shelf.1. git 은 `git shelf --help` 를 명령에 넘기지 않고 man 페이지를 연다.
+# 옵션을 바꾸면 위 사용법과 man 페이지를 같이 고친다 (test/git-shelf/run 이 둘 다에 옵션이 모두 있는지 본다).
+set -euo pipefail
+
+readonly TAB=$'\t' NL=$'\n' US=$'\037'
+# bash 5.2 부터 ${x//a/b} 의 b 에서 & 와 \ 가 특별해졌다. 끄면 예전처럼 글자 그대로다 (json_str 이 \ 를 바꿔 넣는다)
+shopt -u patsub_replacement 2>/dev/null || true
+
+die() { printf 'git-shelf: %s\n' "$1" >&2; exit "${2:-2}"; }
+note() { printf 'git-shelf: %s\n' "$1" >&2; }
+usage() { sed -n '2,/^# 보관한 ref 는/{/^# 보관한 ref 는/d;p;}' "$0" | sed 's/^# \{0,1\}//'; }
+
+# --- 출력 --------------------------------------------------------------------------
+FMT=""   # human | porcelain | json
+C_D="" C_G="" C_Y="" C_R=""
+fmt_resolve() {
+  [ -n "$FMT" ] || { if [ -t 1 ]; then FMT=human; else FMT=porcelain; fi; }
+  [ "$FMT" = human ] && [ -z "${NO_COLOR:-}" ] || return 0
+  C_D=$'\033[2m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_R=$'\033[0m'
+}
+json_str() {  # 값 → JS (JSON 문자열). jq 없이 쓴다
+  local s=$1 bs='\' dq='"'
+  s=${s//"$bs"/$bs$bs}; s=${s//"$dq"/$bs$dq}
+  s=${s//"$TAB"/${bs}t}; s=${s//"$NL"/${bs}n}; s=${s//$'\r'/${bs}r}
+  s=${s//[[:cntrl:]]/}
+  JS="\"$s\""
+}
+json_opt() { if [ -n "$1" ]; then json_str "$1"; else JS=null; fi; }
+prow() {  # 칸들을 탭으로 이어 한 줄로. 탭·줄바꿈은 공백으로, 빈 값은 - 로
+  local out="" sep="" a
+  for a in "$@"; do a=${a//"$TAB"/ }; a=${a//"$NL"/ }; out+="$sep${a:--}"; sep=$TAB; done
+  printf '%s\n' "$out"
+}
+blocked_json() {  # $1 이유 $2 설명 → BJ (없으면 null)
+  if [ -z "$1" ]; then BJ=null; else json_str "$2"; BJ="{\"reason\":\"$1\",\"detail\":$JS}"; fi
+}
+
+# --- 네임스페이스 --------------------------------------------------------------------
+NS=""   # 보관 자리 (refs/ 를 뺀 것)
+ns_resolve() {  # $1 --namespace 로 준 값 (없으면 빈 값)
+  NS=$1
+  [ -n "$NS" ] || NS=$(git config --get shelf.namespace 2>/dev/null || true)
+  [ -n "$NS" ] || NS=archive
+  NS=${NS#refs/}; NS=${NS%/}
+  case ${NS%%/*} in
+    heads|tags|remotes|notes|stash|bisect|replace|rewritten|worktree|original|prefetch|namespaces)
+      die "namespace '$NS': refs/${NS%%/*} belongs to git" ;;
+  esac
+  git check-ref-format "refs/$NS/2000-01-01/x" 2>/dev/null || die "namespace '$NS' is not a valid ref name"
+}
+
+# --- 보관 목록 ----------------------------------------------------------------------
+# S_REF S_BRANCH S_DATE S_HEAD S_TIME S_SUBJ (같은 인덱스. 최근에 보관한 것부터: 날짜 → 그날의 번호 → 브랜치 이름).
+# 날짜 자리가 YYYY-MM-DD 나 YYYY-MM-DD.N 이 아닌 ref 는 보관이 아니다 (같은 네임스페이스에 다른 것이 있을 수 있다)
+S_REF=() S_BRANCH=() S_DATE=() S_HEAD=() S_TIME=() S_SUBJ=()
+shelf_load() {
+  local ref head ts subj rest date branch day n _key
+  S_REF=(); S_BRANCH=(); S_DATE=(); S_HEAD=(); S_TIME=(); S_SUBJ=()
+  while IFS=$US read -r _key ref date branch head ts subj; do   # _key 는 정렬에만 쓴 칸이다
+    [ -n "$ref" ] || continue
+    S_REF+=("$ref"); S_BRANCH+=("$branch"); S_DATE+=("$date"); S_HEAD+=("$head"); S_TIME+=("${ts:-0}"); S_SUBJ+=("$subj")
+  done < <(
+    git for-each-ref "refs/$NS" --format='%(refname)%1f%(objectname)%1f%(committerdate:unix)%1f%(subject)' |
+      while IFS=$US read -r ref head ts subj; do
+        rest=${ref#"refs/$NS/"}; date=${rest%%/*}; branch=${rest#*/}
+        [ "$rest" != "$date" ] && [ -n "$branch" ] || continue
+        day=${date%%.*}; n=1; [ "$date" = "$day" ] || n=${date#*.}
+        # 패턴 앞에 ( 를 둔다: bash 3.2 는 <( ) 안의 case 에서 짝 없는 ) 를 프로세스 치환의 끝으로 읽는다
+        case $day in ([0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]) ;; (*) continue ;; esac
+        case $n in (''|*[!0-9]*) continue ;; esac
+        # 정렬 키: 날짜(내림) · 번호(내림) · 브랜치(오름). 번호는 자릿수를 맞춘다
+        printf '%s %06d%s%s%s%s%s%s%s%s%s%s%s%s\n' "$day" "$n" "$US" "$ref" "$US" "$date" "$US" "$branch" "$US" "$head" "$US" "$ts" "$US" "$subj"
+      done | LC_ALL=C sort -t "$US" -k1,1r -k4,4
+  )
+}
+# 이름 → 맞는 보관의 인덱스들 (M_IDX, 최근 것부터). 이름: 전체 ref · <날짜>/<브랜치> · <브랜치>
+M_IDX=()
+shelf_match() {
+  local name=$1 i
+  M_IDX=()
+  for i in ${S_REF[@]+"${!S_REF[@]}"}; do
+    if [ "${S_REF[$i]}" = "$name" ] || [ "${S_DATE[$i]}/${S_BRANCH[$i]}" = "$name" ] || [ "${S_BRANCH[$i]}" = "$name" ]; then M_IDX+=("$i"); fi
+  done
+}
+# 새 보관을 쓴다 → NEW_REF. 자리는 refs/<ns>/<오늘>/<브랜치>, 못 쓰면 refs/<ns>/<오늘>.2/<브랜치>, .3 …
+# "없을 때만 쓴다"(옛 값을 빈 문자열로)로 써 보고 실패하면 다음 자리로 간다. 실패하는 경우는 둘이다: 이미 있다 ·
+# 같은 날 feat 와 feat/x 처럼 한쪽 이름이 다른 쪽의 디렉토리와 겹친다 (ref 는 파일이면서 디렉토리일 수 없다)
+shelf_write() {  # $1 브랜치 $2 커밋
+  local today n=1
+  today=${GIT_SHELF_TODAY:-$(date +%Y-%m-%d)}   # GIT_SHELF_TODAY 는 테스트가 날짜를 고정하는 스위치다
+  while [ "$n" -le 99 ]; do
+    if [ "$n" = 1 ]; then NEW_REF="refs/$NS/$today/$1"; else NEW_REF="refs/$NS/$today.$n/$1"; fi
+    git update-ref "$NEW_REF" "$2" "" 2>/dev/null && return 0
+    n=$((n + 1))
+  done
+  NEW_REF=""; return 1
+}
+default_base() {  # origin/HEAD 가 가리키는 브랜치의 로컬 사본 → main → master → 없음(빈 값)
+  local b
+  if b=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); then
+    b=${b#origin/}; git show-ref -q --verify "refs/heads/$b" && { printf '%s' "$b"; return; }
+  fi
+  for b in main master; do git show-ref -q --verify "refs/heads/$b" && { printf '%s' "$b"; return; }; done
+  return 0
+}
+age_of() {  # $1 epoch → AGE
+  local d=$((NOW - $1))
+  if [ "$1" -le 0 ]; then AGE=""
+  elif [ "$d" -lt 3600 ]; then AGE="$((d / 60))m"
+  elif [ "$d" -lt 86400 ]; then AGE="$((d / 3600))h"
+  elif [ "$d" -lt 1209600 ]; then AGE="$((d / 86400))d"
+  elif [ "$d" -lt 5184000 ]; then AGE="$((d / 604800))w"
+  elif [ "$d" -lt 31536000 ]; then AGE="$((d / 2592000))mo"
+  else AGE="$((d / 31536000))y"; fi
+}
+
+# --- add ---------------------------------------------------------------------------
+cmd_add() {
+  local keep="" ns=$G_NS b
+  local -a names=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --keep) keep=1 ;;
+      -N|--namespace) [ $# -ge 2 ] || die "add: $1 needs a name"; ns=$2; shift ;;
+      --namespace=*) ns=${1#--namespace=} ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; names+=("$@"); break ;;
+      -*) die "add: unknown option '$1' (see git shelf -h)" ;;
+      *) names+=("$1") ;;
+    esac
+    shift
+  done
+  [ ${#names[@]} -gt 0 ] || die "add: name a branch"
+  fmt_resolve; ns_resolve "$ns"
+  local base wt rc=0 sep="" out="" ref deleted reason detail sha err
+  base=$(default_base)
+  for b in "${names[@]}"; do
+    ref=""; deleted=0; reason=""; detail=""
+    if ! git show-ref -q --verify "refs/heads/$b"; then reason=not-found; detail="no local branch '$b'"
+    elif [ -z "$keep" ] && [ "$b" = "$base" ]; then reason=base; detail="the base branch is not shelved away (--keep copies it)"
+    elif [ -z "$keep" ] && wt=$(git for-each-ref --format='%(worktreepath)' "refs/heads/$b") && [ -n "$wt" ]; then
+      reason=checked-out; detail="checked out in $wt (remove that worktree first, or --keep to only copy)"
+    elif ! sha=$(git rev-parse -q --verify "refs/heads/$b^{commit}"); then reason=failed; detail="cannot read branch '$b'"
+    elif ! shelf_write "$b" "$sha"; then reason=failed; detail="cannot write a ref under refs/$NS for '$b'"
+    else
+      ref=$NEW_REF
+      if [ -z "$keep" ]; then
+        # 보관한 커밋 그대로일 때만 지운다. branch -D 로 지워야 그 브랜치의 설정(branch.<이름>.*)과 reflog 도 함께 치워진다.
+        # 못 지우면 방금 쓴 보관을 되돌린다: 보관만 되고 브랜치가 남으면 다음 번에 같은 것이 또 쌓인다.
+        # git 의 말은 영어로 받는다 (이유를 가르려고). 워크트리에서 rebase · bisect 중인 브랜치는 위의 worktreepath 로는
+        # 안 보이고 여기서 거절된다
+        if [ "$(git rev-parse -q --verify "refs/heads/$b^{commit}")" != "$sha" ]; then err="the branch moved while shelving"
+        elif err=$(LC_ALL=C git branch -q -D "$b" 2>&1); then deleted=1; err=""; fi
+        if [ "$deleted" = 0 ]; then
+          git update-ref -d "$ref" "$sha" 2>/dev/null || true
+          ref=""; err=${err##*"$NL"}; err=${err#error: }
+          case $err in
+            *"used by worktree"*|*"checked out at"*) reason=checked-out; detail="$err (--keep to only copy)" ;;
+            *) reason=failed; detail=$err ;;
+          esac
+        fi
+      fi
+    fi
+    [ -z "$reason" ] || rc=1
+    case $FMT in
+      json)
+        json_str "$b"; out+="$sep{\"branch\":$JS"; json_opt "$ref"; out+=",\"ref\":$JS"
+        if [ "$deleted" = 1 ]; then out+=',"deleted":true'; else out+=',"deleted":false'; fi
+        blocked_json "$reason" "$detail"; out+=",\"blocked\":$BJ}"; sep=, ;;
+      porcelain) prow "$b" "$ref" "$deleted" "$reason" "$detail" ;;
+      human)
+        if [ -n "$reason" ]; then printf '%sblocked%s  %s  %s%s: %s%s\n' "$C_Y" "$C_R" "$b" "$C_D" "$reason" "$detail" "$C_R"
+        elif [ "$deleted" = 1 ]; then printf '%sshelved%s  %s → %s  %s(branch deleted)%s\n' "$C_G" "$C_R" "$b" "$ref" "$C_D" "$C_R"
+        else printf '%sshelved%s  %s → %s  %s(branch kept)%s\n' "$C_G" "$C_R" "$b" "$ref" "$C_D" "$C_R"; fi ;;
+    esac
+  done
+  if [ "$FMT" = json ]; then json_str "$NS"; printf '{"namespace":%s,"results":[%s]}\n' "$JS" "$out"; fi
+  return $rc
+}
+
+# --- ls ----------------------------------------------------------------------------
+cmd_ls() {
+  local ns=$G_NS t i ok cased=0
+  local -a terms=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -N|--namespace) [ $# -ge 2 ] || die "ls: $1 needs a name"; ns=$2; shift ;;
+      --namespace=*) ns=${1#--namespace=} ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; terms+=("$@"); break ;;
+      -*) die "ls: unknown option '$1' (see git shelf -h)" ;;
+      *) terms+=("$1") ;;
+    esac
+    shift
+  done
+  fmt_resolve; ns_resolve "$ns"
+  shelf_load
+  # 검색어는 브랜치 이름에 모두 들어 있어야 한다. 대문자가 있을 때만 대소문자를 가린다
+  for t in ${terms[@]+"${terms[@]}"}; do [[ $t == *[[:upper:]]* ]] && cased=1; done
+  local -a show=()
+  [ "$cased" = 1 ] || shopt -s nocasematch
+  for i in ${S_REF[@]+"${!S_REF[@]}"}; do
+    ok=1
+    for t in ${terms[@]+"${terms[@]}"}; do [[ ${S_BRANCH[$i]} == *"$t"* ]] || { ok=0; break; }; done
+    [ "$ok" = 0 ] || show+=("$i")
+  done
+  shopt -u nocasematch
+  case $FMT in
+    json)
+      local sep="" out=""
+      for i in ${show[@]+"${show[@]}"}; do
+        json_str "${S_REF[$i]}"; out+="$sep{\"ref\":$JS"; json_str "${S_BRANCH[$i]}"; out+=",\"branch\":$JS"
+        json_str "${S_DATE[$i]}"; out+=",\"date\":$JS"; json_str "${S_HEAD[$i]}"; out+=",\"head\":$JS"
+        out+=",\"commit_time\":${S_TIME[$i]}"; json_str "${S_SUBJ[$i]}"; out+=",\"subject\":$JS}"; sep=,
+      done
+      json_str "$NS"; printf '{"namespace":%s,"entries":[%s]}\n' "$JS" "$out" ;;
+    porcelain)
+      for i in ${show[@]+"${show[@]}"}; do prow "${S_REF[$i]}" "${S_BRANCH[$i]}" "${S_DATE[$i]}" "${S_HEAD[$i]}" "${S_TIME[$i]}" "${S_SUBJ[$i]}"; done ;;
+    human)
+      if [ ${#show[@]} -eq 0 ]; then note "nothing shelved under refs/$NS${terms[*]+ matching: ${terms[*]}}"; return 0; fi
+      local w=6 dw=10
+      NOW=$(date +%s)
+      for i in "${show[@]}"; do
+        [ ${#S_BRANCH[$i]} -le "$w" ] || w=${#S_BRANCH[$i]}
+        [ ${#S_DATE[$i]} -le "$dw" ] || dw=${#S_DATE[$i]}
+      done
+      [ "$w" -le 44 ] || w=44
+      printf '%s%-*s  %-*s  %-7s  %-4s %s%s\n' "$C_D" "$dw" SHELVED "$w" BRANCH COMMIT AGE SUBJECT "$C_R"
+      for i in "${show[@]}"; do
+        age_of "${S_TIME[$i]}"
+        printf '%s%-*s%s  %-*s  %s%s%s  %s%-4s%s %s\n' "$C_D" "$dw" "${S_DATE[$i]}" "$C_R" "$w" "${S_BRANCH[$i]}" \
+          "$C_Y" "${S_HEAD[$i]:0:7}" "$C_R" "$C_D" "$AGE" "$C_R" "${S_SUBJ[$i]}"
+      done
+      printf '%s%d shelved under refs/%s · restore: git shelf restore <branch>%s\n' "$C_D" "${#show[@]}" "$NS" "$C_R" ;;
+  esac
+}
+
+# --- restore -----------------------------------------------------------------------
+cmd_restore() {
+  local keep="" ns=$G_NS as="" name=""
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --keep) keep=1 ;;
+      --as) [ $# -ge 2 ] || die "restore: --as needs a branch name"; as=$2; shift ;;
+      --as=*) as=${1#--as=} ;;
+      -N|--namespace) [ $# -ge 2 ] || die "restore: $1 needs a name"; ns=$2; shift ;;
+      --namespace=*) ns=${1#--namespace=} ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; [ $# -le 1 ] || die "restore: one name only"; name=${1:-}; break ;;
+      -*) die "restore: unknown option '$1' (see git shelf -h)" ;;
+      *) [ -z "$name" ] || die "restore: one name only: $name, $1"; name=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$name" ] || die "restore: name a shelved branch (git shelf ls)"
+  fmt_resolve; ns_resolve "$ns"
+  shelf_load; shelf_match "$name"
+  local ref="" branch="" head="" reason="" detail="" i
+  if [ ${#M_IDX[@]} -eq 0 ]; then reason=not-found; detail="nothing shelved as '$name' under refs/$NS"
+  else
+    i=${M_IDX[0]}; ref=${S_REF[$i]}; head=${S_HEAD[$i]}; branch=${as:-${S_BRANCH[$i]}}   # 여럿이면 가장 최근에 보관한 것
+    if ! git check-ref-format --branch "$branch" >/dev/null 2>&1; then die "restore: not a valid branch name: $branch"
+    elif git show-ref -q --verify "refs/heads/$branch"; then reason=exists; detail="branch '$branch' already exists (--as <name> restores under another name)"
+    else
+      git update-ref "refs/heads/$branch" "$head" "" || die "restore: cannot create branch '$branch'"
+      [ -n "$keep" ] || git update-ref -d "$ref" "$head" || note "restored, but could not remove $ref"
+    fi
+  fi
+  case $FMT in
+    json)
+      local o
+      json_opt "$ref"; o="{\"ref\":$JS"; json_opt "$branch"; o+=",\"branch\":$JS"; json_opt "$head"; o+=",\"head\":$JS"
+      blocked_json "$reason" "$detail"; printf '%s,"blocked":%s}\n' "$o" "$BJ" ;;
+    porcelain) prow "$ref" "$branch" "$head" "$reason" "$detail" ;;
+    human)
+      if [ -n "$reason" ]; then printf '%sblocked%s  %s  %s%s: %s%s\n' "$C_Y" "$C_R" "$name" "$C_D" "$reason" "$detail" "$C_R"
+      else printf '%srestored%s  %s ← %s%s\n' "$C_G" "$C_R" "$branch" "$ref" "${keep:+  $C_D(still shelved)$C_R}"; fi ;;
+  esac
+  [ -z "$reason" ]
+}
+
+# --- drop --------------------------------------------------------------------------
+cmd_drop() {
+  local ns=$G_NS older="" name i cutoff dry=0
+  local -a names=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -n|--dry-run) dry=1 ;;
+      --older-than) [ $# -ge 2 ] || die "drop: --older-than needs a number of days"; older=$2; shift ;;
+      --older-than=*) older=${1#--older-than=} ;;
+      -N|--namespace) [ $# -ge 2 ] || die "drop: $1 needs a name"; ns=$2; shift ;;
+      --namespace=*) ns=${1#--namespace=} ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; names+=("$@"); break ;;
+      -*) die "drop: unknown option '$1' (see git shelf -h)" ;;
+      *) names+=("$1") ;;
+    esac
+    shift
+  done
+  if [ -n "$older" ]; then
+    [ ${#names[@]} -eq 0 ] || die "drop: give names or --older-than, not both"
+    case $older in ''|*[!0-9]*) die "drop: --older-than needs a number of days: $older" ;; esac
+  else [ ${#names[@]} -gt 0 ] || die "drop: name what to drop, or --older-than <days>"; fi
+  fmt_resolve; ns_resolve "$ns"
+  shelf_load
+  # 지울 것: "<인덱스 | ->US<준 이름>US<이유>US<설명>"
+  local -a todo=()
+  if [ -n "$older" ]; then
+    # 그날로부터 <일> 일이 지난 것. 날짜는 BSD date (-v) 와 GNU date (-d) 가 다르다
+    cutoff=$(date -v-"$older"d +%Y-%m-%d 2>/dev/null || date -d "$older days ago" +%Y-%m-%d 2>/dev/null) || die "drop: cannot compute the date"
+    [ -z "${GIT_SHELF_TODAY:-}" ] || cutoff=$(date -j -v-"$older"d -f %Y-%m-%d "$GIT_SHELF_TODAY" +%Y-%m-%d 2>/dev/null || date -d "$GIT_SHELF_TODAY $older days ago" +%Y-%m-%d)
+    for i in ${S_REF[@]+"${!S_REF[@]}"}; do
+      [[ ${S_DATE[$i]%%.*} < $cutoff ]] && todo+=("$i$US${S_DATE[$i]}/${S_BRANCH[$i]}$US$US")
+    done
+  else
+    for name in "${names[@]}"; do
+      shelf_match "$name"
+      if [ ${#M_IDX[@]} -eq 0 ]; then todo+=("-$US$name${US}not-found${US}nothing shelved as '$name' under refs/$NS")
+      elif [ ${#M_IDX[@]} -gt 1 ]; then
+        local list=""; for i in "${M_IDX[@]}"; do list+=" ${S_DATE[$i]}/${S_BRANCH[$i]}"; done
+        todo+=("-$US$name${US}ambiguous${US}several are shelved as '$name': say which —$list")
+      else todo+=("${M_IDX[0]}$US$name$US$US"); fi
+    done
+  fi
+  local rc=0 e given reason detail ref sep="" out="" bout="" bsep=""
+  for e in ${todo[@]+"${todo[@]}"}; do
+    IFS=$US read -r i given reason detail <<< "$e"
+    ref=""
+    if [ "$i" != - ]; then
+      ref=${S_REF[$i]}
+      # --dry-run 은 여기만 건너뛴다: 어느 것이 걸리고 어느 것이 막히는지는 실제와 같은 길로 정한다
+      [ "$dry" = 1 ] || git update-ref -d "$ref" "${S_HEAD[$i]}" || { reason=failed; detail="could not delete $ref"; ref=""; }
+    fi
+    [ -z "$reason" ] || rc=1
+    case $FMT in
+      json)
+        if [ -n "$ref" ]; then json_str "$ref"; out+="$sep$JS"; sep=,
+        else json_str "$given"; bout+="$bsep{\"name\":$JS"; blocked_json "$reason" "$detail"; bout+=",\"blocked\":$BJ}"; bsep=,; fi ;;
+      porcelain) prow "$ref" "$given" "$reason" "$detail" ;;
+      human)
+        if [ -n "$ref" ] && [ "$dry" = 1 ]; then printf '%swould drop%s  %s\n' "$C_G" "$C_R" "$ref"
+        elif [ -n "$ref" ]; then printf '%sdropped%s  %s\n' "$C_G" "$C_R" "$ref"
+        else printf '%sblocked%s  %s  %s%s: %s%s\n' "$C_Y" "$C_R" "$given" "$C_D" "$reason" "$detail" "$C_R"; fi ;;
+    esac
+  done
+  if [ "$FMT" = json ]; then
+    local dj=false; [ "$dry" = 0 ] || dj=true
+    json_str "$NS"; printf '{"namespace":%s,"dropped":[%s],"not_dropped":[%s],"dry_run":%s}\n' "$JS" "$out" "$bout" "$dj"
+  fi
+  [ "$FMT" != human ] || [ ${#todo[@]} -gt 0 ] || note "nothing to drop"
+  [ "$FMT" != human ] || [ "$dry" = 0 ] || [ ${#todo[@]} -eq 0 ] || printf '%s(dry run: nothing was changed)%s\n' "$C_D" "$C_R"
+  return $rc
+}
+
+# --- 인자 --------------------------------------------------------------------------
+# 네임스페이스와 출력 형식은 명령 앞에 둬도 된다
+G_NS=""
+while [ $# -gt 0 ]; do
+  case $1 in
+    -N|--namespace) [ $# -ge 2 ] || die "$1 needs a name"; G_NS=$2; shift 2 ;;
+    --namespace=*) G_NS=${1#--namespace=}; shift ;;
+    --porcelain) FMT=porcelain; shift ;;
+    --json) FMT=json; shift ;;
+    *) break ;;
+  esac
+done
+cmd=${1:-}
+[ $# -eq 0 ] || shift
+case $cmd in
+  -h|--help|help) usage; exit 0 ;;
+  "") usage >&2; exit 2 ;;
+esac
+git rev-parse --git-dir >/dev/null 2>&1 || die "not a git repository"
+case $cmd in
+  add) cmd_add "$@" ;;
+  ls|list) cmd_ls "$@" ;;
+  restore) cmd_restore "$@" ;;
+  drop) cmd_drop "$@" ;;
+  *) die "unknown command '$cmd' (add, ls, restore, drop)" ;;
+esac

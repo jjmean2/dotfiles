@@ -71,5 +71,8 @@ man 페이지는 `home/dot_jongwan/share/man/man1/` → `~/.jongwan/share/man/ma
 `impact-docs` 는 여기 있지 않고 Claude Code 플러그인 `lean-agent` 의 `bin/` 에 있다 (스킬도 부르고, 플러그인을 저장소로 떼어 낼 때
 같이 간다). `home/dot_jongwan/bin/symlink_impact-docs.tmpl` 이 그 파일로 심볼릭 링크만 건다.
 
+`git-shelf` 는 브랜치를 `refs/archive/<날짜>/<브랜치>` 에 보관하고 되살리는 명령이다 (`git shelf add | ls | restore | drop`.
+man 페이지와 `test/git-shelf/run` 이 있다). 다른 도구는 이것을 이름으로 부르고 `--porcelain` 출력만 읽는다.
+
 `git-merged` 는 명령이면서 라이브러리다: tmux-dev 의 워크트리 피커가 source 해서 함수로 쓴다 (파일 머리말).
 그래서 자리(`~/.jongwan/bin/git-merged`)를 옮기면 `tmux-dev-worktree` 의 source 줄도 같이 고친다. 테스트는 `test/git-merged/run`.
