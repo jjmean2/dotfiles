@@ -1,0 +1,167 @@
+#!/bin/bash
+# test/agent-state/run — agent-state 의 tmux 쪽을 격리한 tmux 서버에서 확인한다.
+#   훅이 패널 옵션을 쓰는 것, gc 가 대화 ID 를 맞추는 것 (claude-plugins/agent-state/bin/agent-state)
+#   resurrect 가 패널 옵션만 읽어 agent 줄을 내는 것 (home/dot_config/tmux/scripts/executable_resurrect)
+#
+#   test/agent-state/run [hook|gc|resurrect]…     인자가 없으면 전부
+#
+# tmux 밖에서 레코드만 보는 훅 번역은 claude-plugins/agent-state/test/run 에 있다.
+# 격리: 스크립트는 모두 env -i 로 띄우고 TMUX · TMUX_PANE 을 이 테스트의 서버(tmux -L)로 적어 준다. 물려받게 두면 gc 가
+# 실제 패널의 옵션을 지운다. 레코드 자리(AGENT_STATE_DIR)와 HOME 도 임시 디렉토리다. 알림은 끈다.
+# sh 스크립트는 /bin/sh 로 돈다 (macOS 에서는 bash 3.2 의 POSIX 모드). 다른 셸로 보려면 AS_TEST_SH=/bin/dash test/agent-state/run.
+# 실패한 항목이 있으면 종료 코드 1.
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+AS=$ROOT/claude-plugins/agent-state/bin/agent-state
+SRC=$ROOT/home/dot_config/tmux
+command -v tmux >/dev/null || { echo "tmux 가 없다" >&2; exit 1; }
+TP=$(dirname "$(command -v tmux)")
+T=$(mktemp -d "${TMPDIR:-/tmp}/agent-state-tmux-test.XXXXXX"); T=$(cd "$T" && pwd -P)
+SOCK=as-test-$$
+tm() { env -u TMUX -u TMUX_PANE tmux -L "$SOCK" -f /dev/null "$@"; }
+trap 'tm kill-server 2>/dev/null; /bin/rm -rf "$T"' EXIT
+pass=0; fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/       | /'; }
+has() { case $1 in *"$2"*) return 0 ;; esac; return 1; }
+# eq <이름> <얻은 값> <바라는 값>
+eq() { if [ "$2" = "$3" ]; then ok "$1"; else no "$1" "want: $3
+got:  $2"; fi; }
+# in_ <이름> <글> <있어야 할 글자>…   /  out_ <이름> <글> <없어야 할 글자>…
+in_() { local n=$1 s=$2 w; shift 2; for w in "$@"; do has "$s" "$w" || { no "$n" "want: $w
+got:
+$s"; return; }; done; ok "$n"; }
+out_() { local n=$1 s=$2 w; shift 2; for w in "$@"; do ! has "$s" "$w" || { no "$n" "must not have: $w
+got:
+$s"; return; }; done; ok "$n"; }
+
+# 어댑터를 설치된 모양(executable_ 를 뗀 이름)으로 옮겨 둔다.
+A=$T/adapter; mkdir -p "$A/bin" "$T/home" "$T/scripts"
+/bin/cp "$SRC/plugins/agent-state/executable_agent-state.tmux" "$A/agent-state.tmux"
+for f in "$SRC"/plugins/agent-state/bin/executable_*; do b=${f##*/}; /bin/cp "$f" "$A/bin/${b#executable_}"; done
+/bin/cp "$SRC/scripts/executable_resurrect" "$T/scripts/resurrect"
+chmod +x "$A/agent-state.tmux" "$A"/bin/* "$T/scripts/resurrect"
+SH=${AS_TEST_SH:-/bin/sh}
+if [ "$SH" != /bin/sh ]; then
+  for f in "$A"/bin/*; do sed "1s|^#!/bin/sh\$|#!$SH|" "$f" >"$f.new" && /bin/mv -f "$f.new" "$f" && chmod +x "$f"; done
+fi
+
+# 서버를 새로 띄운다. 패널은 모두 `sleep 600` 이다. TMUXENV 는 스크립트에 넘길 $TMUX 값.
+start() {
+  tm kill-server 2>/dev/null
+  tm new-session -d -s demo -x 120 -y 30 'sleep 600'
+  TMUXENV="$(tm display-message -p -t demo '#{socket_path}'),$(tm display-message -p '#{pid}'),0"
+  SRV=$(tm display-message -p '#{pid}')
+  P0=$(tm display-message -p -t demo '#{pane_id}')
+  D=$T/rec.$RANDOM; mkdir -p "$D"
+}
+newpane() { tm new-window -d -P -F '#{pane_id}' -t demo: 'sleep 600'; }   # 새 창의 패널 ID
+popt() { tm show-options -pqv -t "$1" "$2"; }                              # popt <패널> <옵션>
+# run_ [VAR=값…] -- <명령…> : 스크립트를 격리해 띄운다 (TMUX 는 이 테스트의 서버)
+run_() {
+  local e=(); while [ "$1" != -- ]; do e+=("$1"); shift; done; shift
+  env -i PATH="$TP:/usr/bin:/bin" HOME="$T/home" TMUX="$TMUXENV" AGENT_STATE_DIR="$D" AGENT_STATE_NOTIFY_ON=off "${e[@]}" "$@"
+}
+# hook <패널> <이벤트> <입력> : 그 패널에서 뜬 claude 가 부른 것처럼. 파이프로 넘기면 훅의 부모가 곧 사라지는 서브셸이 되므로
+# 입력은 파일로 준다 (훅의 부모 = 이 셸 = 패널의 주인).
+hook() { printf '%s' "$3" >"$T/in"; run_ TMUX_PANE="$1" -- "$SH" "$AS" hook claude "$2" <"$T/in"; }
+# record <이름> <상태> <대화 ID> <pid> <패널> [since] : 레코드를 손으로 쓴다
+record() {
+  printf '{"v":1,"state":"%s","reason":"","agent":"claude","session":"%s","pid":%s,"tmux_pane":"%s","tty":"none","cwd":"/work","since":%s,"transcript":""}\n' \
+    "$2" "$3" "$4" "$5" "${6:-1796580000}" >"$D/$1.json"
+}
+# old_pane <패널> <상태> <pid> : @agent_session 을 쓰지 않던 판의 훅이 남긴 모양 (옵션 다섯)
+old_pane() {
+  tm set -p -t "$1" @agent_state "$2" \; set -p -t "$1" @agent_reason '' \; set -p -t "$1" @agent_name claude \; \
+     set -p -t "$1" @agent_pid "$3" \; set -p -t "$1" @agent_since 1796580000
+}
+deadpid() { ( : ) & local p=$!; wait "$p" 2>/dev/null; printf '%s' "$p"; }
+all_opts() { tm show-options -g | grep '^@agent'; tm list-panes -a -F '#{pane_id} #{@agent_state}|#{@agent_reason}|#{@agent_name}|#{@agent_pid}|#{@agent_since}|#{@agent_session}|#{pane_pb_state}'; }
+
+t_hook() {
+  start
+  local s=11111111-aaaa c
+  c='"session_id":"'$s'","transcript_path":"/t/x.jsonl","cwd":"/work/proj"'
+  hook "$P0" SessionStart "{$c,\"hook_event_name\":\"SessionStart\",\"source\":\"startup\"}"
+  eq "hook: SessionStart → @agent_state idle" "$(popt "$P0" @agent_state)" idle
+  eq "hook: 대화 ID 를 패널에 쓴다 (@agent_session)" "$(popt "$P0" @agent_session)" "$s"
+  eq "hook: 주인 pid 는 훅의 부모" "$(popt "$P0" @agent_pid)" "$$"
+  hook "$P0" UserPromptSubmit "{$c}"
+  eq "hook: UserPromptSubmit → running, 대화 ID 그대로" "$(popt "$P0" @agent_state) $(popt "$P0" @agent_session)" "running $s"
+  # /clear: 앞 세션이 clear 로 끝나고 곧바로 새 세션이 시작한다
+  hook "$P0" SessionEnd "{$c,\"reason\":\"clear\"}"
+  eq "hook: /clear 의 SessionEnd 는 패널을 지우지 않는다" "$(popt "$P0" @agent_session)" "$s"
+  hook "$P0" SessionStart '{"session_id":"22222222-bbbb","cwd":"/work/proj","source":"clear"}'
+  eq "hook: /clear 뒤 새 대화 ID 로 바뀐다" "$(popt "$P0" @agent_session)" 22222222-bbbb
+  hook "$P0" SessionEnd '{"session_id":"22222222-bbbb","cwd":"/work/proj","reason":"other"}'
+  eq "hook: 끝나면 여섯 옵션을 모두 지운다" \
+    "$(tm display-message -p -t "$P0" '[#{@agent_state}#{@agent_reason}#{@agent_name}#{@agent_pid}#{@agent_since}#{@agent_session}]')" "[]"
+  # 패널의 주인이 아닌 세션(패널 안 claude 가 띄운 claude -p)은 패널을 건드리지 않는다
+  old_pane "$P0" running "$SRV"; tm set -p -t "$P0" @agent_session owner-id
+  hook "$P0" SessionStart '{"session_id":"nested-id","cwd":"/work/proj","source":"startup"}'
+  eq "hook: 주인이 아닌 세션은 @agent_session 을 덮지 않는다" "$(popt "$P0" @agent_state) $(popt "$P0" @agent_session)" "running owner-id"
+}
+
+t_gc() {
+  start
+  local p1 p2 p3 p4 dead; p1=$(newpane); p2=$(newpane); p3=$(newpane); p4=$(newpane); dead=$(deadpid)
+  # P0: 옛 판의 훅이 남긴 패널(대화 ID 없음) + 그 주인의 레코드
+  old_pane "$P0" running "$$";  record claude-new-id running new-id "$$" "$P0"
+  # p1: 대화 ID 가 낡았다 (옛 판에서 /clear). 레코드가 둘이면 나중 것
+  old_pane "$p1" running "$$";  tm set -p -t "$p1" @agent_session stale-id
+  record claude-older running older-id "$$" "$p1" 100; record claude-fresh running fresh-id "$$" "$p1" 200
+  # p2: 사람이 표시를 지운 패널(idle) 인데 레코드는 done 그대로
+  old_pane "$p2" idle "$$";     record claude-acked 'done' acked-id "$$" "$p2"
+  # p3: 레코드의 pid 가 패널 주인과 다르다 (패널 안에서 띄운 claude -p)
+  old_pane "$p3" running "$SRV"; record claude-nested running nested-id "$$" "$p3"
+  # p4: 주인이 죽었다
+  old_pane "$p4" running "$dead"; tm set -p -t "$p4" @agent_session gone-id; record claude-gone running gone-id "$dead" "$p4"
+  # 글자가 이상한 대화 ID 는 옮기지 않는다
+  local p5; p5=$(newpane); old_pane "$p5" running "$$"; record claude-bad running 'x;rm -rf' "$$" "$p5"
+  run_ -- "$SH" "$AS" gc
+  eq "gc: 대화 ID 가 없는 패널을 레코드에서 채운다" "$(popt "$P0" @agent_session)" new-id
+  eq "gc: 낡은 대화 ID 를 고친다 (레코드가 둘이면 나중 것)" "$(popt "$p1" @agent_session)" fresh-id
+  eq "gc: 상태는 건드리지 않는다 (지운 표시는 idle 그대로)" "$(popt "$p2" @agent_state) $(popt "$p2" @agent_session)" "idle acked-id"
+  eq "gc: 패널 주인이 아닌 레코드는 쓰지 않는다" "[$(popt "$p3" @agent_session)]" "[]"
+  eq "gc: 주인이 죽은 패널은 여섯 옵션을 모두 지운다" \
+    "$(tm display-message -p -t "$p4" '[#{@agent_state}#{@agent_reason}#{@agent_name}#{@agent_pid}#{@agent_since}#{@agent_session}]')" "[]"
+  if [ -e "$D/claude-gone.json" ]; then no "gc: 주인이 죽은 레코드를 지운다"; else ok "gc: 주인이 죽은 레코드를 지운다"; fi
+  eq "gc: 글자를 가려 받는다 (셸 글자가 든 대화 ID 는 옮기지 않는다)" "[$(popt "$p5" @agent_session)]" "[]"
+  # 주인 없이 대화 ID 만 남은 패널 (옛 판의 훅은 끝날 때 @agent_session 을 지우지 않는다)
+  local p6; p6=$(newpane); tm set -p -t "$p6" @agent_session orphan-id; run_ -- "$SH" "$AS" gc
+  eq "gc: 주인 없이 남은 대화 ID 를 지운다" "[$(popt "$p6" @agent_session)]" "[]"
+  local before; before=$(all_opts); run_ -- "$SH" "$AS" gc
+  eq "gc: 다시 돌려도 바뀌는 것이 없다" "$(all_opts)" "$before"
+  # 새 세션이 시작하면 gc 가 돈다 (옛 판으로 떠 있는 다른 패널이 그때 채워진다)
+  tm set -pu -t "$P0" @agent_session
+  hook "$p5" SessionStart '{"session_id":"starter","cwd":"/w","source":"startup"}'
+  eq "gc: 다른 세션의 SessionStart 가 채운다" "$(popt "$P0" @agent_session)" new-id
+}
+
+t_resurrect() {
+  start
+  local p1 p2 p3 p4 p5 p6 dead f=$T/save.txt; dead=$(deadpid)
+  p1=$(newpane); p2=$(newpane); p3=$(newpane); p4=$(newpane); p5=$(newpane); p6=$(newpane)
+  seta() { tm set -p -t "$1" @agent_name "$2" \; set -p -t "$1" @agent_session "$3" \; set -p -t "$1" @agent_pid "$4" \; set -p -t "$1" @agent_state running; }
+  seta "$P0" claude conv-a "$$"          # 0: claude
+  seta "$p1" cursor conv_b "$SRV"        # 1: cursor
+  seta "$p2" claude conv-dead "$dead"    # 2: 주인이 죽었다
+  seta "$p3" claude 'x;rm -rf' "$$"      # 3: 셸 글자가 든 대화 ID
+  seta "$p4" codex conv-codex "$$"       # 4: 다시 띄우는 명령을 모르는 에이전트
+  old_pane "$p5" running "$$"            # 5: 대화 ID 가 없다 (옛 판의 훅)
+                                         # 6: 에이전트가 아니다
+  save() { printf 'pane\tdemo\t0\t1\t:*\t0\ttitle\t:/tmp\t1\tsleep\t:sleep 600\nwindow\tdemo\t0\t:sleep\t1\t:*\tlayout\t:\n' >"$f"; }
+  save; D=$T/no-such-dir run_ -- "$SH" "$T/scripts/resurrect" scrub "$f"
+  eq "resurrect: 패널 옵션만으로 agent 줄을 낸다 (레코드 자리가 없어도)" "$(grep '^agent' "$f")" \
+    "$(printf 'agent\tdemo\t0\t0\tclaude\tconv-a\nagent\tdemo\t1\t0\tcursor\tconv_b')"
+  eq "resurrect: 나머지 줄은 그대로" "$(grep -c -v '^agent' "$f")" 2
+  local first; first=$(cat "$f"); run_ -- "$SH" "$T/scripts/resurrect" scrub "$f"
+  eq "resurrect: 다시 돌려도 같은 글자" "$(cat "$f")" "$first"
+  : "$p6"
+}
+
+[ $# -gt 0 ] || set -- hook gc resurrect
+for t in "$@"; do
+  case $t in hook|gc|resurrect) "t_$t" ;; *) echo "모르는 항목: $t" >&2; exit 2 ;; esac
+done
+printf '\n%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]

@@ -37,17 +37,20 @@
 (`@resurrect-processes "~claude->claude --continue"`)은 쓰지 않는다. `--continue` 는 "그 디렉토리의 가장 최근 대화" 라서
 같은 디렉토리에 에이전트가 둘이면 둘 다 같은 대화를 열고, 저장한 뒤 다른 데서 대화를 했으면 그쪽을 연다.
 
-대응은 이미 있다. agent-state 가 세션마다 레코드를 쓴다 ([`agent-state.md`](agent-state.md) 의 "레코드 파일").
+대응은 이미 있다. agent-state 의 훅이 에이전트가 떠 있는 패널의 옵션에 적어 둔다 ([`agent-state.md`](agent-state.md) 의
+"tmux 패널 옵션").
 
-```json
-{"v":1,"state":"done","agent":"claude","session":"7dbc…","pid":69058,"tmux_pane":"%12","cwd":"/…/app", …}
+```
+@agent_name claude    @agent_session 7dbc…    @agent_pid 69058
 ```
 
-레코드는 임시 디렉토리에 있어 재부팅하면 사라진다. 그래서 **저장할 때** 읽어서 저장본에 옮겨 적는다.
+패널 옵션은 tmux 서버와 함께 사라진다. 그래서 **저장할 때** 읽어서 저장본에 옮겨 적는다.
+(처음에는 agent-state 의 레코드 파일을 읽었다. 2026-12-07 에 패널 옵션으로 바꿨다: 묻는 쪽의 계약을 패널 옵션 하나로 모으면서
+`@agent_session` 이 생겼고, 레코드 자리를 정하는 규칙을 여기 다시 적어 둘 필요가 없어졌다.)
 
 | 단계 | 하는 일 |
 |---|---|
-| 저장 (`post-save-layout` 훅, 지금 `scrub` 이 도는 자리) | `agent-state dir` 의 레코드 중 주인 프로세스가 살아 있고 `tmux_pane` 이 있는 것을 골라, 패널 ID 를 "세션:창.패널" 자리로 바꿔 저장본 끝에 `agent` 줄로 덧붙인다 |
+| 저장 (`post-save-layout` 훅, 지금 `scrub` 이 도는 자리) | `@agent_session` 이 있는 패널 중 주인 프로세스(`@agent_pid`)가 살아 있는 것을 골라, "세션:창.패널" 자리와 함께 저장본 끝에 `agent` 줄로 덧붙인다 (`tmux list-panes -a` 한 번) |
 | 복원 (`restore.sh` 가 끝난 뒤) | `agent` 줄마다 그 자리의 패널에 이어 가기 명령을 입력한다 |
 
 저장본에 덧붙는 줄 (탭 구분):
@@ -71,11 +74,12 @@ agent	main	0	0	claude	7dbc4a1e-…
 
 고르는 규칙:
 
-- **패널 주인만.** 패널의 `@agent_pid` 와 레코드의 `pid` 가 같은 것만 적는다. 패널 안 Claude 가 띄운 `claude -p` 는 같은 패널을
-  물려받지만 주인이 아니다.
-- **살아 있는 것만.** 저장하는 순간 끝나 있던 에이전트는 레코드가 없으므로 돌아오지 않는다. 셸만 남아 있던 패널은 셸로 돌아온다.
+- **패널 주인만.** 패널 옵션은 그 패널의 주인만 쓴다. 패널 안 Claude 가 띄운 `claude -p` 는 같은 패널을 물려받지만 주인이 아니라
+  옵션을 건드리지 못한다.
+- **살아 있는 것만.** 저장하는 순간 끝나 있던 에이전트는 패널 옵션이 지워져 있으므로 돌아오지 않는다 (비정상으로 죽어 옵션이 남았어도
+  주인 pid 가 죽어 있으면 적지 않는다). 셸만 남아 있던 패널은 셸로 돌아온다.
 - **백그라운드 세션(`claude --bg`)** 은 패널이 없어 적지 않는다.
-- **대화 ID 는 글자·숫자·`-`·`_` 만.** 복원할 때 셸에 입력되는 값이라, 다른 글자가 든 레코드는 적지 않는다 (저장할 때와 복원할 때 둘 다 본다).
+- **대화 ID 는 글자·숫자·`-`·`_` 만.** 복원할 때 셸에 입력되는 값이라, 다른 글자가 든 것은 적지 않는다 (저장할 때와 복원할 때 둘 다 본다).
 
 ## 프로세스: 무엇을 다시 띄우나
 
@@ -117,17 +121,16 @@ set -g @my-resurrect-commands "nvim 'npm run dev'"     # 기본은 "nvim" 하나
 | `home/dot_config/tmux/scripts/executable_resurrect` | `scrub`: `agent` 줄 덧붙이기, 목록에 맞는 명령줄 남기기. `restore`: 끝난 뒤 명령 입력. `show`·`list`: 돌아올 것 표시 |
 | `home/dot_config/tmux/tmux.conf` | resurrect 절의 설명, `@my-resurrect-commands`, `@my-resurrect-run` |
 
-agent-state 플러그인과 tmux 어댑터는 고치지 않는다. 레코드는 이미 필요한 것을 다 갖고 있다. agent-state 가 없는 머신에서는
-`agent` 줄이 생기지 않고 나머지는 지금과 같다.
+agent-state 와 닿는 곳은 패널 옵션 셋(`@agent_name` · `@agent_session` · `@agent_pid`)뿐이고, 그 명령이나 레코드 자리는 모른다.
+agent-state 가 없는 머신과 `@agent_session` 을 쓰지 않던 판(0.3.0 까지)의 훅으로 떠 있는 패널에서는 `agent` 줄이 생기지 않고
+나머지는 지금과 같다 (옛 판의 세션을 채우는 법과 적용 순서는 agent-state.md 의 "묻고 다루기").
 
 ## 알려진 한계
 
-- **Cursor 의 새 채팅.** `/clear` 뒤 첫 프롬프트를 보내기 전에는 레코드가 예전 채팅 ID 다 (agent-state.md 의 "새 채팅").
+- **Cursor 의 새 채팅.** `/clear` 뒤 첫 프롬프트를 보내기 전에는 패널의 대화 ID 가 예전 채팅 것이다 (agent-state.md 의 "새 채팅").
   그 사이에 저장하면 예전 채팅이 돌아온다.
 - **저장 주기.** 대화는 에이전트가 자기 파일에 계속 쓰므로 잃지 않는다. 저장본에 남는 것은 "어느 패널이 어느 대화였나" 뿐이라,
   마지막 저장 뒤에 띄운 에이전트는 패널과 이어지지 않는다 (`claude --resume` 의 목록에서 손으로 고르면 된다).
-- **macOS 임시 디렉토리 청소.** dirhelper 가 3일 넘은 레코드 파일을 지운다 (agent-state.md). 사흘 넘게 상태가 바뀌지 않은
-  에이전트는 레코드가 없어 저장본에 빠진다. 다음 이벤트에서 다시 생긴다.
 - **확인하지 못한 것.** Cursor 의 `--resume` 이 다른 디렉토리에서 만든 채팅을 여는지, Claude 의 `--resume <id>` 가 디렉토리가
   달라도 되는지. 복원은 패널을 원래 디렉토리에 만들므로 평소에는 문제가 되지 않는다.
 
@@ -141,7 +144,11 @@ agent-state 플러그인과 tmux 어댑터는 고치지 않는다. 레코드는 
 
 ## 확인
 
-tmux 3.4 (Linux) 에서 resurrect 절만 떼어 낸 설정과 손으로 만든 agent-state 레코드로:
+저장 쪽은 `test/agent-state/run resurrect` 가 격리한 tmux 서버에서 본다 (2026-12-07, 패널 옵션으로 바꾼 뒤): 패널 둘(claude, cursor)이
+`agent` 줄로 들어가고, 주인이 죽은 패널 · 셸 글자가 든 대화 ID · 다시 띄우는 명령을 모르는 에이전트 · 대화 ID 가 없는 패널은 빠지며,
+다시 돌려도 같은 글자가 나온다.
+
+아래는 처음 만들 때 tmux 3.4 (Linux) 에서 resurrect 절만 떼어 낸 설정과 손으로 만든 agent-state 레코드로 본 것이다:
 
 - 저장: 주인 레코드 둘(claude, cursor)이 `agent` 줄로 들어간다. 주인이 아닌 레코드, 죽은 pid 의 레코드, 셸 글자가 든
   대화 ID 의 레코드는 빠진다. 목록에 든 프로그램의 명령줄만 남는다. 같은 상태로 다시 저장하면 새 파일이 남지 않는다.
@@ -152,7 +159,7 @@ tmux 3.4 (Linux) 에서 resurrect 절만 떼어 낸 설정과 손으로 만든 a
 
 확인하지 못한 것:
 
-- 진짜 agent-state 레코드로 (Claude Code, Cursor CLI 를 띄운 채) 저장하고 재부팅 뒤 이어 가기.
+- 진짜 에이전트로 (Claude Code, Cursor CLI 를 띄운 채) 저장하고 재부팅 뒤 이어 가기.
 - Cursor 의 `agent --resume="<id>"` 가 실제로 그 채팅을 여는지.
 - zsh 에서 셸이 뜨기 전에 입력된 글자가 프롬프트에 그대로 남는지 (시험은 bash 였다).
 - tmux 3.8 에서 `tmux.conf` 전체 읽기.

@@ -87,47 +87,22 @@ commands() {
     for c in "$@"; do printf '%s\n' "$c"; done
 }
 
-# agent-state 레코드 디렉토리. claude-plugins/agent-state/bin/agent-state 의 state_dir 과 같은 규칙이다
-# (docs/agent-state.md 의 "레코드 파일"). 그 스크립트는 플러그인 안에 있어 여기서 부를 경로를 알 수 없다.
-agent_dir() {
-    if [ -n "${AGENT_STATE_DIR-}" ]; then
-        printf '%s\n' "$AGENT_STATE_DIR"
-    elif [ -n "${XDG_RUNTIME_DIR-}" ]; then
-        printf '%s\n' "$XDG_RUNTIME_DIR/agent-state"
-    else
-        t=$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null) || t=
-        [ -n "$t" ] || t=${TMPDIR:-/tmp}/agent-state-$(id -u)
-        printf '%s\n' "${t%/}/agent-state"
-    fi
-}
-
-# 레코드(JSON 한 줄, $rec)에서 문자열 값 / 숫자 값 하나.
-jstr() { printf '%s\n' "$rec" | sed -n 's/.*"'"$1"'":"\([^"]*\)".*/\1/p'; }
-jnum() { printf '%s\n' "$rec" | sed -n 's/.*"'"$1"'":\([0-9][0-9]*\).*/\1/p'; }
-
-# 지금 패널에 떠 있는 에이전트를 저장본에 덧붙일 agent 줄로 낸다.
-#   - 주인 프로세스가 살아 있고 패널이 있는 레코드만 (백그라운드 세션은 패널이 없다)
-#   - 패널 주인만: 패널의 @agent_pid 가 레코드의 pid 와 같아야 한다 (패널 안 Claude 가 띄운 claude -p 를 뺀다)
-#   - 대화 ID 는 글자·숫자·-·_ 만 받는다. 복원할 때 셸에 입력되는 값이다
-#   - 한 패널에 레코드가 둘이면 나중 것(since 가 큰 것). 줄은 자리순으로 정렬한다 (플러그인이 직전 저장본과 견주므로
-#     같은 상태면 같은 글자가 나와야 한다)
+# 지금 패널에 떠 있는 에이전트를 저장본에 덧붙일 agent 줄로 낸다. agent-state 의 훅이 패널에 써 둔 옵션만 읽는다
+# (@agent_name · @agent_session · @agent_pid — docs/agent-state.md 의 "tmux 패널 옵션"). 레코드 파일은 읽지 않는다.
+# 그 옵션이 없는 패널(agent-state 를 쓰지 않는 머신, @agent_session 을 쓰지 않던 0.3.0 까지의 훅)은 줄이 나오지 않는다.
+#   - 주인 프로세스가 살아 있는 패널만. 패널 옵션은 그 패널의 주인만 쓰므로 패널 안 Claude 가 띄운 claude -p 는 들어오지 않고,
+#     패널이 없는 백그라운드 세션도 들어오지 않는다
+#   - 에이전트는 다시 띄우는 명령을 아는 것(claude, cursor)만. 대화 ID 는 글자·숫자·-·_ 만 받는다 (복원할 때 셸에 입력되는 값이다)
+#   - 줄은 자리순으로 정렬한다 (플러그인이 직전 저장본과 견주므로 같은 상태면 같은 글자가 나와야 한다)
+# awk 가 빈 칸이 있는 줄을 걸러 낸 뒤라 read 가 탭을 합쳐 칸이 밀리는 일이 없다.
 agent_lines() {
-    sd=$(agent_dir)
-    [ -d "$sd" ] || return 0
-    for f in "$sd"/*.json; do
-        [ -f "$f" ] || continue
-        IFS= read -r rec < "$f" || [ -n "$rec" ] || continue
-        agent=$(jstr agent); sid=$(jstr session); pane=$(jstr tmux_pane); pid=$(jnum pid); since=$(jnum since)
-        case "$agent" in claude|cursor) ;; *) continue ;; esac
-        case "$sid" in ""|*[!A-Za-z0-9_-]*) continue ;; esac
-        case "$pane" in %[0-9]*) ;; *) continue ;; esac
-        [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null || continue
-        at=$(tmux display-message -p -t "$pane" '#{@agent_pid}	#{session_name}	#{window_index}	#{pane_index}' 2>/dev/null) || continue
-        [ "${at%%	*}" = "$pid" ] || continue
-        printf '%s\t%s\t%s\t%s\n' "${since:-0}" "${at#*	}" "$agent" "$sid"
-    done | sort -n | awk -F '\t' '
-        { k = $2 FS $3 FS $4; line[k] = "agent" FS k FS $5 FS $6 }
-        END { for (k in line) print line[k] }' | sort
+    tmux list-panes -a -F '#{@agent_name}	#{@agent_session}	#{@agent_pid}	#{session_name}	#{window_index}	#{pane_index}' 2>/dev/null |
+        awk -F '\t' '($1 == "claude" || $1 == "cursor") && $2 ~ /^[A-Za-z0-9_-]+$/ && $3 ~ /^[0-9]+$/ && $4 != "" {
+            print $3 "\t" $4 "\t" $5 "\t" $6 "\t" $1 "\t" $2 }' |
+        while IFS='	' read -r pid sess win pane agent sid; do
+            kill -0 "$pid" 2>/dev/null || continue
+            printf 'agent\t%s\t%s\t%s\t%s\t%s\n' "$sess" "$win" "$pane" "$agent" "$sid"
+        done | sort
 }
 
 # 지운 뒤 상태바의 저장 시각을 남은 저장본에 맞춘다. tmux 서버가 없으면 하지 않는다.
