@@ -464,6 +464,7 @@ cmd_ls() {
   entries_load "$all"
   query_set ${terms[@]+"${terms[@]}"}
   local -a show=()
+  local judged
   for i in "${!E_KIND[@]}"; do
     [ -z "$only_missing" ] || has_flag "${E_FLAGS[$i]}" missing || continue
     [ -z "$only_managed" ] || [ "${E_MANAGED[$i]}" = 1 ] || continue
@@ -491,9 +492,11 @@ cmd_ls() {
       printf ']}\n' ;;
     porcelain)
       for i in ${show[@]+"${show[@]}"}; do
-        UPC=""; [ -z "$status" ] || up_code "${E_UPREF[$i]}" "${E_UPTRACK[$i]}"
+        # 13 · 14 번 칸은 뒤에 더한 것이다 (칸은 뒤에만 는다): 업스트림 ref, 그리고 9번 칸(상태)을 판정한 기준 ref
+        UPC=""; judged=""
+        if [ -n "$status" ]; then up_code "${E_UPREF[$i]}" "${E_UPTRACK[$i]}"; [ -z "${E_STATE[$i]}" ] || judged=$S_JUDGE; fi
         prow "${E_KIND[$i]}" "${E_PATH[$i]}" "${E_BRANCH[$i]}" "${E_HEAD[$i]}" "${E_FLAGS[$i]}" "${E_MANAGED[$i]}" "${E_TIME[$i]}" \
-          "${E_DIRTY[$i]}" "${E_STATE[$i]}" "$UPC" "${E_REMOTE[$i]}" "${E_SUBJ[$i]}"
+          "${E_DIRTY[$i]}" "${E_STATE[$i]}" "$UPC" "${E_REMOTE[$i]}" "${E_SUBJ[$i]}" "${E_UPREF[$i]}" "$judged"
       done ;;
     human)
       [ ${#show[@]} -gt 0 ] || { note "no worktree matches"; return 0; }
