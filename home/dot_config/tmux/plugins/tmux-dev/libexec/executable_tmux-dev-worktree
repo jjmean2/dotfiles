@@ -21,7 +21,6 @@
 #                                        전역(git config --global, @tmux-dev-layout) → plain 순 (lib/layout.sh). --layouts 로 목록
 #   tmux-dev worktree -t <세션>          윈도우를 만들 세션 (기본: 지금 클라이언트의 세션)
 #   tmux-dev worktree --list [worktree|subdirectory|directory] [--marks]   후보 목록만 출력 (디버그)
-#   tmux-dev worktree --archived         보관된 브랜치 목록 (복구: git branch <이름> refs/archive/<날짜>/<이름>)
 #   tmux 밖에서 실행하면 워크트리만 만들고(있으면 그대로) 경로를 출력한다.
 #
 # 피커 (fzf 순정 키는 그대로. 아래는 비어 있던 키와, 같은 뜻으로 덮은 enter·esc·tab)
@@ -41,13 +40,15 @@
 #   alt-l             레이아웃 설정 화면 (lib/picker.sh). 아무것도 열지 않는다. enter 는 이 피커 동안만 쓰기(제목에
 #                     layout: 이름), alt-enter 는 기본값으로 저장(세션이 저장소면 이 저장소 / 전역 가운데 고른다)
 #   ctrl-x            worktree 모드에서 커서 항목 정리 (워크트리, 로컬 브랜치). 정리 목록이 겹쳐 뜬다: clean up(패널 → 워크트리 →
-#                     백업 → 브랜치 삭제) / keep branch(패널 → 워크트리 제거까지). 미리보기가 할 일을 보여 준다
+#                     보관 → 브랜치 삭제) / keep branch(패널 → 워크트리 제거까지). 미리보기가 할 일을 보여 준다
 #                     (닫을 창·패널과 거기서 도는 프로그램까지). 닫는 것은 그 워크트리 안에 있는 패널이다 (lib/panes.sh).
 #                     머지 안 된 브랜치가 있으면 안전한 행(keep branch, 없으면 back)이 먼저 오고 clean up 에 경고가 붙는다.
 #                     다시 묻지 않는다: 위험한 쪽은 커서를 내려야 고를 수 있다. 선택이 있으면 선택 전체(clean up N / keep branches.
-#                     못 하는 것은 건너뛰고 이유별 개수를 결과에). 패널 닫기 → 워크트리 제거 → refs/archive/<날짜>/<브랜치> 백업(-2, -3) → 브랜치 삭제.
-#                     메인 체크아웃·베이스 브랜치·원격 브랜치·locked 는 하지 않고, dirty 면 실패한다. 피커는 열린 채로 남는다.
-#                     워크트리는 .trash/ 로 옮겨 바로 비우고 실제 삭제는 뒤에서 한다. 정리하는 동안 푸터에 스피너와 진행이 돈다
+#                     못 하는 것은 건너뛰고 이유별 개수를 결과에). 패널 닫기 → 워크트리 제거 → 브랜치 보관(git shelf) → 브랜치 삭제.
+#                     지우는 것은 wtr rm 이 한다: 메인 체크아웃·베이스 브랜치·locked 는 하지 않고, dirty 거나 서브모듈에만 있는
+#                     것이 있으면 실패한다. 원격 브랜치도 하지 않는다. 피커는 열린 채로 남는다. 보관한 브랜치는 git shelf ls 로 보고
+#                     git shelf restore 로 되살린다. 워크트리는 휴지통으로 옮겨 바로 비우고 실제 삭제는 뒤에서 한다 (wtr gc).
+#                     정리하는 동안 푸터에 스피너와 진행이 돈다
 #   alt-p             미리보기 오른쪽 → 아래 → 숨김
 #   alt-h             키 안내를 미리보기 자리에
 #   esc               닫기. ctrl-c 도 닫기
@@ -132,6 +133,9 @@ CONFIRMED=""                               # 피커에서 이미 확인을 받�
 # 워크트리를 만들고 지우는 것, 만들 자리, 브랜치의 상태는 워크트리 도구 wtr 가 한다 (dotfiles 가 ~/.jongwan/bin/wtr 로 설치한다.
 # 저장소의 docs/wtr.md). 여기서는 그것을 이름으로 부르고 --porcelain 출력만 읽는다. 없으면 대신 하지 않고 멈춘다.
 # 이 스크립트에 남는 것은 피커(화면)와 tmux 쪽(창 찾기·열기·패널 닫기)이다.
+# tmux 서버의 PATH 에 ~/.jongwan/bin 이 없을 수 있다 (셸의 rc 를 거치지 않고 뜬 서버). 그때는 dotfiles 가 설치하는 그 자리를
+# PATH 뒤에 붙여 본다: wtr 와 그것이 부르는 git-merged · git-shelf 가 함께 잡힌다. PATH 에 있는 것이 늘 먼저다
+command -v wtr >/dev/null 2>&1 || export PATH="$PATH:$HOME/.jongwan/bin"
 command -v wtr >/dev/null 2>&1 || die "wtr is not on PATH (the worktree tool. dotfiles installs it as ~/.jongwan/bin/wtr)"
 kv() { local l; while IFS= read -r l; do case $l in "$2"$'\t'*) printf '%s\n' "${l#*$'\t'}"; return 0 ;; esac; done <<< "$1"; return 0; }   # kv <wtr 의 "키<탭>값" 출력> <키>
 
@@ -615,16 +619,24 @@ fetch_now() {  # 머지된 PR 목록(gh)도 fetch 와 동시에 받는다. gh �
   return "$rc"
 }
 fetch_job() { local rc=0; fetch_now || rc=$?; job_put fetched "$rc"; }   # tmux 서버에서. 피커가 이미 끝났으면 표시는 버려진다
+# 정리가 중간에 끊겨 휴지통에 남은 워크트리가 있으면 tmux 서버에서 비운다 (wtr gc. 피커를 기다리게 하지 않는다).
+# 남은 것이 있는지는 wtr gc -n 에 묻는다. 없으면 gc 를 돌리지 않는다: gc 는 디렉토리가 사라진 등록도 치우는데, 피커를 열 때마다
+# 그러면 missing 행이 말없이 사라진다 (정리를 한 뒤에는 돈다. 그때 사라진 행의 브랜치는 브랜치 행으로 남는다)
+trash_sweep() {
+  [ -n "${TMUX:-}" ] || return 0
+  case $'\n'$(wtr gc -n --porcelain 2>/dev/null || true) in *$'\n'trash$'\t'*) ;; *) return 0 ;; esac
+  tmux run-shell -b "$(printf 'cd %q && PATH=%q wtr gc >/dev/null 2>&1' "$MAIN" "$PATH")" 2>/dev/null || true
+}
 on_fetch() {
   [ -n "$IN_REPO" ] || return 0
-  st_get busy; [ "$ST" = 1 ] || trash_sweep   # 지난번에 다 못 지운 휴지통이 있으면 마저 (tmux 서버에서)
+  st_get busy; [ "$ST" = 1 ] || trash_sweep   # 지난번에 다 못 비운 휴지통이 있으면 마저 (tmux 서버에서)
   git remote get-url origin >/dev/null 2>&1 || return 0
   # PR 목록이 바뀌어도 다시 읽는다
   local before after waited=0; pr_file || true
   before=$(git for-each-ref refs/remotes/origin --format='%(objectname) %(refname)' | cksum; { cat "$PR_FILE" 2>/dev/null || true; } | cksum)
   st_del fetched
-  if [ -n "${TMUX:-}" ] && [ -n "${TMUX_DEV_STATE:-}" ] && tmux run-shell -b "$(printf 'cd %q && TMUX_DEV_STATE=%q %q --fetch-job >/dev/null 2>&1' \
-       "$PWD" "$TMUX_DEV_STATE" "$SELF")" 2>/dev/null; then
+  if [ -n "${TMUX:-}" ] && [ -n "${TMUX_DEV_STATE:-}" ] && tmux run-shell -b "$(printf 'cd %q && PATH=%q TMUX_DEV_STATE=%q %q --fetch-job >/dev/null 2>&1' \
+       "$PWD" "$PATH" "$TMUX_DEV_STATE" "$SELF")" 2>/dev/null; then
     while [ ! -f "$TMUX_DEV_STATE/fetched" ]; do
       sleep 0.2; waited=$((waited + 1)); [ "$waited" -ge $((FETCH_WAIT * 5)) ] && return 0
     done
@@ -1014,10 +1026,10 @@ on_after_confirm() {  # 메인 목록: 확인 목록에서 골랐으면 결정, 
 
 # --- 정리 (ctrl-x) -------------------------------------------------------------------
 # worktree 모드에서 워크트리·로컬 브랜치를 정리한다. 피커 안에서 끝나고 피커는 열린 채로 남는다 (이어서 다른 것을 정리하거나 연다).
-#   ctrl-x → 검사 (메인 체크아웃·베이스 브랜치·원격 브랜치·locked 는 하지 않는다, dirty 면 실패) → 정리 목록
-#          (머지 안 됐으면 안전한 행이 먼저) → 실행 → 목록을 다시 읽고 푸터에 결과(백업 ref)
-#   실행 순서: 패널 닫기 → 워크트리 제거(git worktree remove, 강제 없이. missing 이면 prune. 서브모듈이 있으면 submodule_guard 를
-#   거쳐 --force) → 브랜치 백업 → 브랜치 삭제.
+#   ctrl-x → 검사 (wtr rm -n: 메인 체크아웃·베이스 브랜치·locked·dirty·서브모듈에만 있는 것이 있으면 하지 않는다) → 정리 목록
+#          (머지 안 됐으면 안전한 행이 먼저) → 실행 → 목록을 다시 읽고 푸터에 결과(보관 ref)
+#   실행 순서: 다시 검사 → 패널 닫기 → wtr rm --defer (워크트리를 휴지통으로, 브랜치는 git shelf 로 보관하고 삭제) → 결과 → wtr gc.
+#   워크트리와 브랜치를 지우는 것은 모두 wtr 가 한다 (docs/wtr.md 의 wtr rm). 여기 남는 것은 무엇을 물을지와 패널이다.
 #   창을 먼저 닫는 것은 그 안의 프로세스(셸, nvim, 에이전트)를 먼저 끝내기 위해서다.
 # 닫는 단위는 패널이다 (close_panes). 피커는 그 창 안의 modal 패널이라(prefix W) 주인을 가릴 때부터 빠져 있어 닫히지 않는다.
 # modal pane 은 move-pane·join-pane 으로 옮길 수 없다(tmux 3.8: "pane is modal"). 그래서 그 창의 다른 패널만 닫힌다.
@@ -1028,39 +1040,53 @@ picker_window() {  # 피커가 창 안의 modal 패널이면 그 창 id, 아니�
   [ "$(tmux display-message -p -t "$TMUX_PANE" '#{pane_modal_flag}' 2>/dev/null)" = 1 ] || return 0
   tmux display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null || true
 }
-wt_flags() {  # $1 경로 → FLAGS
-  local path branch flags; FLAGS=""
-  while IFS=$'\t' read -r path branch flags; do [ "$path" = "$1" ] && { FLAGS=$flags; return 0; }; done <<< "$WT_LIST"
-  return 1
-}
 real_branch() { case $1 in ""|"(detached "*) return 1 ;; esac; git show-ref -q --verify "refs/heads/$1"; }
-# 커밋 안 된 변경 수 (수정 + 추적 안 하는 새 파일. 무시된 파일은 세지 않는다 = git worktree remove 의 기준).
-# -unormal: 저장소에 status.showUntrackedFiles=no 가 있어도 새 파일을 센다 (없으면 새 파일만 있는 워크트리가 깨끗해 보인다)
-# git status 가 실패하면(깨진 .git, safe.directory 소유자 검사, 권한 …) 1 = 판정 못 함. 파이프로 세면 실패해도 wc 가 0 을
-# 찍어 "깨끗함" 으로 읽히므로 출력을 먼저 받아 종료 코드를 본다. 부르는 쪽은 실패를 막는 쪽으로 다룬다.
+# 커밋 안 된 변경 수 (행의 dirty 마커가 쓴다). git status 가 실패하면 1 = 판정 못 함
 dirty_count() {
   local out; out=$(git -C "$1" status --porcelain -unormal 2>/dev/null) || return 1
   if [ -n "$out" ]; then wc -l <<< "$out" | tr -d ' '; else echo 0; fi
 }
-# 정리할 수 있나: $1 종류 $2 경로 $3 브랜치. 아니면 1 과 REASON(main | base | remote | locked | dirty | unchecked | dir), REASON_SAY(안내).
-# 하나씩 정리와 한꺼번에 정리가 같은 규칙을 쓴다.
-cleanable() {
-  local n; REASON="" REASON_SAY=""
-  case $1 in
-    remote) REASON=remote; REASON_SAY="remote branches are not cleaned up here ${D}(git push origin --delete $3)${R}"; return 1 ;;
-    worktree|prunable)
-      [ "$2" = "$MAIN" ] && { REASON=main; REASON_SAY="the main checkout is not cleaned up"; return 1; }
-      wt_flags "$2" || true
-      case " $FLAGS " in *" locked "*) REASON=locked; REASON_SAY="locked worktree ${D}(git worktree unlock $(home_disp "$2"))${R}"; return 1 ;; esac
-      if [ "$1" = worktree ] && [ -d "$2" ]; then
-        n=$(dirty_count "$2") || { REASON=unchecked; REASON_SAY="cannot check $(home_disp "$2") for uncommitted changes ${D}(git status failed)${R}"; return 1; }
-        [ "$n" -gt 0 ] && { REASON=dirty; REASON_SAY="dirty: $n uncommitted change(s) in $(home_disp "$2") ${D}· commit or discard first${R}"; return 1; }
-      fi ;;
-    branch) ;;
-    *) REASON=dir; REASON_SAY="nothing to clean up here"; return 1 ;;
+# --- wtr rm 을 부른다 ------------------------------------------------------------------------------
+# 지울 수 있는지(막는 이유), 브랜치를 어떻게 할지, 실제로 지우는 것은 모두 wtr rm 이 한다. 여기서는 대상을 넘기고 줄을 읽는다.
+#   대상: 워크트리 행은 경로, 브랜치 행은 이름. 판정 기준은 피커의 베이스(--base): 행의 마커와 같은 기준을 본다
+#   줄(대상마다 하나, 준 순서. 빈 칸은 -): 대상 · 결과(removed | kept-branch | pruned | blocked) · 브랜치 · 워크트리 · 보관 ref
+#     · 막은 이유들(쉼표) · 베이스에 없는 커밋 수 · 브랜치를 남긴 까닭(unmerged | requested | failed) · 설명
+# 미리 본다 (-n: 아무것도 바꾸지 않는다). $1 keep | clean | ""(wtr 의 기본: 머지된 브랜치만 지운다) $2… 대상
+# → RM_OUT(줄들. wtr 가 실패했으면 빈 값) RM_ERR(실패의 말). 막힌 것이 있어도(종료 코드 1) 줄은 모두 온다
+rm_dry() {
+  local mode=$1 errf; shift
+  local -a opt=(-n --porcelain --base "$(base)")
+  case $mode in keep) opt+=(--keep-branch) ;; clean) opt+=(--delete-branch) ;; esac
+  errf=$(mktemp "${TMPDIR:-/tmp}/tmux-dev-rm.XXXXXX") || errf=/dev/null
+  RM_OUT=$(wtr rm "${opt[@]}" -- "$@" 2> "$errf") || true
+  RM_ERR=""; [ "$errf" = /dev/null ] || { RM_ERR=$(tail -1 "$errf" 2>/dev/null || true); /bin/rm -f "$errf"; }
+  RM_ERR=${RM_ERR#wtr: }
+}
+# 그 줄 하나를 읽는다 → PL_BLOCK(막은 이유들. 없으면 빈 값) PL_WHY(그 설명) PL_HASB(브랜치가 있으면 1)
+#   PL_RISKY(베이스에 없는 커밋이 있다 = 기본으로는 브랜치를 남긴다) PL_UM(그 수. 모르면 빈 값). 줄이 비면 막힌 것으로 본다
+plan_read() {
+  local result b wt ref reasons um kept detail _
+  IFS=$'\t' read -r _ result b wt ref reasons um kept detail _ <<< "$1" || true
+  PL_BLOCK="" PL_WHY="" PL_HASB="" PL_RISKY="" PL_UM=""
+  case $result in
+    removed|kept-branch|pruned) ;;
+    *) PL_BLOCK=${reasons:--}; [ "$PL_BLOCK" != - ] || PL_BLOCK=failed
+       PL_WHY=${detail:--}; [ "$PL_WHY" != - ] || PL_WHY=${RM_ERR:-wtr rm gave no answer}
+       return 0 ;;
   esac
-  [ "$3" = "$(base)" ] && { REASON=base; REASON_SAY="the base branch $3 is not cleaned up"; return 1; }
+  [ "$b" = - ] || PL_HASB=1
+  [ "$kept" != unmerged ] || PL_RISKY=1
+  case $um in ''|*[!0-9]*) ;; *) PL_UM=$um ;; esac
   return 0
+}
+# 한 항목이 정리되면 어떻게 되나 → PL_*. ctrl-x 가 방금 본 것(상태 plan)이 있으면 그것을 쓰고, 없으면 묻는다
+plan_of() {  # $1 종류 $2 경로 $3 브랜치
+  st_get plan
+  if [ -z "$ST" ]; then
+    if [ "$1" = branch ]; then rm_dry "" "$3"; else rm_dry "" "$2"; fi
+    ST=$RM_OUT
+  fi
+  plan_read "$ST"
 }
 on_cleanup() {  # ctrl-x. $1 종류 $2 경로 $3 브랜치 $4 선택한 행들의 파일(fzf {+f}). 선택이 있으면 한꺼번에 정리
   local kind=${1:-} path=${2:-} branch=${3:-}
@@ -1068,34 +1094,51 @@ on_cleanup() {  # ctrl-x. $1 종류 $2 경로 $3 브랜치 $4 선택한 행들�
   cur_mode
   [ "$MODE" = worktree ] || { nope "${Y}nothing to clean up here${R} ${D}(ctrl-x cleans up worktrees and branches in worktree mode)${R}"; return; }
   if [ "${FZF_SELECT_COUNT:-0}" -gt 0 ] && [ -f "${4:-}" ]; then on_cleanup_many "$4"; return; fi
-  [ -n "$kind" ] || { printf 'bell'; return; }
-  cleanable "$kind" "$path" "$branch" || { nope "${Y}$REASON_SAY${R}"; return; }
-  st_set target "$kind$US$path$US$branch"; st_set cleanup_scope one; st_del cleanup_choice
+  case $kind in
+    "") printf 'bell'; return ;;
+    worktree|prunable) rm_dry "" "$path" ;;
+    branch) rm_dry "" "$branch" ;;
+    remote) nope "${Y}remote branches are not cleaned up here${R} ${D}(git push origin --delete $branch)${R}"; return ;;
+    *) nope "${Y}nothing to clean up here${R}"; return ;;
+  esac
+  plan_read "$RM_OUT"
+  [ -z "$PL_BLOCK" ] || { nope "${Y}not cleaned up${R} · $PL_WHY"; return; }
+  st_set target "$kind$US$path$US$branch"; st_set plan "$RM_OUT"; st_set cleanup_scope one; st_del cleanup_choice
   printf 'execute(%s --choose-cleanup)+transform(%s --on after-cleanup)' "$SELF" "$SELF"
 }
-# 한꺼번에 정리: 선택한 행 가운데 정리할 수 있는 것만 상태 bulk 에 적고, 정리 목록(clean up N / keep branches)을 겹쳐 띄운다.
-# 못 하는 것은 건너뛰고 이유를 센다. clean up 을 골랐는데 머지 안 된 것이 섞여 있으면 그 수를 보여 주고 푸터에서 한 번 더 묻는다.
+# 한꺼번에 정리: 선택한 행 가운데 정리할 수 있는 것만 상태 bulk 에 적고(그 줄의 wtr 답은 같은 순서로 bulk_plan 에),
+# 정리 목록(clean up N / keep branches)을 겹쳐 띄운다. 못 하는 것은 건너뛰고 이유를 센다. wtr 는 한 번만 부른다
 on_cleanup_many() {  # $1 선택한 행들 (fzf 의 {+f}: 한 줄에 한 행, 칸은 탭)
-  local _name disp kind path branch ok=0 wins=0 wts=0 brs=0 unmerged=0 skip="" r x
-  local -a reasons=()
+  local _name _disp kind path branch ok=0 wins=0 wts=0 brs=0 unmerged=0 skip="" r x k line i=0
+  local -a reasons=() rows=() tgts=()
   panes_load
-  : > "$TMUX_DEV_STATE/bulk"
+  : > "$TMUX_DEV_STATE/bulk"; : > "$TMUX_DEV_STATE/bulk_plan"
   # 칸 구분은 탭이지만 IFS=$'\t' read 는 연속 탭을 하나로 합친다 (브랜치 행은 경로 칸이 비어 브랜치가 경로 자리로 밀린다).
   # 그래서 탭을 US 로 바꿔 읽는다 (US 는 공백 IFS 가 아니라 빈 칸을 지킨다)
-  while IFS=$US read -r _name disp kind path branch; do
-    if cleanable "$kind" "$path" "$branch"; then
-      printf '%s%s%s%s%s\n' "$kind" "$US" "$path" "$US" "$branch" >> "$TMUX_DEV_STATE/bulk"
+  while IFS=$US read -r _name _disp kind path branch; do
+    case $kind in
+      worktree|prunable) rows+=("$kind$US$path$US$branch"); tgts+=("$path") ;;
+      branch) rows+=("$kind$US$path$US$branch"); tgts+=("$branch") ;;
+      remote) reasons+=(remote) ;;
+      *) reasons+=(dir) ;;
+    esac
+  done < <(tr '\t' '\037' < "$1")
+  if [ "${#tgts[@]}" -gt 0 ]; then
+    rm_dry "" "${tgts[@]}"
+    while IFS= read -r line; do
+      [ "$i" -lt "${#rows[@]}" ] || break
+      IFS=$US read -r kind path branch <<< "${rows[$i]}"; i=$((i + 1))
+      plan_read "$line"
+      if [ -n "$PL_BLOCK" ]; then reasons+=("${PL_BLOCK%%,*}"); continue; fi
+      printf '%s\n' "$kind$US$path$US$branch" >> "$TMUX_DEV_STATE/bulk"; printf '%s\n' "$line" >> "$TMUX_DEV_STATE/bulk_plan"
       ok=$((ok + 1))
       [ -n "$path" ] && window_for "$path" && wins=$((wins + 1))
       case $kind in worktree|prunable) wts=$((wts + 1)) ;; esac
-      if real_branch "$branch"; then
-        brs=$((brs + 1))
-        case $disp in *"${G}merged${R}"*|*"${D}new${R}"*) ;; *) is_merged "$branch" || unmerged=$((unmerged + 1)) ;; esac   # 마커가 있으면 그대로 쓴다 (색까지 맞춘다)
-      fi
-    else reasons+=("$REASON"); fi
-  done < <(tr '\t' '\037' < "$1")
-  if [ "${#reasons[@]}" -gt 0 ]; then   # "2 dirty, 1 main" 처럼 이유별 개수
-    for r in main base remote locked dirty unchecked dir; do
+      if [ -n "$PL_HASB" ]; then brs=$((brs + 1)); [ -z "$PL_RISKY" ] || unmerged=$((unmerged + 1)); fi
+    done <<< "$RM_OUT"
+  fi
+  if [ "${#reasons[@]}" -gt 0 ]; then   # "2 dirty, 1 main" 처럼 이유별 개수 (여럿이 막으면 첫 이유로 센다)
+    for r in main base remote locked dirty submodule unchecked detached not-found failed dir; do
       x=0; for k in "${reasons[@]}"; do [ "$k" = "$r" ] && x=$((x + 1)); done
       [ "$x" -gt 0 ] && skip+="${skip:+, }$x $r"
     done
@@ -1107,11 +1150,11 @@ on_cleanup_many() {  # $1 선택한 행들 (fzf 의 {+f}: 한 줄에 한 행, �
   printf 'execute(%s --choose-cleanup)+transform(%s --on after-cleanup)' "$SELF" "$SELF"
 }
 # --- 정리 목록 (ctrl-x 로 겹쳐 뜬다. 레이아웃 목록과 같은 구조) ---------------------------------
-# 항목: clean up(패널 → 워크트리 → 백업 → 브랜치 삭제) / keep branch(패널 → 워크트리 제거까지, 브랜치는 남긴다).
+# 항목: clean up(패널 → 워크트리 → 보관 → 브랜치 삭제) / keep branch(패널 → 워크트리 제거까지, 브랜치는 남긴다).
 # 고른 것은 상태 cleanup_choice 에 남기고 메인 목록의 after-cleanup 이 이어받는다. esc·ctrl-c·back 이면 아무것도 안 한다.
 # 브랜치만 있는 행은 keep 이 할 일이 없어 clean up 만 있다.
 # 머지 안 된 브랜치가 있으면 다시 묻지 않는 대신 안전한 행(keep, 없으면 back)을 맨 위(커서 자리)에 두고 clean up 에 경고를 붙인다.
-# enter 를 두 번 눌러도 안전한 쪽만 일어나고, 지우려면 커서를 내려 고른다. 지운 브랜치도 refs/archive 에 남는다.
+# enter 를 두 번 눌러도 안전한 쪽만 일어나고, 지우려면 커서를 내려 고른다. 지운 브랜치도 git shelf 에 남는다 (git shelf ls).
 choose_cleanup_step() {
   local scope kind path branch title rows picked ok wins wts brs n clean keep="" risky=""
   local back="back ${D}· do nothing${R}"$'\t'"back"$'\n'
@@ -1120,18 +1163,16 @@ choose_cleanup_step() {
     st_get bulk_counts; read -r ok wins wts brs <<< "$ST"
     st_get bulk_unmerged; n=${ST:-0}
     title=" clean up $ok selected "
-    if [ "$n" -gt 0 ]; then risky=1; clean="clean up $ok ${Y}($n not merged)${R} ${D}· branches archived${R}"
+    if [ "$n" -gt 0 ]; then risky=1; clean="clean up $ok ${Y}($n not merged)${R} ${D}· branches shelved${R}"
     else clean="clean up $ok"; fi
     [ "$wts" -gt 0 ] && keep="keep branches ${D}· remove $wts worktree(s) only${R}"$'\t'"keep"$'\n'
   else
     st_get target; IFS=$US read -r kind path branch <<< "$ST"
     title=" clean up ${branch:-$(basename "$path")} "
     clean="clean up"
-    if real_branch "$branch" && ! is_merged "$branch"; then
-      risky=1
-      clean+=" ${Y}(+$(git rev-list --count "$(judge_ref)..$branch" 2>/dev/null || echo '?') not in $(judge_ref))${R} ${D}· branch archived${R}"
-    fi
-    case $kind in worktree|prunable) real_branch "$branch" && keep="keep branch ${D}· remove the worktree only${R}"$'\t'"keep"$'\n' ;; esac
+    plan_of "$kind" "$path" "$branch"
+    if [ -n "$PL_RISKY" ]; then risky=1; clean+=" ${Y}(${PL_UM:++$PL_UM }not merged)${R} ${D}· branch shelved${R}"; fi
+    case $kind in worktree|prunable) [ -n "$PL_HASB" ] && keep="keep branch ${D}· remove the worktree only${R}"$'\t'"keep"$'\n' ;; esac
   fi
   clean+=$'\t'"clean"$'\n'
   if [ -n "$risky" ]; then rows="${keep:-$back}$clean"; else rows="$clean$keep"; fi
@@ -1143,35 +1184,40 @@ choose_cleanup_step() {
   picked=${picked##*$'\t'}
   [ "$picked" = back ] || st_set cleanup_choice "$picked"
 }
-next_archive_ref() {  # archive_branch 가 쓸 이름을 미리 (만들지 않는다)
-  local base ref i=2; base="refs/archive/$(date +%Y-%m-%d)/$1"; ref=$base
-  while git show-ref -q --verify "$ref"; do ref="$base-$i"; i=$((i + 1)); done
-  printf '%s' "$ref"
-}
-plan_lines() {  # $1 clean | keep $2 종류 $3 경로 $4 브랜치 → 할 일을 한 줄씩 (정리 목록의 미리보기)
-  local ref
+# 할 일을 한 줄씩 (정리 목록의 미리보기). PL_* 는 그 항목의 것이어야 한다 (plan_read)
+plan_lines() {  # $1 clean | keep $2 종류 $3 경로 $4 브랜치
+  [ -z "$PL_BLOCK" ] || { echo "${Y}cannot be cleaned up now${R} · $PL_WHY"; return 0; }
   [ -n "$3" ] && close_plan "$3"
   case $2 in worktree) echo "remove worktree $(home_disp "$3")" ;; prunable) echo "prune missing worktree $(home_disp "$3")" ;; esac
-  real_branch "$4" || return 0
+  [ -n "$PL_HASB" ] || return 0
   if [ "$1" = keep ]; then echo "${G}keep branch $4${R} ${D}(enter on its row later to recreate the worktree)${R}"; return 0; fi
-  ref=$(next_archive_ref "$4")
-  echo "archive $4 → $ref"; echo "delete branch $4"
-  is_merged "$4" || echo "${Y}+$(git rev-list --count "$(judge_ref)..$4" 2>/dev/null || echo '?') commits not in $(judge_ref)${R} ${D}(kept in the archive)${R}"
-  echo "${D}restore: git branch $4 $ref${R}"
+  echo "shelve $4 ${D}(git shelf keeps it outside the branch list)${R}"; echo "delete branch $4"
+  [ -z "$PL_RISKY" ] || echo "${Y}${PL_UM:++$PL_UM }commits not merged${R} ${D}(kept on the shelf)${R}"
+  echo "${D}restore: git shelf restore $4${R}"
 }
 cleanup_preview() {  # $1 clean | keep | back
-  local scope kind path branch skipped=0
+  local scope kind path branch skipped=0 line planf
+  local -a tgts=()
   [ "$1" = back ] && { echo "${D}nothing happens: back to the list (esc does the same)${R}"; return 0; }
   st_get cleanup_scope; scope=$ST
   if [ "$scope" != many ]; then
     st_get target; IFS=$US read -r kind path branch <<< "$ST"
+    plan_of "$kind" "$path" "$branch"
     plan_lines "$1" "$kind" "$path" "$branch"; return 0
   fi
+  # 항목마다의 wtr 답은 ctrl-x 가 같은 순서로 bulk_plan 에 적어 뒀다. 없으면 한 번 묻는다
+  planf=$TMUX_DEV_STATE/bulk_plan
+  if [ ! -s "$planf" ]; then
+    while IFS=$US read -r kind path branch; do if [ "$kind" = branch ]; then tgts+=("$branch"); else tgts+=("$path"); fi; done < "$TMUX_DEV_STATE/bulk"
+    [ "${#tgts[@]}" -eq 0 ] || { rm_dry "" "${tgts[@]}"; printf '%s\n' "$RM_OUT" > "$planf"; }
+  fi
   while IFS=$US read -r kind path branch; do
+    line=""; IFS= read -r line <&3 || true
     if [ "$1" = keep ] && [ "$kind" = branch ]; then skipped=$((skipped + 1)); continue; fi
+    plan_read "$line"
     echo "${B}${branch:-$(basename "$path")}${R}"
     plan_lines "$1" "$kind" "$path" "$branch" | sed 's/^/  /'
-  done < "$TMUX_DEV_STATE/bulk"
+  done < "$TMUX_DEV_STATE/bulk" 3< "$planf"
   st_get bulk_skip; [ -n "$ST" ] && printf '\n%s%s%s\n' "$D" "$ST" "$R"
   [ "$skipped" -gt 0 ] && printf '%sskipping %s branch row(s): no worktree to remove%s\n' "$D" "$skipped" "$R"
   return 0
@@ -1198,8 +1244,9 @@ start_job() {  # $1 one(상태 target) | many(상태 bulk) [$2 keep]
   # 세션 이름(사용자가 정한 글자)은 셸 명령줄에 싣지 않는다: 작업이 상태 session 에서 읽는다 (pick 이 써 둔다)
   # run-shell 의 출력은 패널에 뜨므로 버린다. TMUX_PANE 은 피커가 속한 창을 아는 데 쓴다 (picker_window)
   # 알림함 자리도 넘긴다: run-shell 은 tmux 서버의 환경이라 XDG_STATE_HOME 이 피커와 다를 수 있다 (다음 피커가 못 찾는다)
-  tmux run-shell -b "$(printf 'TMUX_DEV_STATE=%q TMUX_PANE=%q TMUX_DEV_CLIENT=%q TMUX_DEV_NOTICES=%q %q --cleanup-job >/dev/null 2>&1' \
-    "$TMUX_DEV_STATE" "${TMUX_PANE:-}" "${TMUX_DEV_CLIENT:-}" "$TMUX_DEV_NOTICES" "$SELF")" 2>/dev/null || { st_del job; nope "${Y}could not start the clean-up${R}"; return; }
+  # PATH 도 넘긴다: 작업은 wtr 와 그것이 부르는 git-merged · git-shelf 를 이름으로 찾는다 (서버의 PATH 는 피커와 다를 수 있다)
+  tmux run-shell -b "$(printf 'PATH=%q TMUX_DEV_STATE=%q TMUX_PANE=%q TMUX_DEV_CLIENT=%q TMUX_DEV_NOTICES=%q %q --cleanup-job >/dev/null 2>&1' \
+    "$PATH" "$TMUX_DEV_STATE" "${TMUX_PANE:-}" "${TMUX_DEV_CLIENT:-}" "$TMUX_DEV_NOTICES" "$SELF")" 2>/dev/null || { st_del job; nope "${Y}could not start the clean-up${R}"; return; }
   st_set busy 1; st_set tick 0
   printf '%s+rebind(%s)' "$(act change-footer "${SPIN[0]} ${B}cleaning up${R}")" "$EVERY"
 }
@@ -1238,8 +1285,8 @@ cleanup_job() {
     st_get bulk_skip; JOB_SKIP=$ST
   else st_get target; items=("$ST"); fi
   cd "$MAIN"   # 세션 디렉토리가 지우려는 워크트리일 수 있다
-  if [ "$scope" = many ]; then bulk_run "$keep" "$selfwin" "${items[@]}"
-  else IFS=$US read -r kind path branch <<< "${items[0]}"; clean_run "$kind" "$path" "$branch" "$keep" "$selfwin"; fi
+  clean_items "$keep" "$selfwin" "${items[@]}"
+  if [ "$scope" = many ]; then report_many "$keep"; else report_one "$keep"; fi
   # 요청과 다르게 끝났으면 알림함에 남긴다. 피커가 살아 있으면 틱이 결과 시트를 띄우고 지운다. 피커가 그새 끝났으면
   # (상태 디렉토리가 없다) 상태줄에 키를 누를 때까지 알리고, 다음에 prefix S·W 를 열 때 시트가 먼저 뜬다
   if [ -n "$JOB_FAIL" ] && [ "${#REC[@]}" -gt 0 ]; then
@@ -1251,19 +1298,125 @@ cleanup_job() {
     fi
   fi
   job_finish
-  empty_trash   # 느린 디스크 삭제는 결과를 알린 뒤에
+  wtr gc >/dev/null 2>&1 || true   # 느린 디스크 삭제(휴지통 비우기)는 결과를 알린 뒤에
 }
-bulk_run() {  # $1 keep|"" $2 피커 창 $3.. "종류 US 경로 US 브랜치". 하나씩 정리하고 실패해도 나머지는 계속한다. 결과는 JOB_MSG
-  local keep=$1 selfwin=$2 kind path branch done_n=0 failed=0 refs=0 err="" msg any_self="" noworktree=0 i=0 total item
-  shift 2; total=$#
+# 항목들을 정리한다: $1 keep|"" $2 피커가 속한 창(picker_window) $3… "종류 US 경로 US 브랜치".
+# 결과는 항목 번호로 I_ST(ok | fail | noworktree) I_FAIL(실패 종류: dirty | submodule | processes | unchecked | blocked | git)
+#   I_ERR(한 줄) I_DID(한 일, 한 줄씩) I_REF(보관 ref) 에, 닫은 창이 피커의 것이었으면 ANY_SELF=1.
+# 순서: (1) wtr rm -n 으로 미리 본다 (막힐 것은 패널을 닫지 않는다) → (2) 남은 것의 패널을 닫는다 → (3) wtr rm --defer 를 한 번
+#   부른다. wtr 가 변경·서브모듈을 다시 본다: 미리 본 뒤에도 창 안의 에이전트·에디터가 파일을 쓸 수 있고, 패널을 닫으면 그 안의
+#   프로세스가 끝나면서 쓰기도 한다. wtr 는 대상을 하나 끝낼 때마다 한 줄을 내므로 그 줄로 진행을 알린다.
+# 하나여도 여럿이어도 wtr 는 단계마다 한 번만 뜬다 (브랜치가 많은 저장소에서는 wtr 한 번이 수백 ms 다).
+# 여럿일 때 하나가 실패해도 나머지는 계속한다.
+clean_items() {
+  local keep=$1 selfwin=$2 mode=clean kind path branch item i k n=0 line errf
+  local result b wt ref reasons um kept detail _
+  local -a todo=() tgts=()
+  shift 2; [ "$keep" = keep ] && mode=keep
+  I_KIND=() I_PATH=() I_BRANCH=() I_ST=() I_FAIL=() I_ERR=() I_DID=() I_REF=() I_CLOSED=(); ANY_SELF=""
   for item in "$@"; do
-    i=$((i + 1)); IFS=$US read -r kind path branch <<< "$item"
-    if [ "$keep" = keep ] && [ "$kind" = branch ]; then noworktree=$((noworktree + 1)); continue; fi
-    JOB_ITEM="$i/$total ${branch:-$(basename "$path")}"
-    if clean_one "$kind" "$path" "$branch" "$selfwin" "$keep"; then
-      done_n=$((done_n + 1)); [ -n "$ONE_REF" ] && refs=$((refs + 1)); [ -n "$SELF_CLOSING" ] && any_self=1
-      record_item ok "$kind" "$path" "$branch" "$keep"
-    else failed=$((failed + 1)); err=${err:-$ONE_ERR}; record_item fail "$kind" "$path" "$branch" "$keep"; fi
+    IFS=$US read -r kind path branch _ <<< "$item"
+    I_KIND[$n]=$kind; I_PATH[$n]=$path; I_BRANCH[$n]=$branch
+    I_ST[$n]=""; I_FAIL[$n]=""; I_ERR[$n]=""; I_DID[$n]=""; I_REF[$n]=""; I_CLOSED[$n]=0
+    if [ "$mode" = keep ] && [ "$kind" = branch ]; then I_ST[$n]=noworktree   # keep 은 워크트리만 지운다: 할 일이 없다
+    else todo+=("$n"); if [ "$kind" = branch ]; then tgts+=("$branch"); else tgts+=("$path"); fi; fi
+    n=$((n + 1))
+  done
+  [ "${#todo[@]}" -gt 0 ] || return 0
+  # (1) 미리 본다
+  step "checking"
+  rm_dry "$mode" "${tgts[@]}"
+  k=0
+  while IFS= read -r line; do
+    [ "$k" -lt "${#todo[@]}" ] || break
+    i=${todo[$k]}; k=$((k + 1))
+    plan_read "$line"
+    if [ -n "$PL_BLOCK" ]; then item_blocked "$i" "$PL_BLOCK" "$PL_WHY"; else I_ST[$i]=go; fi
+  done <<< "$RM_OUT"
+  # (2) 패널을 닫는다
+  todo=(); tgts=()
+  for ((i = 0; i < n; i++)); do
+    [ "${I_ST[$i]}" = go ] || continue
+    I_ST[$i]=""; item_label "$i"; step "closing panes"
+    CLOSED_N=0; close_panes "${I_PATH[$i]}" "$selfwin"; I_CLOSED[$i]=$CLOSED_N
+    [ "$CLOSED_N" -gt 0 ] && I_DID[$i]+="closed $CLOSED_N pane(s)"$'\n'
+    [ -n "$SELF_CLOSING" ] && ANY_SELF=1
+    # 닫은 패널의 프로세스가 아직 살아 있으면 지우지 않는다: 그 cwd 는 옮긴 휴지통을 따라가서, 거기 쓴 것이 함께 사라진다
+    if [ "${I_KIND[$i]}" = worktree ] && [ -n "$CLOSE_PENDING" ]; then
+      I_ST[$i]=fail; I_FAIL[$i]=processes; I_ERR[$i]="processes in its panes are still running · nothing removed (its panes were closed)"; continue
+    fi
+    todo+=("$i"); if [ "${I_KIND[$i]}" = branch ]; then tgts+=("${I_BRANCH[$i]}"); else tgts+=("${I_PATH[$i]}"); fi
+  done
+  [ "${#todo[@]}" -gt 0 ] || return 0
+  # (3) 지운다. 브랜치를 어떻게 할지는 늘 적어 넘긴다 (wtr 의 기본에 맡기면 머지 안 된 브랜치가 말없이 남는다). --force 는 주지 않는다
+  local -a opt=(--defer --porcelain --base "$(base)")
+  if [ "$mode" = keep ]; then opt+=(--keep-branch); else opt+=(--delete-branch); fi
+  errf=$(mktemp "${TMPDIR:-/tmp}/tmux-dev-rm.XXXXXX") || errf=/dev/null
+  k=0; item_label "${todo[0]}"; step "removing"
+  while IFS=$'\t' read -r _ result b wt ref reasons um kept detail _; do
+    [ "$k" -lt "${#todo[@]}" ] || break
+    i=${todo[$k]}; k=$((k + 1))
+    item_result "$i" "$result" "$b" "$wt" "$ref" "$reasons" "$kept" "$detail"
+    [ "$k" -lt "${#todo[@]}" ] && { item_label "${todo[$k]}"; step "removing"; }
+  done < <(wtr rm "${opt[@]}" -- "${tgts[@]}" 2> "$errf")
+  # 줄이 모자라면 wtr 가 도중에 끝난 것이다 (잘못된 사용, git-shelf 없음 …). 답을 못 받은 것은 실패다
+  RM_ERR=""; [ "$errf" = /dev/null ] || { RM_ERR=$(tail -1 "$errf" 2>/dev/null || true); /bin/rm -f "$errf"; }
+  RM_ERR=${RM_ERR#wtr: }
+  while [ "$k" -lt "${#todo[@]}" ]; do
+    i=${todo[$k]}; k=$((k + 1))
+    I_ST[$i]=fail; I_FAIL[$i]=git; I_ERR[$i]="wtr rm failed: ${RM_ERR:-no answer}"
+  done
+  return 0
+}
+item_label() {  # $1 항목 번호 → JOB_ITEM (진행 표시의 이름. 여럿이면 "3/20 이름")
+  local name=${I_BRANCH[$1]}
+  real_name "$1"; name=$NAME
+  if [ "${#I_KIND[@]}" -gt 1 ]; then JOB_ITEM="$(($1 + 1))/${#I_KIND[@]} $name"; else JOB_ITEM=$name; fi
+}
+real_name() {  # $1 항목 번호 → NAME (브랜치 이름. detached 면 디렉토리 이름)
+  NAME=${I_BRANCH[$1]}
+  case $NAME in ""|"(detached "*) NAME=${I_PATH[$1]##*/} ;; esac
+}
+item_blocked() {  # $1 항목 번호 $2 막은 이유들(쉼표) $3 설명. 결과 시트의 "왜" 와 "할 일" 이 실패 종류를 본다
+  local kind
+  case ",$2," in
+    *,dirty,*) kind=dirty ;; *,submodule,*) kind=submodule ;; *,unchecked,*) kind=unchecked ;; *,failed,*) kind=git ;; *) kind=blocked ;;
+  esac
+  I_ST[$1]=fail; I_FAIL[$1]=$kind; I_ERR[$1]="${3:-$2} · nothing removed"
+  [ "${I_CLOSED[$1]:-0}" -gt 0 ] && I_ERR[$1]+=" (its panes were closed)"
+  return 0
+}
+item_result() {  # $1 항목 번호 $2 결과 $3 브랜치 $4 워크트리 $5 보관 ref $6 막은 이유들 $7 브랜치를 남긴 까닭 $8 설명 (wtr rm 의 한 줄)
+  local i=$1 ref=$5 detail=$8
+  [ "$ref" != - ] || ref=""; [ "$detail" != - ] || detail=""
+  case $2 in
+    removed|kept-branch|pruned)
+      if [ "$4" != - ]; then
+        if [ "$2" = pruned ]; then I_DID[$i]+="pruned the missing worktree"$'\n'; else I_DID[$i]+="removed worktree $(home_disp "$4")"$'\n'; fi
+      fi
+      if [ -n "$ref" ]; then I_REF[$i]=$ref; I_DID[$i]+="shelved $3 → $ref"$'\n'"deleted branch $3"$'\n'; fi
+      # 보관하지 못해 브랜치를 남겼다: 워크트리는 이미 지워졌다
+      if [ "$7" = failed ]; then I_ST[$i]=fail; I_FAIL[$i]=git; I_ERR[$i]=${detail:-could not shelve and delete $3}
+      else I_ST[$i]=ok; fi ;;
+    blocked) item_blocked "$i" "$6" "$detail" ;;
+    *) I_ST[$i]=fail; I_FAIL[$i]=git; I_ERR[$i]="unexpected answer from wtr rm: $2" ;;
+  esac
+  return 0
+}
+# 보관 ref(refs/<네임스페이스>/<날짜>/<브랜치>) → 복구 명령. 이름은 "<날짜>/<브랜치>" 다 (git shelf ls 가 보여 주는 것)
+restore_cmd() {  # $1 브랜치 $2 보관 ref
+  local slot=${2%/"$1"}; slot=${slot##*/}
+  printf 'git shelf restore %s/%s' "$slot" "$1"
+}
+# 여럿을 정리한 결과: JOB_MSG · JOB_TITLE · JOB_FAIL, 그리고 결과 시트의 항목들(record_item)
+report_many() {  # $1 keep|""
+  local keep=$1 i done_n=0 failed=0 refs=0 noworktree=0 err="" msg
+  for ((i = 0; i < ${#I_KIND[@]}; i++)); do
+    case ${I_ST[$i]} in
+      noworktree) noworktree=$((noworktree + 1)) ;;
+      ok) done_n=$((done_n + 1)); [ -n "${I_REF[$i]}" ] && refs=$((refs + 1)); record_item "$i" "$keep" ;;
+      *) failed=$((failed + 1)); err=${err:-${I_ERR[$i]}}; record_item "$i" "$keep" ;;
+    esac
   done
   [ "$noworktree" -gt 0 ] && record_skip "$noworktree branch row(s)" "keep branches only removes worktrees; these rows had none"
   [ -n "${JOB_SKIP:-}" ] && record_skip "$JOB_SKIP" "these were left out before the clean-up started (the clean-up list showed them)"
@@ -1271,10 +1424,23 @@ bulk_run() {  # $1 keep|"" $2 피커 창 $3.. "종류 US 경로 US 브랜치". �
   if [ "$keep" = keep ]; then msg="${G}removed $done_n worktree(s)${R} ${D}· branches kept${R}"
   else msg="${G}cleaned up $done_n${R}"; fi
   [ "$noworktree" -gt 0 ] && msg+=" ${D}· skipped $noworktree branch row(s) with no worktree${R}"
-  [ "$refs" -gt 0 ] && msg+=" ${D}· archived $refs branch(es) under refs/archive/$(date +%Y-%m-%d)/ (tmux-dev worktree --archived)${R}"
+  [ "$refs" -gt 0 ] && msg+=" ${D}· shelved $refs branch(es) (git shelf ls)${R}"
   [ -n "${JOB_SKIP:-}" ] && msg+=" ${D}· $JOB_SKIP${R}"
   [ "$failed" -gt 0 ] && { msg+=" · ${Y}$failed failed${R}: $err ${D}(see the list)${R}"; JOB_FAIL=1; }
-  [ -n "$any_self" ] && msg+=" ${D}· this window closes when you leave the picker${R}"
+  [ -n "$ANY_SELF" ] && msg+=" ${D}· this window closes when you leave the picker${R}"
+  JOB_MSG=$msg
+}
+report_one() {  # $1 keep|"". 하나를 정리한 결과
+  local keep=$1 msg label
+  real_name 0; label=$NAME
+  if [ "${I_ST[0]}" != ok ]; then
+    record_item 0 "$keep"; JOB_TITLE="clean-up failed: $label"
+    JOB_MSG="${Y}clean-up failed: $label${R} ${D}· ${I_ERR[0]}${R}"; JOB_FAIL=1; return 0
+  fi
+  if [ "$keep" = keep ]; then msg="${G}removed worktree${R} ${B}$label${R} ${D}· kept branch ${I_BRANCH[0]} (enter on its row to recreate)${R}"
+  else msg="${G}cleaned up${R} ${B}$label${R}"; fi
+  [ -n "${I_REF[0]}" ] && msg+=" ${D}· shelved →${R} ${I_REF[0]} ${D}· restore: $(restore_cmd "${I_BRANCH[0]}" "${I_REF[0]}")${R}"
+  [ -n "$ANY_SELF" ] && msg+=" ${D}· this window closes when you leave the picker${R}"
   JOB_MSG=$msg
 }
 keep_session_window() {  # 남는 창이 없어지기 전에 세션 디렉토리에 창을 하나 연다
@@ -1286,8 +1452,8 @@ keep_session_window() {  # 남는 창이 없어지기 전에 세션 디렉토리
 # 기다리지 않으면 끝나면서 파일을 쓰는 프로세스(에디터, 에이전트)보다 뒤의 dirty 검사가 먼저 돌 수 있다.
 # 기다릴 대상은 쉘(pane_pid)만이 아니라 그 패널의 터미널(pane_tty)을 쓰는 프로세스 전부다: 쉘보다 늦게 끝나는 nvim·claude,
 # 그 자식, 백그라운드 작업. 닫기 전에 모은다 (닫은 뒤에는 터미널이 사라진다). setsid 로 떨어진 데몬은 원래 창과 상관없다.
-# 시간 안에 다 끝나지 않으면 CLOSE_PENDING=1 → clean_one 은 아무것도 지우지 않는다 (살아남은 프로세스의 cwd 는 옮긴 휴지통을
-# 따라가서, 거기 쓴 것이 강제 삭제로 사라진다).
+# 시간 안에 다 끝나지 않으면 CLOSE_PENDING=1 → clean_items 는 그 워크트리를 지우지 않는다 (살아남은 프로세스의 cwd 는 옮긴
+# 휴지통을 따라가서, 거기 쓴 것이 강제 삭제로 사라진다).
 pane_pids() {  # $1 패널 → 그 패널의 터미널을 쓰는 프로세스들 (못 구하면 패널의 첫 프로세스라도)
   local tty pid; IFS=$US read -r tty pid < <(tmux display-message -p -t "$1" "#{pane_tty}${US}#{pane_pid}")
   echo "$pid"
@@ -1345,88 +1511,6 @@ close_panes() {  # $1 워크트리 경로 $2 피커가 속한 창(없으면 빈 
   CLOSE_PENDING=1
   return 0
 }
-# 하나를 정리한다: 패널 → 워크트리 → 백업 → 브랜치. 결과는 ONE_REF(백업 ref, 없으면 빈 값), 실패면 1 과 ONE_ERR.
-# 결과 시트(record_item)를 위해 한 일(ONE_DID, 한 줄씩), 실패 종류(ONE_KIND: dirty | submodule | processes | unchecked | git),
-# git 의 출력 전체(ONE_OUT), 서브모듈별 잃을 것(SUB_LIST)도 남긴다.
-# $4 피커가 속한 창 (picker_window. 한꺼번에 정리할 때 한 번만 구한다) $5 keep 이면 브랜치는 그대로 (백업·삭제 없음)
-# 커밋 안 된 변경은 실행할 때 다시 본다. ctrl-x 의 검사(cleanable) 뒤에도 창 안의 에이전트·에디터가 파일을 쓸 수 있고,
-# 빠른 제거의 git worktree move 와 뒤의 remove --force --force 는 dirty 를 막지 않는다 (git worktree remove 만 막는다).
-# 패널을 닫기 전에 한 번(괜히 닫지 않게), 닫은 뒤(그 안의 프로세스가 끝난 뒤) 옮기기 직전에 한 번.
-dirty_guard() {  # $1 워크트리 경로 $2 덧붙일 안내. dirty 면 1 과 ONE_ERR
-  local n; [ -d "$1" ] || return 0
-  n=$(dirty_count "$1") || { ONE_KIND=unchecked; ONE_ERR="cannot check $(home_disp "$1") (git status failed) · nothing removed$2"; return 1; }
-  [ "$n" -gt 0 ] || { submodule_guard "$1" "$2"; return; }
-  ONE_KIND=dirty; ONE_ERR="dirty: $n uncommitted change(s) in $(home_disp "$1") · nothing removed$2"
-  return 1
-}
-# 서브모듈이 든 워크트리는 git 이 --force 없이는 옮기지도 지우지도 않는다 ("working trees containing submodules cannot be moved
-# or removed"). 서브모듈의 저장소가 그 워크트리의 관리 디렉토리(<common>/worktrees/<id>/modules/…)에 있어 워크트리와 함께
-# 사라지기 때문이다. 그래서 trash_worktree 가 --force 로 넘어가기 전에, 거기에만 있어서 함께 사라질 것을 서브모듈마다 본다:
-#   - 커밋 안 된 변경: 상위의 git status 도 보통 잡지만 .gitmodules 의 ignore= 가 있으면 숨으므로 서브모듈에서 직접 센다
-#   - 원격에 없는 커밋: 로컬 브랜치·HEAD 에서 닿고 어느 원격 추적 브랜치에서도 안 닿는 커밋. 원격이 없으면 모두 여기 든다
-#   - stash
-# 대상은 git 의 판정(validate_no_submodules)과 같게 잡는다: 관리 디렉토리의 modules/ 아래 저장소 전부(중첩, deinit 해서
-# 체크아웃은 없는 것 포함) + 체크아웃된 서브모듈 전부(submodule foreach --recursive. 흡수 안 된 옛 방식의 .git 디렉토리 포함).
-# 판정을 못 하면(git 실패) 막는 쪽으로 다룬다. 서브모듈이 없으면 git 을 두 번(rev-parse, 없으면 끝) 더 띄울 뿐이다.
-submodule_guard() {  # $1 워크트리 경로 $2 덧붙일 안내. 잃을 것이 있거나 판정 못 하면 1 과 ONE_ERR
-  local wt=$1 admin d sub out n name i bad="" seen=$'\n'
-  local -a gitdirs=() names=() tips=()
-  admin=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || return 0   # 깨진 워크트리면 dirty_count 가 이미 막았다
-  if [ -d "$admin/modules" ]; then
-    while IFS= read -r d; do
-      d=${d%/HEAD}; [ -d "$d/objects" ] || continue   # logs/HEAD, refs/remotes/*/HEAD 는 저장소가 아니다
-      name=${d#"$admin/modules/"}; gitdirs+=("$d"); names+=("${name//\/modules\//\/}")   # 중첩: a/modules/b → a/b
-    done < <(find "$admin/modules" -type f -name HEAD 2>/dev/null)
-  fi
-  if [ -f "$wt/.gitmodules" ]; then
-    out=$(git -C "$wt" submodule foreach --quiet --recursive 'pwd' 2>/dev/null) || {
-      ONE_KIND=unchecked; ONE_ERR="cannot check the submodules of $(home_disp "$wt") (git submodule foreach failed) · nothing removed$2"; return 1; }
-    while IFS= read -r sub; do
-      [ -n "$sub" ] || continue
-      name=${sub#"$wt/"}
-      n=$(dirty_count "$sub") || { bad+=", $name: git status failed"; continue; }
-      [ "$n" -gt 0 ] && bad+=", $name: $n uncommitted change(s)"
-      d=$(git -C "$sub" rev-parse --absolute-git-dir 2>/dev/null) || { bad+=", $name: no git dir"; continue; }
-      gitdirs+=("$d"); names+=("$name")   # modules/ 에서 이미 찾은 것이면 아래에서 한 번만 본다
-    done <<< "$out"
-  fi
-  for i in "${!gitdirs[@]}"; do
-    d=${gitdirs[$i]}; name=${names[$i]}
-    case $seen in *$'\n'"$d"$'\n'*) continue ;; esac; seen+="$d"$'\n'
-    tips=(--branches)
-    git --git-dir="$d" rev-parse -q --verify HEAD >/dev/null 2>&1 && tips+=(HEAD)
-    n=$(git --git-dir="$d" rev-list --count "${tips[@]}" --not --remotes 2>/dev/null) || { bad+=", $name: git rev-list failed"; continue; }
-    [ "$n" -gt 0 ] && bad+=", $name: $n unpushed commit(s)"
-    git --git-dir="$d" rev-parse -q --verify refs/stash >/dev/null 2>&1 && bad+=", $name: stash"
-  done
-  [ -z "$bad" ] && return 0
-  ONE_KIND=submodule; SUB_LIST=${bad#, }
-  ONE_ERR="submodule ${bad#, } · would be lost with $(home_disp "$wt") · nothing removed$2"
-  return 1
-}
-clean_one() {
-  local kind=$1 path=$2 branch=$3 out
-  ONE_REF="" ONE_ERR="" ONE_KIND="" ONE_OUT="" ONE_DID="" SUB_LIST="" CLOSED_N=0
-  if [ "$kind" = worktree ]; then dirty_guard "$path" "" || return 1; fi
-  step "closing panes"; close_panes "$path" "${4:-}"
-  [ "$CLOSED_N" -gt 0 ] && ONE_DID+="closed $CLOSED_N pane(s)"$'\n'
-  case $kind in
-    worktree)
-      [ -n "$CLOSE_PENDING" ] && { ONE_KIND=processes; ONE_ERR="processes in its panes are still running · nothing removed (its panes were closed)"; return 1; }
-      dirty_guard "$path" " (its panes were closed)" || return 1
-      step "removing worktree"; trash_worktree "$path" || { ONE_KIND=git; return 1; }
-      ONE_DID+="removed worktree $(home_disp "$path")"$'\n' ;;
-    prunable) git worktree prune; ONE_DID+="pruned the missing worktree"$'\n' ;;
-  esac
-  if [ "${5:-}" != keep ] && real_branch "$branch"; then
-    step "archiving branch"
-    ONE_REF=$(archive_branch "$branch") || { ONE_KIND=git; ONE_ERR="could not archive $branch"; return 1; }
-    ONE_DID+="archived $branch → $ONE_REF"$'\n'
-    out=$(git branch -D "$branch" 2>&1) || { ONE_KIND=git; ONE_OUT=$out; ONE_ERR="git branch -D failed: ${out##*$'\n'}"; return 1; }
-    ONE_DID+="deleted branch $branch"$'\n'
-  fi
-  return 0
-}
 step() { job_put progress "${JOB_ITEM:+$JOB_ITEM · }$1"; }
 # --- 결과 기록 (결과 시트. lib/picker.sh 의 알림함, docs/tmux-dev/design/feedback.md) ------------------------------
 # 항목마다 한 줄(REC)과 미리보기(REC_DETAIL)를 모은다. 실패가 있으면 cleanup_job 이 알림함에 쓴다(write_notice).
@@ -1438,40 +1522,40 @@ fix_hint() {  # $1 실패 종류 → 할 일
                echo "then ctrl-x on its row again" ;;
     processes) echo "quit the programs that were still running there (enter opens the worktree), then ctrl-x on its row again" ;;
     unchecked) echo "run git status in the worktree to see what is wrong" ;;
-    *)         echo "the git output is above. fix what it says, then ctrl-x on the row again" ;;
+    *)         echo "fix what it says above, then ctrl-x on the row again (wtr status <branch> shows what blocks it)" ;;
   esac
 }
-record_item() {  # $1 ok|fail $2 종류 $3 경로 $4 브랜치 $5 keep|"". clean_one 바로 뒤에 (ONE_* 를 읽는다)
-  local st=$1 kind=$2 path=$3 branch=$4 keep=${5:-} name sum="" open="" wt_left="" br_left="" d why
-  name=$branch; real_branch "$branch" || [ -n "$ONE_REF" ] || name=$(basename "$path")
-  [ "$kind" = worktree ] && [ -d "$path" ] && wt_left=1
+record_item() {  # $1 항목 번호 (clean_items 의 I_*) $2 keep|""
+  local i=$1 keep=${2:-} st kind path branch fail err ref name sum="" open="" wt_left="" br_left="" d why
+  st=${I_ST[$i]}; kind=${I_KIND[$i]}; path=${I_PATH[$i]}; branch=${I_BRANCH[$i]}; fail=${I_FAIL[$i]}; err=${I_ERR[$i]}; ref=${I_REF[$i]}
+  real_name "$i"; name=$NAME
+  [ "$kind" != branch ] && [ -n "$path" ] && [ -d "$path" ] && wt_left=1
   real_branch "$branch" && br_left=1
   if [ "$st" = ok ]; then
-    if [ "$keep" = keep ]; then sum="worktree removed · branch kept"; elif [ -n "$ONE_REF" ]; then sum="cleaned up · branch archived"; else sum="cleaned up"; fi
+    if [ "$keep" = keep ]; then sum="worktree removed · branch kept"; elif [ -n "$ref" ]; then sum="cleaned up · branch shelved"; else sum="cleaned up"; fi
   else
-    case $ONE_KIND in
+    st=fail
+    case $fail in
       dirty) why="uncommitted changes" ;; submodule) why="unpushed work in submodules" ;;
-      processes) why="programs still running in its panes" ;; unchecked) why="could not check it" ;; *) why="git failed" ;;
+      processes) why="programs still running in its panes" ;; unchecked) why="could not check it" ;;
+      blocked) why="wtr rm refused" ;; *) why="git failed" ;;
     esac
     if [ -n "$wt_left" ]; then sum="not removed · $why"; else sum="branch not deleted · $why"; fi
     [ -n "$wt_left" ] && open=$path
   fi
   d="${B}$name${R}  "
   if [ "$st" = ok ]; then d+="${G}$sum${R}"$'\n'; else d+="${Y}$sum${R}"$'\n'; fi
-  [ -n "$ONE_DID" ] && d+=$'\n'"${B}done${R}"$'\n'"$(sed 's/^/  /' <<< "${ONE_DID%$'\n'}")"$'\n'
+  [ -n "${I_DID[$i]}" ] && d+=$'\n'"${B}done${R}"$'\n'"$(sed 's/^/  /' <<< "${I_DID[$i]%$'\n'}")"$'\n'
   if [ "$st" = fail ]; then
     if [ -n "$wt_left" ] || { [ -n "$br_left" ] && [ "$keep" != keep ]; }; then
       d+=$'\n'"${B}still there${R}"$'\n'
       [ -n "$wt_left" ] && d+="  worktree $(home_disp "$path")"$'\n'
       [ -n "$br_left" ] && [ "$keep" != keep ] && d+="  branch $branch"$'\n'
     fi
-    d+=$'\n'"${B}why${R}"$'\n'
-    if [ -n "$SUB_LIST" ]; then d+="$(tr ',' '\n' <<< "$SUB_LIST" | sed 's/^ *//; s/^/  submodule /')"$'\n'"  ${D}these live only in this worktree and would be lost with it${R}"$'\n'
-    elif [ -n "$ONE_OUT" ]; then d+="  $ONE_ERR"$'\n'"$(sed 's/^/  /' <<< "$ONE_OUT")"$'\n'
-    else d+="  $ONE_ERR"$'\n'; fi
-    d+=$'\n'"${B}to do${R}"$'\n'"$(fix_hint "$ONE_KIND" | sed 's/^/  /')"$'\n'
+    d+=$'\n'"${B}why${R}"$'\n'"  $err"$'\n'
+    d+=$'\n'"${B}to do${R}"$'\n'"$(fix_hint "$fail" | sed 's/^/  /')"$'\n'
   fi
-  [ -n "$ONE_REF" ] && d+=$'\n'"${B}restore${R}"$'\n'"  git branch $branch $ONE_REF"$'\n'
+  [ -n "$ref" ] && d+=$'\n'"${B}restore${R}"$'\n'"  $(restore_cmd "$branch" "$ref")"$'\n'
   REC+=("$st$US$name$US$sum$US$SESSION$US$open"); REC_DETAIL+=("$d")
 }
 record_skip() {  # $1 요약 $2 설명
@@ -1485,72 +1569,6 @@ write_notice() {  # $1 제목. REC·REC_DETAIL 을 알림함에 쓰고 경로를
   done
   : > "$dir/ready"; printf '%s' "$dir"
 }
-clean_run() {  # $1 종류 $2 경로 $3 브랜치 $4 keep|"" $5 피커 창. 하나를 정리한다. 결과는 JOB_MSG (실패면 JOB_FAIL)
-  local label=$3 msg
-  real_branch "$3" || label=$(basename "$2")
-  JOB_ITEM=$label
-  if ! clean_one "$1" "$2" "$3" "${5:-}" "${4:-}"; then
-    record_item fail "$1" "$2" "$3" "${4:-}"; JOB_TITLE="clean-up failed: $label"
-    JOB_MSG="${Y}clean-up failed: $label${R} ${D}· $ONE_ERR${R}"; JOB_FAIL=1; return 0
-  fi
-  if [ "${4:-}" = keep ]; then msg="${G}removed worktree${R} ${B}$label${R} ${D}· kept branch $3 (enter on its row to recreate)${R}"
-  else msg="${G}cleaned up${R} ${B}$label${R}"; fi
-  [ -n "$ONE_REF" ] && msg+=" ${D}· archived →${R} $ONE_REF ${D}· restore: git branch $3 $ONE_REF${R}"
-  [ -n "$SELF_CLOSING" ] && msg+=" ${D}· this window closes when you leave the picker${R}"
-  JOB_MSG=$msg
-}
-# --- 빠른 제거: 휴지통으로 옮긴 뒤 지운다 ----------------------------------------------------------
-# git worktree remove 는 디렉토리를 다 지울 때까지 기다린다 (node_modules 같은 무시 파일이 많으면 몇 초). 대신 같은 부모의
-# .trash/ 로 git worktree move 한다: 같은 파일시스템의 이름 바꾸기라 즉시 끝나고, 경로·목록 행이 바로 비며, HEAD 를 떼어
-# 브랜치도 바로 지울 수 있다(같은 이름으로 다시 만들 수도). 실제 삭제(git worktree remove --force)는 결과를 알린 뒤에 한다.
-# 옮기지 못하면(서브모듈, 다른 파일시스템 …) 예전처럼 바로 지운다. 휴지통의 워크트리는 목록에 안 보이고(list_worktrees),
-# 중간에 끊겨 남은 것은 다음에 피커가 뜰 때 마저 지운다(trash_sweep).
-trash_worktree() {  # $1 워크트리 경로. 실패면 1 과 ONE_ERR
-  local path=$1 tdir dest out
-  tdir="$(dirname "$path")/.trash"; dest="$tdir/$(basename "$path").$(date +%Y%m%d-%H%M%S).$$"
-  if mkdir -p "$tdir" 2>/dev/null && git worktree move "$path" "$dest" >/dev/null 2>&1; then
-    git -C "$dest" checkout -q --detach >/dev/null 2>&1 || true
-    return 0
-  fi
-  rmdir "$tdir" 2>/dev/null || true
-  out=$(git worktree remove "$path" 2>&1) && return 0
-  # 서브모듈이 있으면 강제 없이는 못 지운다. 바로 앞의 dirty_guard 가 submodule_guard 로 서브모듈에만 있는 것을 봤으므로 --force
-  case $out in *"containing submodules"*) out=$(git worktree remove --force "$path" 2>&1) && return 0 ;; esac
-  ONE_OUT=$out; ONE_ERR="git worktree remove failed: ${out##*$'\n'}"; return 1
-}
-trashed_worktrees() {  # 휴지통에 있는(아직 등록된) 워크트리 경로들
-  local line
-  while IFS= read -r line; do
-    case $line in "worktree "*/.trash/*) printf '%s\n' "${line#worktree }" ;; esac
-  done < <(git worktree list --porcelain)
-}
-empty_trash() {  # 휴지통의 워크트리를 모두 지운다 (이번 것 + 지난번에 남은 것). 지운 뒤 빈 .trash 도
-  local p t
-  while IFS= read -r p; do
-    [ -n "$p" ] || continue
-    git worktree remove --force --force "$p" >/dev/null 2>&1 || { rm -rf "$p"; git worktree prune; }
-    t=${p%/*}; rmdir "$t" 2>/dev/null || true
-  done < <(trashed_worktrees)
-  return 0
-}
-trash_sweep() {  # 남은 휴지통이 있으면 tmux 서버에서 지운다 (피커를 기다리게 하지 않는다)
-  local left; left=$(trashed_worktrees)
-  [ -n "$left" ] && [ -n "${TMUX:-}" ] || return 0
-  tmux run-shell -b "$(printf 'cd %q && %q --empty-trash >/dev/null 2>&1' "$MAIN" "$SELF")"
-}
-# 브랜치를 지우기 전에 refs/archive/<날짜>/<브랜치> 에 남긴다 (같은 날 같은 이름이 또 있으면 -2, -3 …). refs/heads 밖이라
-# 브랜치 목록에는 안 뜨고 git log --all 과 for-each-ref refs/archive 에는 보인다. 기록한 ref 를 출력한다.
-archive_branch() {
-  local base ref i=2; base="refs/archive/$(date +%Y-%m-%d)/$1"; ref=$base
-  while git show-ref -q --verify "$ref"; do ref="$base-$i"; i=$((i + 1)); done
-  git update-ref "$ref" "refs/heads/$1" && printf '%s\n' "$ref"
-}
-list_archived() {
-  git for-each-ref refs/archive --sort=-refname --format='%(refname)  %(objectname:short)  %(committerdate:short)  %(contents:subject)'
-  echo
-  echo "restore: git branch <name> <ref>    delete: git update-ref -d <ref>"
-}
-
 # --- 인자 ------------------------------------------------------------------------------
 # 저장소 문맥까지 (repo_try: git 을 여러 번 띄우고 워크트리 수만큼 느려진다). 자주 도는 이벤트는 picker_ctx 만 쓴다 (--on)
 in_session_dir() { picker_ctx; repo_try || true; }
@@ -1584,7 +1602,6 @@ while [ $# -gt 0 ]; do
     --notice-pick)     notice_pick "${2:-}" "${3:-}"; exit 0 ;;
     --after-notice)    on_after_notice; exit 0 ;;
     --cleanup-job)     in_session_dir; cleanup_job; exit 0 ;;
-    --empty-trash)     repo_init; empty_trash; exit 0 ;;
     --fetch-job)       repo_init; fetch_job; exit 0 ;;
     --choose-layout)   in_session_dir; choose_layout_step; exit 0 ;;
     --choose-layout-scope) in_session_dir; choose_layout_scope_step; exit 0 ;;
@@ -1611,7 +1628,6 @@ while [ $# -gt 0 ]; do
       esac
       exit 0 ;;
     --preview) in_session_dir; preview "${2:-}" "${3:-}" "${4:-}"; exit 0 ;;
-    --archived) repo_init; list_archived; exit 0 ;;
     --layouts)    layout_list; exit 0 ;;
     -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) die "unknown option: $1" ;;
