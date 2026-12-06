@@ -19,6 +19,12 @@
 #                       여기서만 idle(○)과 정보 없음(◌ unknown: 에이전트 명령이 떠 있는데 상태가 없다)까지 보여 준다
 #   prefix M-a          나를 기다리는 다음 패널로 바로 가기 (waiting → error → done, 오래된 것부터)
 #   prefix M-A          지금 패널의 표시 지우기 (Esc 로 거절·중단하면 훅이 오지 않아 남는 표시용)
+#   @agent_cmds         에이전트로 보는 패널 명령의 정규식 (아래 @agent-state-agent-cmds 를 풀어 둔 것. status 가 읽는다)
+#   prefix : agent-ls / agent-status   아래 두 하위 명령의 별칭 (command-alias[110]·[111]. 결과는 패널 위에 뜬다)
+#
+# 묻는 명령 (읽기만 한다. 셸에서는 이 파일의 경로로, tmux 안에서는 위 별칭으로)
+#   agent-state.tmux ls [--state <상태>]… [--porcelain]   에이전트가 있는 패널의 목록 (bin/agent-state-ls 머리말)
+#   agent-state.tmux status                               설치 점검: 플러그인·훅·어댑터·패스스루·지금 패널 (bin/agent-state-status 머리말)
 #
 # 켜고 끄기
 #   agent-state.tmux off    조각을 비우고 키·훅을 푼다. 화면은 이 어댑터를 처음부터 읽지 않은 것과 같아진다.
@@ -49,6 +55,14 @@
 #       done 패널에 들어갈 때만 뜬다.
 set -eu
 DIR=$(cd "$(dirname "$0")" && pwd)
+# 묻는 명령은 옵션을 읽거나 쓰기 전에 가른다 (다시 읽기가 돌지 않게). 모르는 인자로는 아무것도 하지 않는다.
+case "${1:-}" in
+  ls)     shift; exec "$DIR/bin/agent-state-ls" "$@" ;;
+  status) shift; exec "$DIR/bin/agent-state-status" "$@" ;;
+  ''|on|off) ;;
+  -h|--help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
+  *) echo "usage: agent-state.tmux [on | off | ls [--state <state>]... [--porcelain] | status]" >&2; exit 2 ;;
+esac
 # opt: 설정 안 했으면 기본값, 빈 값으로 설정했으면 빈 값 (키를 끌 때). -v 없이 물으면 설정 안 한 옵션은 아무 줄도 안 나온다.
 opt() { if [ -n "$(tmux show-option -gq "$1")" ]; then tmux show-option -gqv "$1"; else printf '%s' "$2"; fi; }
 optd() { local v; v=$(tmux show-option -gqv "$1"); printf '%s' "${v:-$2}"; }   # 빈 값도 기본값으로
@@ -64,8 +78,10 @@ key_clear=$(opt @agent-state-clear-key M-A)
 # 끄기: 조각을 비우고 키·훅을 푼다. 슬롯에 남은 참조는 빈 값으로 펼쳐진다.
 unload() {
   local o
-  for o in @agent_badge @agent_tab_alert @agent_summary @agent_pane_badge @agent_st; do tmux set-option -g "$o" ''; done
+  for o in @agent_badge @agent_tab_alert @agent_summary @agent_pane_badge @agent_st @agent_cmds; do tmux set-option -g "$o" ''; done
   tmux set-hook -gu 'pane-focus-in[43]'
+  tmux set-option -su 'command-alias[110]' 2>/dev/null || true
+  tmux set-option -su 'command-alias[111]' 2>/dev/null || true
   [ -z "$key_tree" ]  || tmux unbind-key "$key_tree"  2>/dev/null || true
   [ -z "$key_jump" ]  || tmux unbind-key "$key_jump"  2>/dev/null || true
   [ -z "$key_clear" ] || tmux unbind-key "$key_clear" 2>/dev/null || true
@@ -95,6 +111,7 @@ c_unk=$(opt @agent-state-color-unknown "$(tok @c_dim '#7f849c')")
 # ③만 있던 패널을 지운 뒤 등). 포맷만 쓴다(fork 없음). Cursor CLI 는 명령이 node 라 여기로는 못 잡는다(tmux.conf 의 S-Enter 참고).
 # 정규식에 쉼표는 쓰지 않는다 (포맷 구분자다).
 cmds_re=$(opt @agent-state-agent-cmds '^([0-9]+[.][0-9]+[.][0-9]+|claude|codex|cursor-agent|gemini|opencode|aider)$')
+tmux set -g @agent_cmds "$cmds_re"     # status 가 읽는다 (기본값을 두 군데 적지 않게)
 
 # 색을 입힌 아이콘. 뒤의 #[default] 는 그 포맷의 바탕 스타일(window-status-style 등)로 되돌린다.
 paint() { if [ -n "$1" ]; then printf '#[fg=%s]%s#[default]' "$1" "$2"; else printf '%s' "$2"; fi; }
@@ -205,5 +222,8 @@ if [ -n "$key_tree" ]; then
   open+=" choose-tree -hk -f '$pick' -F '$line'"
   tmux bind-key "$key_tree" if-shell -F '#{pane_modal_flag}' '' "$open"
 fi
+# prefix : agent-ls / agent-status. 번호를 고정해 다시 읽어도 쌓이지 않는다 (100~103 은 tmux.conf 의 resurrect 가 쓴다).
+tmux set-option -s 'command-alias[110]' "agent-ls=run-shell '$DIR/agent-state.tmux ls'"
+tmux set-option -s 'command-alias[111]' "agent-status=run-shell '$DIR/agent-state.tmux status'"
 [ -z "$key_jump" ] || tmux bind-key "$key_jump" run-shell -b "$DIR/bin/agent-state-jump '#{client_name}' '#{pane_id}'"
 [ -z "$key_clear" ] || tmux bind-key "$key_clear" run-shell -b "$DIR/bin/agent-state-ack '#{pane_id}'"
