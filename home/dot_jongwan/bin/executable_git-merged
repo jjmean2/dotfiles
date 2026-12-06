@@ -18,6 +18,9 @@
 #         <브랜치>  unmerged  +<N>    <기준>  <빈칸>
 #         --explain --porcelain: "<브랜치> <방법> <yes|no|n/a|skipped> <이유>" 다섯 줄, 끝에 "<브랜치> result <merged|unmerged> <방법|+N>"
 #   N = 기준에 없는 커밋 수
+#   여러 브랜치(--all, 이름 여럿)는 이름 → 커밋, 기준에 없는 커밋 수, 조상 여부를 git 몇 번으로 한꺼번에 얻는다.
+#         캐시가 있으면 git 을 띄우는 횟수가 브랜치 수와 무관하다 (브랜치 1,000개: 12초 → 0.7초). +N 은 for-each-ref 의
+#         %(ahead-behind) 로 얻고(git 2.41 부터), 그 필드를 모르는 git 이면 머지 안 된 브랜치마다 센다
 #   진행 상황: 오래 걸리는 일(인덱스 만들기, fetch, 1초 넘게 걸리는 판정)은 stderr 가 터미널일 때 stderr 한 줄에 덮어쓰며 보여 주고
 #         끝나면 지운다. -q 면 안 보인다. GIT_MERGED_PROGRESS=1 이면 늘 보이고 0 이면 안 보인다
 #
@@ -72,6 +75,7 @@ GIT_MERGED_MAX_COMMITS="${GIT_MERGED_MAX_COMMITS:-5000}"   # patch-id 인덱스�
 IDX_TIP=""; IDX_LOW=""; CACHED=""; CACHED_X=""; SQUASH_ID=""; SQUASH_MB=""; REBASE_IDS=""
 MERGE_READY=""; MERGED_SET=""; PATCHIDS=""; MERGED_HOW=""; MT_OBJECTS=""; PR_FILE=""; PR_BASE=""; PR_NUM=""
 MERGED_BASE=""   # --base (CLI). source 하는 쪽은 자기 base() 를 쓴다
+MERGED_SET_KNOWN=""   # 비어 있지 않으면 is_merged 가 in_merged_set 을 건너뛴다 (부른 쪽이 이미 가렸다)
 MERGED_PROGRESS=""   # 1 이면 진행 상황을 stderr 에 쓴다 (CLI 가 켠다. source 하는 쪽은 켜지 않으면 조용하다)
 progress() { [ -z "$MERGED_PROGRESS" ] || printf '\r\033[Kgit-merged: %s' "$*" >&2; }
 progress_done() { [ -z "$MERGED_PROGRESS" ] || printf '\r\033[K' >&2; }
@@ -293,7 +297,8 @@ is_merged() {
   [ -n "$b" ] || b=$(judge_ref)
   [ -n "$bsha" ] || bsha=$(git rev-parse -q --verify "$b^{commit}" 2>/dev/null) || return 1
   merge_prepare "$bsha"
-  in_merged_set "$ref" && { MERGED_HOW=ancestor; return 0; }
+  # MERGED_SET_KNOWN: 부른 쪽이 이 브랜치가 집합에 없다는 것을 이미 확인했다 (CLI 가 여러 브랜치를 한 번에 가른다. gm_main)
+  [ -n "${MERGED_SET_KNOWN:-}" ] || ! in_merged_set "$ref" || { MERGED_HOW=ancestor; return 0; }
   [ -n "$rsha" ] || rsha=$(git rev-parse -q --verify "$ref^{commit}" 2>/dev/null) || return 1
   local cb="" ch="" x="" xm xs xr
   if cache_get "$rsha"; then cb=${CACHED%% *}; ch=${CACHED##* }; fi
@@ -422,7 +427,21 @@ gm_explain() {
   [ -n "$GM_FIRST" ]
 }
 
-# 판정 한 건의 출력. $1 브랜치 $2 기준 ref $3 브랜치 커밋 $4 기준 커밋 $5 0(머지됨)|1. 모양은 GM_MODE:
+# ref 들의 커밋과 "기준에 없는 커밋 수" 를 for-each-ref 한 번으로 읽는다. 브랜치마다 rev-parse · rev-list 를 띄우면
+# 캐시가 있어도 브랜치 수만큼 git 이 뜬다 (브랜치 1,000개에 12초였다).
+#   줄: "<refname>\t<커밋>\t<N | ->\t<refname:short>".  $1 기준 커밋, $2… for-each-ref 의 옵션과 패턴
+# N 은 %(ahead-behind:<기준>) 의 앞 숫자다 (git 2.41 부터). 그 필드를 모르는 git 이면 - 를 낸다 (그때는 gm_report 가 브랜치마다 센다).
+# 빈 칸을 두지 않는다: 읽는 쪽의 IFS=탭 read 가 이어진 탭을 하나로 합친다.
+# GIT_MERGED_NO_AHEAD_BEHIND=1 은 테스트가 옛 git 의 길을 밟게 하는 스위치다 (사용법과 man 페이지에는 적지 않는다).
+gm_ref_rows() {
+  local bsha=$1; shift
+  if [ -z "${GIT_MERGED_NO_AHEAD_BEHIND:-}" ] &&
+     git for-each-ref "$@" --format="%(refname)%09%(objectname)%09%(ahead-behind:$bsha)%09%(refname:short)" 2>/dev/null; then return 0; fi
+  git for-each-ref "$@" --format='%(refname)%09%(objectname)%09-%09%(refname:short)'
+}
+
+# 판정 한 건의 출력. $1 브랜치 $2 기준 ref $3 브랜치 커밋 $4 기준 커밋 $5 0(머지됨)|1 [$6 기준에 없는 커밋 수. 없으면 센다].
+# 모양은 GM_MODE:
 #   porcelain  "<브랜치>\tmerged\t<방법>\t<기준>\t<PR 번호>" | "<브랜치>\tunmerged\t+<N>\t<기준>\t" (칸 다섯, 앞 넷은 예전 그대로)
 #   one        브랜치 하나: 한 줄에 다 쓴다 (방법은 긴 설명, squash 는 맞은 커밋까지. 기준 이름이 보이니 behind 표시는 뺀다)
 #   list       여럿: 상태 칸 · 이름 칸(GM_W 폭) · 짧은 방법. 기준은 머리줄에 한 번
@@ -431,7 +450,10 @@ gm_report() {
   if [ "$5" = 0 ]; then
     how=$MERGED_HOW; PR_NUM=""   # 앞 브랜치의 PR 번호가 남지 않게
     [ "$how" != pr ] || pr_merged "$ref" "$rsha" || true   # 캐시에서 온 pr 이면 PR 번호를 다시 찾는다
-  else n=$(git rev-list --count "$rsha" --not "$bsha" 2>/dev/null || echo '?'); fi
+  else
+    n=${6:-}
+    case $n in ''|*[!0-9]*) n=$(git rev-list --count "$rsha" --not "$bsha" 2>/dev/null || echo '?') ;; esac
+  fi
   case $GM_MODE in
     porcelain)
       if [ -n "$how" ]; then printf '%s\tmerged\t%s\t%s\t%s\n' "$ref" "$how" "$b" "${PR_NUM:+#$PR_NUM}"
@@ -452,7 +474,8 @@ gm_report() {
 
 gm_main() {
   local all="" explain="" fetch="" quiet="" b bsha ref rsha rc=0 first=1 merged=0 unmerged=0 r
-  local -a refs=() shas=()
+  local -a refs=() shas=() aheads=() insets=() pats=()
+  local name sha n tab=$'\t'
   PORCELAIN=""
   while [ $# -gt 0 ]; do
     case $1 in
@@ -498,18 +521,43 @@ gm_main() {
   if [ -n "$all" ]; then
     [ ${#refs[@]} -eq 0 ] || gm_die "--all takes no branch names"
     local lb; lb=$(base)
-    while IFS= read -r ref; do case $ref in "$b"|"$lb") ;; *) refs+=("$ref") ;; esac; done \
-      < <(git for-each-ref refs/heads --sort=-committerdate --format='%(refname:short)')
+    # 이름·커밋·+N 을 for-each-ref 한 번으로 (gm_ref_rows). 이름은 예전처럼 refname:short 다
+    while IFS=$tab read -r name sha n ref; do
+      case $ref in ""|"$b"|"$lb") continue ;; esac
+      refs+=("$ref"); shas+=("$sha"); aheads+=("${n%% *}")
+    done < <(gm_ref_rows "$bsha" --sort=-committerdate refs/heads)
     [ ${#refs[@]} -gt 0 ] || exit 0
-  elif [ ${#refs[@]} -eq 0 ]; then
-    ref=$(git symbolic-ref -q --short HEAD 2>/dev/null) || gm_die "HEAD is detached: name a branch"
-    refs+=("$ref")
+  else
+    if [ ${#refs[@]} -eq 0 ]; then
+      ref=$(git symbolic-ref -q --short HEAD 2>/dev/null) || gm_die "HEAD is detached: name a branch"
+      refs+=("$ref")
+    fi
+    # 준 이름들을 한 번에 푼다: 로컬 브랜치 → 원격 브랜치 순. 여기서 못 푼 것(커밋 ID, HEAD~1, 전체 ref 이름 …)과
+    # 같은 이름의 태그가 있는 것(git 은 태그를 먼저 본다)은 예전처럼 rev-parse 에 맡긴다. 답은 준 순서대로 한 줄씩 "<커밋|->\t<N|->"
+    for ref in "${refs[@]}"; do pats+=("refs/heads/$ref" "refs/remotes/$ref" "refs/tags/$ref"); done
+    while IFS=$tab read -r sha n; do shas+=("$sha"); aheads+=("${n%% *}"); done < <(
+      { gm_ref_rows "$bsha" "${pats[@]}"; echo '--names--'; printf '%s\n' "${refs[@]}"; } |
+        awk -F'\t' '!m && $0 == "--names--" { m = 1; next }
+                    !m { sha[$1] = $2; n[$1] = $3; next }
+                    { h = "refs/heads/" $0; r = "refs/remotes/" $0
+                      if (("refs/tags/" $0) in sha) print "-\t-"
+                      else if (h in sha) print sha[h] "\t" n[h]
+                      else if (r in sha) print sha[r] "\t" n[r]
+                      else print "-\t-" }')
+    local k
+    for k in "${!refs[@]}"; do
+      [ "${shas[$k]:--}" = - ] || continue
+      shas[k]=$(git rev-parse -q --verify "${refs[$k]}^{commit}" 2>/dev/null) || gm_die "no such branch: ${refs[$k]}"
+    done
   fi
-  for ref in "${refs[@]}"; do
-    rsha=$(git rev-parse -q --verify "$ref^{commit}" 2>/dev/null) || gm_die "no such branch: $ref"
-    shas+=("$rsha")
-  done
   merge_prepare "$bsha" "${shas[@]}"
+  # 조상으로 들어간 브랜치(MERGED_SET)인지를 한 번에 가른다 → insets (1 | 0, refs 와 같은 순서). is_merged 가 브랜치마다
+  # 집합을 훑으면 브랜치 수의 제곱이다. 하나뿐이면 그냥 is_merged 에 맡긴다
+  if [ ${#refs[@]} -gt 1 ]; then
+    while IFS= read -r n; do insets+=("$n"); done < <(
+      { printf '%s\n' "$MERGED_SET"; echo '--names--'; printf '%s\n' "${refs[@]}"; } |
+        awk '!m && $0 == "--names--" { m = 1; next } !m { s[$0] = 1; next } { print (($0 in s) ? 1 : 0) }')
+  fi
   # shellcheck disable=SC2064  # 지금 값의 PATCHIDS 를 지우는 것이 맞다
   [ -z "$GIT_MERGED_NO_CACHE" ] || trap "/bin/rm -f '$PATCHIDS' '$PATCHIDS'.*" EXIT
 
@@ -522,9 +570,9 @@ gm_main() {
     [ -n "$quiet" ] || [ -n "$explain" ] || printf 'base: %s%s%s @ %s%s\n\n' "$B" "$b" "$R" "$(gm_short "$bsha")" "$(gm_behind_note "$b")"
   fi
 
-  local i=0 pshown=""
+  local i=0 pshown="" at
   for ref in "${refs[@]}"; do
-    rsha=${shas[$i]}; i=$((i + 1))
+    at=$i; rsha=${shas[$i]}; i=$((i + 1))
     # 금방 끝나는 실행에서는 깜빡이지 않게 1초가 지난 뒤부터 보인다. 결과 줄을 쓰기 전에 지운다
     if [ -n "$MERGED_PROGRESS" ] && [ ${#refs[@]} -gt 1 ] && { [ -n "$force" ] || [ "$SECONDS" -ge 1 ]; }; then pshown=1; progress "checking $i/${#refs[@]} $ref"; fi
     if [ -n "$explain" ]; then
@@ -533,9 +581,14 @@ gm_main() {
       else [ -n "$first" ] || [ -n "$PORCELAIN" ] || echo; first=""; gm_explain "$ref" "$b" "$rsha" "$bsha" || rc=1; fi
       continue
     fi
-    if is_merged "$ref" "$b" "$rsha" "$bsha"; then r=0; merged=$((merged + 1)); else r=1; rc=1; unmerged=$((unmerged + 1)); fi
+    if [ "${insets[$at]:-}" = 1 ]; then MERGED_HOW=ancestor; r=0; merged=$((merged + 1))
+    else
+      [ ${#insets[@]} -eq 0 ] || MERGED_SET_KNOWN=1
+      if is_merged "$ref" "$b" "$rsha" "$bsha"; then r=0; merged=$((merged + 1)); else r=1; rc=1; unmerged=$((unmerged + 1)); fi
+      MERGED_SET_KNOWN=""
+    fi
     [ -z "$pshown" ] || progress_done
-    [ -n "$quiet" ] || gm_report "$ref" "$b" "$rsha" "$bsha" "$r"
+    [ -n "$quiet" ] || gm_report "$ref" "$b" "$rsha" "$bsha" "$r" "${aheads[$at]:-}"
   done
   if [ "$GM_MODE" = list ] && [ -z "$quiet" ] && [ -z "$explain" ]; then
     printf '\n%s%d merged%s · %s%d not merged%s\n' "$G" "$merged" "$R" "$Y" "$unmerged" "$R"
