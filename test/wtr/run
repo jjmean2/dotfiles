@@ -5,10 +5,12 @@
 #
 # 같은 사례를 /bin/bash (macOS 는 3.2) 와 PATH 의 bash 로 한 번씩 돌린다 (둘이 같은 버전이면 한 번).
 # 스택 사례는 claude-plugins/jw/test/run 의 branch-worktree find 에서 옮겨 왔다. 워크트리는 git 으로 직접 만든다
-# (wtr add 는 아직 없다). 상태(--status)는 git-merged 를 이름으로 부르므로 PATH 에 그것을 가리키는 래퍼를 둔다.
+# (읽기 사례는 add 가 생기기 전에 썼다). 상태(--status)는 git-merged 를, rm 은 git-shelf 를 이름으로 부르므로 PATH 에
+# 그것들을 가리키는 래퍼를 둔다.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 WTR=$ROOT/home/dot_jongwan/bin/executable_wtr
 GM=$ROOT/home/dot_jongwan/bin/executable_git-merged
+GS=$ROOT/home/dot_jongwan/bin/executable_git-shelf
 PATH0=$PATH
 TOP=$(mktemp -d "${TMPDIR:-/tmp}/wtrtest.XXXXXX"); TOP=$(cd "$TOP" && pwd -P)
 trap '/bin/rm -rf "$TOP"' EXIT
@@ -48,7 +50,8 @@ suite() {
   export HOME=$T/home XDG_DATA_HOME=$T/data GIT_CONFIG_GLOBAL=$T/gitconfig WTR_ROOT=$T/root GIT_MERGED_CACHE=$T/gmcache TMPDIR=$T/tmp
   : > "$GIT_CONFIG_GLOBAL"
   mkdir -p "$T/bin" "$T/tmp"; printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$SH" "$GM" > "$T/bin/git-merged"; chmod +x "$T/bin/git-merged"
-  export PATH=$T/bin:$PATH0
+  printf '#!/bin/sh\nexec "%s" "%s" "$@"\n' "$SH" "$GS" > "$T/bin/git-shelf"; chmod +x "$T/bin/git-shelf"
+  export PATH=$T/bin:$PATH0 GIT_SHELF_TODAY=2026-12-07
   echo "# $("$SH" --version | head -1)"
 
   # --- 저장소 ----------------------------------------------------------------------
@@ -436,6 +439,297 @@ suite() {
   for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26; do : > "$SW/new1/n$i.txt"; : > "$SW/new1/m$i.txt"; done
   CWD=$ST; w status new1 --json
   json "status: 변경 목록은 50줄까지" '[.status.dirty, (.changes | length), .changes_truncated] | @csv' '52,50,true'
+  CWD=""
+
+  # --- add --------------------------------------------------------------------------
+  local L=$T/lf LP=$T/root/lf A top c1 c2
+  git init -q -b main "$L"; ci "$L" init
+  git init -q --bare "$T/lf-origin.git"; g "$L" remote add origin "$T/lf-origin.git"
+  g "$L" push -q -u origin main; g "$L" remote set-head origin main
+  R=$T
+  CWD=$L; w add --porcelain feat/a
+  rc "add: 없는 브랜치는 만든다 (0)" 0
+  A=$LP/feat-a
+  has "add: <root>/<저장소>/<브랜치의 / 를 - 로>" "$OUT" "worktree${TAB}$A"
+  has "add: 만들었다 · 베이스에서 새 브랜치" "$OUT" "created${TAB}1"$'\n'"source${TAB}new-branch"$'\n'"from${TAB}main"
+  has "add: 메인 체크아웃을 알려 준다" "$OUT" "main${TAB}$L"
+  eq "add: 그 자리에 그 브랜치가 체크아웃됐다" "$(g "$A" symbolic-ref --short HEAD 2>&1)" feat/a
+  CWD=$L; w add --porcelain feat/a
+  has "add: 있으면 그대로 돌려준다" "$OUT" "worktree${TAB}$A"$'\n'"created${TAB}0"$'\n'"source${TAB}existing"
+  eq "add: 다시 만들지 않았다" "$(g "$L" worktree list | wc -l | tr -d ' ')" 2
+  CWD=$L; w add -q feat/a
+  eq "add -q: 경로 한 줄만" "$OUT" "$A"
+  CWD=$L; w add --porcelain main
+  rc "add: 메인에 체크아웃된 브랜치는 막는다 (1)" 1
+  has "add: 이유 main-checkout" "$OUT" "blocked${TAB}main-checkout"
+  CWD=$L; w add -q main
+  eq "add -q: 막히면 stdout 이 비고 이유는 stderr" "$RC|$OUT|$(grep -c 'main checkout' <<< "$ERR")" "1||1"
+  ci "$A" a1
+  CWD=$L; w add --porcelain --base feat/a feat/c
+  eq "add --base: 그 ref 에서 새 브랜치" "$(g "$L" rev-parse feat/c)" "$(g "$L" rev-parse feat/a)"
+  CWD=$L; w add --porcelain --base origin/main feat/nt
+  has "add --base <원격 ref>" "$OUT" "from${TAB}origin/main"
+  eq "add: 원격 베이스에서 가른 새 브랜치는 업스트림을 잡지 않는다" "$(g "$LP/feat-nt" rev-parse --abbrev-ref '@{u}' 2>/dev/null || echo none)" none
+  g "$L" branch local-only; g "$L" update-ref refs/heads/local-only "$(g "$L" commit-tree -p main -m x 'main^{tree}')"
+  CWD=$L; w add --porcelain --base feat/a local-only
+  has "add: 로컬 브랜치가 있으면 그것을 체크아웃" "$OUT" "source${TAB}local-branch"
+  has "add: 그때 --base 는 쓰이지 않는다고 알린다" "$ERR" "--base feat/a is not used"
+  eq "add: 그 커밋이다" "$(g "$LP/local-only" rev-parse HEAD)" "$(g "$L" rev-parse local-only)"
+  g "$L" push -q origin main:feat/remote; g "$L" fetch -q origin
+  CWD=$L; w add --porcelain feat/remote
+  has "add: 원격 하나에만 있으면 그것을 따르는 브랜치를 명시적으로 만든다" "$OUT" "source${TAB}remote-branch"$'\n'"from${TAB}origin/feat/remote"
+  eq "add: 업스트림이 잡혔다" "$(g "$LP/feat-remote" rev-parse --abbrev-ref '@{u}' 2>/dev/null)" origin/feat/remote
+  # 스택: 워크트리 하나(stk/top)가 아래 브랜치(stk/low)를 품는다
+  CWD=$L; w add -q stk/top; top=$OUT
+  ci "$top" c1; c1=$(g "$top" rev-parse HEAD); g "$top" branch stk/low; ci "$top" c2
+  CWD=$L; w add --porcelain stk/low
+  rc "add: 스택 워크트리에 든 브랜치는 막는다 (1)" 1
+  has "add stack: 이유와 고를 것" "$OUT" "blocked${TAB}stack"
+  has "add stack: 설명에 두 플래그" "$OUT" "--in-stack to work there, or --new-worktree"
+  has "add stack: 후보" "$OUT" "candidate${TAB}$top"
+  [ ! -e "$LP/stk-low" ] && ok "add stack: 막혔을 때 만든 것이 없다" || no "add stack: 막혔을 때 만든 것이 없다"
+  CWD=$L; w add --porcelain --in-stack stk/low
+  has "add --in-stack: 스택 워크트리를 쓴다 (체크아웃은 그대로)" "$OUT" "worktree${TAB}$top"$'\n'"created${TAB}0"$'\n'"source${TAB}stack"$'\n'"stack${TAB}stk/top"
+  eq "add --in-stack: 체크아웃을 바꾸지 않았다" "$(g "$top" symbolic-ref --short HEAD)" stk/top
+  CWD=$L; w add --porcelain --in-stack feat/zzz
+  rc "add --in-stack: 품은 워크트리가 없으면 막는다 (1)" 1
+  [ ! -e "$LP/feat-zzz" ] && ok "add --in-stack: 막혔을 때 만든 것이 없다" || no "add --in-stack: 막혔을 때 만든 것이 없다"
+  CWD=$L; w add --porcelain --new-worktree stk/low
+  has "add --new-worktree: 그래도 새로 만든다" "$OUT" "worktree${TAB}$LP/stk-low"$'\n'"created${TAB}1"
+  # 디렉토리가 사라진 등록은 prune 하고 다시 만든다
+  CWD=$L; w add -q gone; /bin/rm -rf "$LP/gone"
+  CWD=$L; w add --porcelain gone
+  rc "add: 디렉토리가 사라진 워크트리는 다시 만든다 (0)" 0
+  has "add: 다시 만들었다" "$OUT" "created${TAB}1"$'\n'"source${TAB}local-branch"
+  [ -d "$LP/gone" ] && ok "add: 그 자리에 다시 생겼다" || no "add: 그 자리에 다시 생겼다"
+  mkdir -p "$LP/feat-taken"
+  CWD=$L; w add --porcelain feat/taken
+  rc "add: 만들 자리에 무엇이 있으면 막는다 (1)" 1
+  has "add: 이유 path-exists" "$OUT" "blocked${TAB}path-exists"
+  g "$L" show-ref -q --verify refs/heads/feat/taken && no "add: 막혔을 때 브랜치를 만들지 않는다" || ok "add: 막혔을 때 브랜치를 만들지 않는다"
+  # 이름이 같은 다른 저장소: 모음 디렉토리를 나눠 쓰지 않는다
+  mkdir -p "$T/other"; git init -q -b main "$T/other/lf"; ci "$T/other/lf" init
+  CWD=$T/other/lf; w add --porcelain x
+  rc "add: 모음 디렉토리가 다른 저장소의 것이면 막는다 (1)" 1
+  has "add: wtr.name 을 정하라고 알린다" "$OUT" "git config wtr.name"
+  g "$T/other/lf" config wtr.name lf-other
+  CWD=$T/other/lf; w add --porcelain x
+  has "add: wtr.name 으로 자리를 나눈다" "$OUT" "worktree${TAB}$T/root/lf-other/x"
+  # setup
+  g "$L" config wtr.setup 'echo "$WTR_BRANCH|$WTR_MAIN" > setup.out; echo setup-says-hello'
+  CWD=$L; w add --porcelain s1
+  has "add: setup 을 돌렸다" "$OUT" "setup${TAB}ok"
+  eq "add setup: 새 워크트리 안에서, 환경 변수와 함께" "$(cat "$LP/s1/setup.out" 2>&1)" "s1|$L"
+  hasnt "add setup: 출력은 stdout 에 섞이지 않는다" "$OUT" setup-says-hello
+  has "add setup: stderr 로 간다" "$ERR" setup-says-hello
+  CWD=$L; w add --porcelain s1
+  [ "$(grep -c setup-says-hello <<< "$ERR")" = 0 ] && ok "add setup: 이미 있으면 다시 돌리지 않는다" || no "add setup: 이미 있으면 다시 돌리지 않는다"
+  CWD=$L; w add --porcelain --no-setup s2
+  has "add --no-setup" "$OUT" "setup${TAB}skipped"
+  [ ! -e "$LP/s2/setup.out" ] && ok "add --no-setup: 돌리지 않았다" || no "add --no-setup: 돌리지 않았다"
+  g "$L" config wtr.setup 'exit 3'
+  CWD=$L; w add --porcelain s3
+  rc "add: setup 이 실패해도 0" 0
+  has "add: setup failed 로 알린다" "$OUT" "setup${TAB}failed"
+  [ -d "$LP/s3" ] && ok "add: 그때도 워크트리는 남는다" || no "add: 그때도 워크트리는 남는다"
+  g "$L" config --unset wtr.setup
+  # dry-run
+  CWD=$L; w add -n --json dryb
+  json "add -n: 할 일만 낸다" '[.created, .dry_run, .source, .worktree, .blocked] | @csv' "true,true,\"new-branch\",\"$LP/dryb\","
+  [ ! -e "$LP/dryb" ] && ! g "$L" show-ref -q --verify refs/heads/dryb && ok "add -n: 아무것도 만들지 않았다" || no "add -n: 아무것도 만들지 않았다"
+  CWD=$L; w add --json dryb
+  json "add --json" '[.branch, .created, .source, .from, .stack, .setup, .blocked, .dry_run] | @csv' '"dryb",true,"new-branch","main",,"none",,false'
+  g "$top" branch stk/low2 "$c1"
+  CWD=$L; w add --json stk/low2
+  json "add --json: 막힌 것" '[.worktree, .created, .blocked.reason, (.blocked.candidates | length > 0)] | @csv' ',false,"stack",true'
+  g "$L" config wtr.location sibling
+  CWD=$L; w add -q sib
+  eq "add: location=sibling 은 저장소 옆" "$OUT" "$T/lf.worktrees/sib"
+  g "$L" config wtr.location nowhere
+  CWD=$L; w add -q z1
+  rc "add: 위치 설정이 틀리면 2 (만들기는 읽기와 달리 죽는다)" 2
+  g "$L" config --unset wtr.location
+  CWD=$L; w add 'bad..name'
+  rc "add: 브랜치 이름으로 쓸 수 없으면 2" 2
+  CWD=$L; w add
+  rc "add: 브랜치를 안 주면 2" 2
+  CWD=$L; w add a b
+  rc "add: 브랜치는 하나만 (2)" 2
+  CWD=$L; w add --in-stack --new-worktree x
+  rc "add: --in-stack 과 --new-worktree 는 함께 못 쓴다 (2)" 2
+
+  # --- rm · gc ----------------------------------------------------------------------
+  local M=$T/rmr MP=$T/root/rmr
+  git init -q -b main "$M"; ci "$M" init
+  git init -q --bare "$T/rmr-origin.git"; g "$M" remote add origin "$T/rmr-origin.git"
+  g "$M" push -q -u origin main; g "$M" remote set-head origin main
+  mk() { CWD=$M; w add -q "$1"; }                                  # 워크트리 (커밋 없음 = new)
+  mkc() { mk "$1"; echo "$1" > "$MP/$1/$1.txt"; g "$MP/$1" add -A; g "$MP/$1" commit -q -m "$1"; }   # 커밋 하나 (머지 안 됨)
+  mkm() { mkc "$1"; g "$M" merge -q --ff-only "$1"; }              # main 이 ff 로 받음 (merged)
+  br() { g "$M" show-ref -q --verify "refs/heads/$1"; }
+  shelved() { g "$M" for-each-ref --format='%(refname)' "refs/${2:-archive}" | grep -c "/$1\$"; }
+  mkm mg
+  CWD=$M; w rm --porcelain mg
+  rc "rm: 0" 0
+  eq "rm: <대상> <결과> <브랜치> <경로> <보관 ref> <이유> <머지 안 된 커밋>" "$OUT" "mg${TAB}removed${TAB}mg${TAB}$MP/mg${TAB}refs/archive/2026-12-07/mg${TAB}-${TAB}-"
+  [ ! -e "$MP/mg" ] && ok "rm: 워크트리를 지웠다" || no "rm: 워크트리를 지웠다"
+  br mg && no "rm: 머지된 브랜치를 지웠다" || ok "rm: 머지된 브랜치를 지웠다"
+  eq "rm: 지우기 전에 보관했다" "$(g "$M" rev-parse refs/archive/2026-12-07/mg)" "$(g "$M" rev-parse main)"
+  mkc um
+  CWD=$M; w rm --porcelain um
+  rc "rm: 머지 안 된 브랜치를 남겨도 0" 0
+  eq "rm: 워크트리만 지우고 브랜치는 남긴다 (+N)" "$(cut -f2,5,7 <<< "$OUT")" "kept-branch${TAB}-${TAB}1"
+  [ ! -e "$MP/um" ] && br um && ok "rm: 워크트리는 없고 브랜치는 있다" || no "rm: 워크트리는 없고 브랜치는 있다"
+  CWD=$M; w rm --porcelain um
+  eq "rm: 워크트리 없는 머지 안 된 브랜치는 그대로 둔다" "$(cut -f2,4 <<< "$OUT")" "kept-branch${TAB}-"
+  CWD=$M; w rm --porcelain --delete-branch um
+  eq "rm --delete-branch: 머지 안 된 것도 보관하고 지운다" "$(cut -f2,5 <<< "$OUT")" "removed${TAB}refs/archive/2026-12-07/um"
+  br um && no "rm --delete-branch: 브랜치가 없다" || ok "rm --delete-branch: 브랜치가 없다"
+  mkm kb
+  CWD=$M; w rm --porcelain --keep-branch kb
+  eq "rm --keep-branch: 머지됐어도 브랜치를 둔다" "$(cut -f2,5 <<< "$OUT")" "kept-branch${TAB}-"
+  br kb && [ "$(shelved kb)" = 0 ] && ok "rm --keep-branch: 브랜치는 있고 보관은 없다" || no "rm --keep-branch: 브랜치는 있고 보관은 없다"
+  # 막는 이유
+  mk dt; echo x > "$MP/dt/x.txt"
+  CWD=$M; w rm --porcelain dt
+  rc "rm: 변경이 있으면 막는다 (1)" 1
+  eq "rm: 이유 dirty" "$(cut -f2,6 <<< "$OUT")" "blocked${TAB}dirty"
+  [ -f "$MP/dt/x.txt" ] && br dt && ok "rm: 막혔으면 아무것도 바꾸지 않는다" || no "rm: 막혔으면 아무것도 바꾸지 않는다"
+  CWD=$M; w rm --porcelain -f dt
+  eq "rm -f: dirty 를 넘어간다 (커밋한 적 없는 브랜치는 지운다)" "$(cut -f2,5 <<< "$OUT")" "removed${TAB}refs/archive/2026-12-07/dt"
+  [ ! -e "$MP/dt" ] && ok "rm -f: 지웠다" || no "rm -f: 지웠다"
+  mk lk; g "$M" worktree lock "$MP/lk"
+  CWD=$M; w rm --porcelain lk
+  eq "rm: 잠긴 워크트리는 막는다" "$(cut -f2,6 <<< "$OUT")" "blocked${TAB}locked"
+  CWD=$M; w rm --porcelain -f lk
+  eq "rm -f: 잠긴 것도 지운다" "$(cut -f2 <<< "$OUT") $([ -e "$MP/lk" ] && echo there || echo gone)" "removed gone"
+  CWD=$M; w rm --porcelain -f main
+  rc "rm -f: 메인 체크아웃은 --force 로도 못 넘는다 (1)" 1
+  eq "rm: 이유 main,base" "$(cut -f2,6 <<< "$OUT")" "blocked${TAB}main,base"
+  CWD=$M; w rm --porcelain nope
+  eq "rm: 없는 대상" "$RC $(cut -f2,6 <<< "$OUT")" "1 blocked${TAB}not-found"
+  # 대상을 경로로 · 그 워크트리 안에서 · detached
+  mkm pt
+  CWD=$M; w rm --porcelain "$MP/pt"
+  eq "rm: 경로를 주면 그것을 담는 워크트리" "$(cut -f2,3 <<< "$OUT")" "removed${TAB}pt"
+  mkm ins; mkdir -p "$MP/ins/deep"
+  CWD=$MP/ins/deep; w rm --porcelain .
+  eq "rm .: 지금 있는 워크트리도 지운다" "$(cut -f2,3 <<< "$OUT") $([ -e "$MP/ins" ] && echo there || echo gone)" "removed${TAB}ins gone"
+  g "$M" worktree add -q --detach "$MP/det"
+  CWD=$M; w rm --porcelain "$MP/det"
+  eq "rm: detached 워크트리 (브랜치가 없다. 그 커밋은 main 에 있다)" "$(cut -f2,3,5 <<< "$OUT")" "removed${TAB}-${TAB}-"
+  # 어느 브랜치·태그·보관에도 없는 커밋을 가진 detached 워크트리: 브랜치가 없어 보관할 것도 없다 → 막는다
+  g "$M" worktree add -q --detach "$MP/det2"; ci "$MP/det2" only-here
+  CWD=$M; w rm --porcelain "$MP/det2"
+  eq "rm: 어느 ref 에도 없는 커밋을 가진 detached 워크트리는 막는다" "$RC $(cut -f2,6 <<< "$OUT")" "1 blocked${TAB}detached"
+  [ -d "$MP/det2" ] && ok "rm: 그 워크트리는 그대로다" || no "rm: 그 워크트리는 그대로다"
+  CWD=$M; w status "$MP/det2" --porcelain
+  has "status: 같은 이유를 낸다 (--force 로 넘는다)" "$OUT" "blocker${TAB}detached${TAB}1"
+  g "$M" tag keep-det "$(g "$MP/det2" rev-parse HEAD)"
+  CWD=$M; w rm -n --porcelain "$MP/det2"
+  eq "rm: 태그가 그 커밋을 쥐면 막지 않는다" "$(cut -f2 <<< "$OUT")" removed
+  g "$M" tag -d keep-det > /dev/null
+  CWD=$M; w rm -f --porcelain "$MP/det2"
+  eq "rm -f: detached 를 넘어간다" "$(cut -f2 <<< "$OUT") $([ -e "$MP/det2" ] && echo there || echo gone)" "removed gone"
+  # 워크트리 없는 브랜치 · 디렉토리가 사라진 워크트리
+  mkm bo; g "$M" worktree remove "$MP/bo"
+  CWD=$M; w rm --porcelain bo
+  eq "rm: 워크트리 없는 머지된 브랜치는 보관하고 지운다" "$(cut -f2,4,5 <<< "$OUT")" "removed${TAB}-${TAB}refs/archive/2026-12-07/bo"
+  mk ms; mk msx; /bin/rm -rf "$MP/ms" "$MP/msx"
+  CWD=$M; w rm --porcelain ms
+  eq "rm: 디렉토리가 사라진 워크트리는 등록을 지운다" "$(cut -f2 <<< "$OUT")" pruned
+  eq "rm: 등록이 사라졌다" "$(g "$M" worktree list --porcelain | grep -c "^worktree $MP/ms\$")" 0
+  eq "rm: 다른 사라진 등록은 건드리지 않는다" "$(g "$M" worktree list --porcelain | grep -c "^worktree $MP/msx\$")" 1
+  CWD=$M; w rm --porcelain msx
+  # 여럿: 하나가 막혀도 나머지는 한다
+  mkm m1; mkc u1; mk d1; echo x > "$MP/d1/x.txt"
+  CWD=$M; w rm --porcelain m1 d1 nope u1
+  rc "rm: 막힌 것이 있으면 1" 1
+  eq "rm: 준 순서대로 한 줄씩" "$(cut -f1,2 <<< "$OUT" | tr '\t\n' ':,')" "m1:removed,d1:blocked,nope:blocked,u1:kept-branch,"
+  local a b c d e f h got=""
+  while IFS=$TAB read -r a b c d e f h; do got+="$a|$b|$e|$f|$h "; done <<< "$OUT"
+  eq "rm: IFS=탭 read 로 읽어도 칸이 밀리지 않는다" "$got" "m1|removed|refs/archive/2026-12-07/m1|-|- d1|blocked|-|dirty|- nope|blocked|-|not-found|- u1|kept-branch|-|-|1 "
+  # dry-run · json
+  mkm j1; mkc j2
+  CWD=$M; w rm -n --json j1 j2 d1
+  rc "rm -n: 막힐 것이 있으면 1" 1
+  json "rm -n --json: 될 일" '[.dry_run, (.results | map("\(.target):\(.result)") | join(" ")), .results[1].branch_kept, .results[1].unmerged_commits, .results[2].blockers[0].reason, .results[2].blockers[0].forceable] | @csv' \
+    'true,"j1:removed j2:kept-branch d1:blocked","unmerged",1,"dirty",true'
+  json "rm -n --json: 개수" '.summary | [.removed, .kept_branch, .pruned, .blocked] | @csv' '1,1,0,1'
+  [ -d "$MP/j1" ] && br j1 && [ "$(shelved j1)" = 0 ] && ok "rm -n: 아무것도 바꾸지 않았다" || no "rm -n: 아무것도 바꾸지 않았다"
+  CWD=$M; w rm --json j1
+  json "rm --json" '.results[0] | [.target, .branch, .worktree, .result, (.blockers | length), .branch_kept, .unmerged_commits, .shelf_ref] | @csv' \
+    "\"j1\",\"j1\",\"$MP/j1\",\"removed\",0,,,\"refs/archive/2026-12-07/j1\""
+  # --merged: 머지됐고 깨끗한 것만 (워크트리가 없는 브랜치도). 변경이 있는 것 · 머지 안 된 것 · 커밋 없는 것은 두고 간다
+  mkm g1; mkm g2; g "$M" worktree remove "$MP/g2"; mkm g3; echo x > "$MP/g3/x.txt"; mk gnew
+  CWD=$M; w rm -n --merged --porcelain
+  eq "rm -n --merged: 지울 것" "$(cut -f1,2 <<< "$OUT" | LC_ALL=C sort | tr '\t\n' ':,')" "g1:removed,g2:removed,kb:removed,"
+  CWD=$M; w rm --merged --porcelain
+  rc "rm --merged: 0" 0
+  eq "rm --merged: 지웠다" "$(cut -f1,2 <<< "$OUT" | LC_ALL=C sort | tr '\t\n' ':,')" "g1:removed,g2:removed,kb:removed,"
+  [ -d "$MP/g3" ] && br g3 && br j2 && br u1 && br gnew && br d1 && ok "rm --merged: 나머지는 그대로다" || no "rm --merged: 나머지는 그대로다"
+  CWD=$M; w rm --merged --porcelain
+  eq "rm --merged: 지울 것이 없으면 아무 줄도 없고 0" "$RC|$OUT" "0|"
+  # --defer: 휴지통으로 옮기기까지만. 실제 삭제는 gc
+  mkm df
+  CWD=$M; w rm --defer --porcelain df
+  eq "rm --defer: 결과는 같다" "$(cut -f2,5 <<< "$OUT")" "removed${TAB}refs/archive/2026-12-07/df"
+  [ ! -e "$MP/df" ] && [ -n "$(ls -d "$MP"/.trash/df.* 2>/dev/null)" ] && ok "rm --defer: 경로는 비고 휴지통에 있다" || no "rm --defer: 경로는 비고 휴지통에 있다" "$(ls -a "$MP")"
+  CWD=$M; w ls --porcelain
+  hasnt "ls: 휴지통의 워크트리는 내지 않는다" "$OUT" '.trash'
+  # --defer 와 --force: 변경이 있는 것 · 잠긴 것도 휴지통으로 간다
+  mk dfd; echo x > "$MP/dfd/x.txt"; mk dfl; g "$M" worktree lock "$MP/dfl"
+  CWD=$M; w rm --defer --porcelain dfd dfl
+  eq "rm --defer: --force 없이는 막힌다" "$RC $(cut -f2,6 <<< "$OUT" | tr '\t\n' ':,')" "1 blocked:dirty,blocked:locked,"
+  CWD=$M; w rm --defer -f --porcelain dfd dfl
+  eq "rm --defer -f: 변경이 있는 것 · 잠긴 것" "$RC $(cut -f2 <<< "$OUT" | tr '\n' ' ')" "0 removed removed "
+  [ ! -e "$MP/dfd" ] && [ ! -e "$MP/dfl" ] && ok "rm --defer -f: 경로가 비었다" || no "rm --defer -f: 경로가 비었다" "$(ls -a "$MP")"
+  mk ms2; /bin/rm -rf "$MP/ms2"
+  CWD=$M; w gc -n --porcelain
+  eq "gc -n: 치울 것 (휴지통 셋 · 사라진 등록 하나)" "$(cut -f1 <<< "$OUT" | tr '\n' ' ')" "trash trash trash pruned "
+  [ -n "$(ls -d "$MP"/.trash/df.* 2>/dev/null)" ] && ok "gc -n: 아무것도 지우지 않았다" || no "gc -n: 아무것도 지우지 않았다"
+  CWD=$M; w gc --json
+  json "gc --json" '[.dry_run, (.trash | length), (.pruned | length)] | @csv' 'false,3,1'
+  [ ! -e "$MP/.trash" ] && ok "gc: 휴지통을 비우고 디렉토리도 치웠다" || no "gc: 휴지통을 비우고 디렉토리도 치웠다" "$(ls -a "$MP/.trash" 2>&1)"
+  eq "gc: 등록도 사라졌다" "$(g "$M" worktree list --porcelain | grep -c -e '\.trash' -e "$MP/ms2")" 0
+  CWD=$M; w gc --porcelain
+  eq "gc: 치울 것이 없으면 아무 줄도 없다" "$RC|$OUT" "0|"
+  # 서브모듈: 거기에만 있는 것을 잃으면 막는다
+  git init -q -b main "$T/subsrc"; ci "$T/subsrc" sub-init
+  # -b main: 원격의 HEAD 가 없는 브랜치(master)를 가리키면 서브모듈을 체크아웃하지 못한다
+  git init -q --bare -b main "$T/sub-origin.git"; g "$T/subsrc" remote add origin "$T/sub-origin.git"; g "$T/subsrc" push -q origin main
+  smwt() { mk "$1"; git -C "$MP/$1" -c protocol.file.allow=always submodule add -q "$T/sub-origin.git" sub > /dev/null 2>&1; g "$MP/$1" commit -q -m "add sub"; }
+  smwt sm1
+  CWD=$M; w rm --porcelain sm1
+  eq "rm: 서브모듈이 있어도 잃을 것이 없으면 지운다 (머지 안 된 브랜치는 남긴다)" "$(cut -f2 <<< "$OUT") $([ -e "$MP/sm1" ] && echo there || echo gone)" "kept-branch gone"
+  smwt sm2; ci "$MP/sm2/sub" only-here
+  CWD=$M; w rm --porcelain sm2
+  eq "rm: 서브모듈에만 있는 커밋이 있으면 막는다 (상위에서는 변경으로도 보인다)" "$RC $(cut -f2,6 <<< "$OUT")" "1 blocked${TAB}dirty,submodule"
+  CWD=$M; w status sm2 --porcelain
+  has "status: 같은 이유를 낸다" "$OUT" "blocker${TAB}submodule${TAB}1"
+  has "status: 무엇을 잃는지" "$OUT" "sub: 1 unpushed commit(s)"
+  CWD=$M; w rm --porcelain -f sm2
+  eq "rm -f: submodule 을 넘어간다" "$(cut -f2 <<< "$OUT") $([ -e "$MP/sm2" ] && echo there || echo gone)" "kept-branch gone"
+  # git-shelf: 네임스페이스는 git-shelf 의 설정을 따른다 · PATH 에 없으면 지우기 전에 2
+  g "$M" config shelf.namespace attic; mkm ns1
+  CWD=$M; w rm --porcelain ns1
+  eq "rm: 보관 자리는 git-shelf 의 설정을 따른다" "$(cut -f5 <<< "$OUT")" "refs/attic/2026-12-07/ns1"
+  g "$M" config --unset shelf.namespace
+  mkm nos; /bin/mv "$T/bin/git-shelf" "$T/bin/git-shelf.off"
+  ( cd "$M" && PATH=$T/bin:$(dirname "$(command -v git)"):/usr/bin:/bin "$SH" "$WTR" rm nos ) > "$T/out" 2> "$T/err"; eq "rm: git-shelf 가 PATH 에 없으면 2" $? 2
+  has "rm: 그 이유" "$(cat "$T/err")" 'git-shelf is not on PATH'
+  [ -d "$MP/nos" ] && br nos && ok "rm: 그때 아무것도 지우지 않았다" || no "rm: 그때 아무것도 지우지 않았다"
+  ( cd "$M" && PATH=$T/bin:$(dirname "$(command -v git)"):/usr/bin:/bin "$SH" "$WTR" rm --keep-branch --porcelain nos ) > "$T/out" 2> "$T/err"
+  eq "rm --keep-branch: git-shelf 가 없어도 된다" "$? $(cut -f2 "$T/out")" "0 kept-branch"
+  /bin/mv "$T/bin/git-shelf.off" "$T/bin/git-shelf"
+  CWD=$M; w rm
+  rc "rm: 대상을 안 주면 2" 2
+  CWD=$M; w rm --merged x
+  rc "rm: 대상과 --merged 를 같이 주면 2" 2
+  CWD=$M; w rm --keep-branch --delete-branch x
+  rc "rm: --keep-branch 와 --delete-branch 는 함께 못 쓴다 (2)" 2
+  CWD=$M; w gc extra
+  rc "gc: 인자를 받지 않는다 (2)" 2
   CWD=""; R=$R0
 
   # --- 그 밖 -----------------------------------------------------------------------

@@ -68,7 +68,7 @@ git 워크트리를 찾고, 만들고, 정리하는 명령 하나. 사람(셸), 
 |---|---|---|
 | 정체 | 저장하지 않고 매번 유추한다 | `git worktree list`, 경로가 루트 아래인지(managed) |
 | 상태 | 순서·취향만 담는다. 지워도 답은 같다 | 없음 (git config 의 설정뿐) |
-| 캐시 | 지우면 다시 계산된다 | `$XDG_CACHE_HOME/wtr/` |
+| 캐시 | 지우면 다시 계산된다 | 없음 (머지 판정의 캐시는 `git-merged` 의 것이다) |
 
 ## 다루는 대상
 
@@ -103,7 +103,7 @@ type State =
   | { kind: "new" }                       // 고유 커밋이 없고 그 브랜치에서 커밋한 적도 없다
   | { kind: "ahead"; commits: number }    // 기준에 없는 커밋 수
 type Blocker = {
-  reason: "main" | "base" | "dirty" | "submodule" | "unchecked" | "locked"
+  reason: "main" | "base" | "dirty" | "submodule" | "unchecked" | "locked" | "detached" | "not-found" | "failed"
   detail: string
   forceable: boolean
 }
@@ -299,7 +299,7 @@ porcelain: `키<탭>값` 줄 (`kind` `path` `branch` `head` `flags` `managed` `c
 
 `branch_action` 은 지울 때 브랜치가 어떻게 되는지다: `delete` 머지됐거나(`merged`) 커밋한 적이 없다(`new`. 잃을 커밋이 없다) ·
 `keep` 베이스에 없는 커밋이 있다(`+N`) · `none` 브랜치가 없거나(detached) 베이스 브랜치다.
-막는 이유 가운데 `submodule` 은 아직 내지 않는다 (`rm` 과 함께 넣는다).
+막는 이유는 `rm` 이 보는 것과 같다 (아래 `wtr rm` 의 표).
 
 사람용:
 
@@ -367,8 +367,9 @@ porcelain: `키<탭>값<탭>출처` (출처는 settings 의 키에만). 사람�
 }
 ```
 
-막는 이유: `stack` 스택에 들어 있는데 플래그가 없다 · `main-checkout` 브랜치가 메인에 체크아웃돼 있다 ·
-`path-exists` 만들 자리에 다른 것이 있다.
+막는 이유: `stack` 스택에 들어 있는데 플래그가 없다, 또는 `--in-stack` 인데 품은 워크트리가 없다 · `main-checkout` 브랜치(또는
+그것을 품은 스택)가 메인에 체크아웃돼 있다 · `path-exists` 만들 자리에 다른 것이 있다, 또는 모음 디렉토리가 이름이 같은 다른
+저장소의 것이다. `-q` 일 때 막히면 stdout 은 비고 이유가 stderr 에 나온다.
 
 porcelain: `키<탭>값` 줄 (`branch` `worktree` `created` `source` `from` `stack` `main` `setup` `blocked` `detail` `candidate`).
 
@@ -390,13 +391,20 @@ blocked  feat/low is in the stack worktree ~/…/feat-top (--in-stack or --new-w
 | `--merged` | 대상 대신, merged 이고 깨끗한 것 전부 |
 | `--keep-branch` | 워크트리만 지우고 브랜치는 둔다 |
 | `--delete-branch` | 머지 안 된 브랜치도 지운다 (보관은 늘 먼저) |
-| `-f`, `--force` | `dirty` `submodule` `unchecked` `locked` 를 넘어간다 |
+| `-f`, `--force` | `dirty` `submodule` `unchecked` `locked` `detached` 를 넘어간다 |
 | `--defer` | 휴지통으로 옮기기까지만 한다. 실제 삭제는 `wtr gc` |
 | `-n`, `--dry-run` | 대상마다 될 일과 막는 이유를 낸다 |
 
-- 순서: 검사 → 같은 부모의 `.trash/` 로 `git worktree move`(이름 바꾸기라 바로 끝난다) → 보관(`git shelf add`) → 브랜치 삭제 → 실제 삭제.
+- 순서: 검사 → 워크트리 제거(`git worktree remove`) → 보관하고 브랜치 삭제(`git shelf add`).
+  `--defer` 면 워크트리를 지우는 대신 같은 부모의 `.trash/` 로 옮기고(`git worktree move`. 같은 파일시스템의 이름 바꾸기라
+  바로 끝나고 경로가 곧 빈다) HEAD 를 떼어 둔다. 실제 삭제는 `wtr gc` 가 한다. 못 옮기면(서브모듈, 다른 파일시스템) 바로 지운다.
+  피커처럼 결과를 먼저 보여 주려는 호출자가 쓴다.
+- 지우는 것은 메인 체크아웃에서 실행한다. 지우려는 워크트리 안에서 불러도 된다.
+- 대상을 못 찾으면 `not-found`, git 이 지우기를 거절하면 `failed` 로 막힌 것으로 낸다 (둘 다 `--force` 와 무관하다).
 - 브랜치는 기본으로 merged 인 것만 지운다. 아닌 것은 남기고 `kept-branch` 로 알린다.
-- 워크트리가 없는 브랜치를 주면 브랜치 단계만 한다. 디렉토리가 사라진 워크트리는 등록을 지운다(`pruned`).
+- 워크트리가 없는 브랜치를 주면 브랜치 단계만 한다. 디렉토리가 사라진 워크트리는 그 등록만 지운다(`pruned`).
+- `--merged` 는 워크트리가 없는 머지된 브랜치도 고른다 (피커의 "merged 모두 선택" 과 같다).
+- 보관에 실패하면 브랜치를 남기고 `branch_kept: "failed"` 로 알린다. 워크트리는 이미 지웠고 종료 코드는 0 이다.
 - 막는 이유
 
   | 이유 | 뜻 | `--force` |
@@ -407,6 +415,7 @@ blocked  feat/low is in the stack worktree ~/…/feat-top (--in-stack or --new-w
   | `submodule` | 서브모듈에만 있는 변경, 원격에 없는 커밋, stash | 넘는다 |
   | `unchecked` | git 이 실패해 판정하지 못했다 | 넘는다 |
   | `locked` | 잠긴 워크트리 | 넘는다 |
+  | `detached` | 브랜치 없이 체크아웃된 워크트리의 HEAD 가 어느 브랜치·태그·보관에도 없다 (보관할 브랜치가 없어 지우면 그 커밋을 가리키는 것이 남지 않는다) | 넘는다 |
 
 - 서브모듈이 든 워크트리는 git 이 강제 없이는 지우지 않는다. 그래서 지우기 전에 서브모듈마다 "거기에만 있어서 함께 사라질 것"
   (커밋 안 된 변경, 어느 원격에서도 닿지 않는 커밋, stash)을 직접 본다.
@@ -423,7 +432,7 @@ blocked  feat/low is in the stack worktree ~/…/feat-top (--in-stack or --new-w
     worktree: string | null
     result: "removed" | "kept-branch" | "pruned" | "blocked"   // dry-run 이면 "이렇게 될 것"
     blockers: Blocker[]
-    branch_kept: "unmerged" | "requested" | null
+    branch_kept: "unmerged" | "requested" | "failed" | null   // failed: 보관하지 못해 지우지 않았다 (워크트리는 지웠다)
     unmerged_commits: number | null
     shelf_ref: string | null
   }[]
@@ -444,11 +453,13 @@ blocked  exp/ui     dirty: 2 uncommitted changes · --force
 
 ### `wtr gc [-n]`
 
-휴지통(`.trash/`)에 남은 워크트리를 지우고, 디렉토리가 사라진 등록을 prune 하고, 60일 지난 캐시를 치운다.
+휴지통(`.trash/`)에 남은 워크트리를 지우고, 디렉토리가 사라진 등록을 prune 한다.
 
 ```ts
-{ dry_run: boolean; trash: string[]; pruned: string[]; cache_files: number }
+{ dry_run: boolean; trash: string[]; pruned: string[] }
 ```
+
+porcelain: `trash<탭>경로` 와 `pruned<탭>경로` 줄. `wtr` 는 캐시를 두지 않는다.
 
 ### `wtr init <zsh|bash> [--cmd <이름>]`
 
@@ -523,14 +534,13 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
   stderr 에 알린 뒤 답한다. 그때 `managed` 는 모두 거짓이고 `find` 는 만들 자리(`create.path`)를 내지 않는다.
 - 이미 있는 워크트리는 옮기지 않는다. 읽기가 위치와 무관하므로 옮길 이유가 없다.
 - `--status` 는 임시 디렉토리(`$TMPDIR/wtr.XXXXXX`)를 쓰고 끝날 때 지운다. SIGKILL 로 죽어 남은 것은 한 시간 뒤 다음 `--status` 가 치운다.
-- 환경 변수 `WTR_ROOT`, `WTR_CACHE` 는 테스트용으로 위 값을 덮는다.
+- 환경 변수 `WTR_ROOT` 는 `wtr.root` 를 덮는다 (테스트용).
 
 | 파일 | 자리 |
 |---|---|
 | 명령 | `home/dot_jongwan/bin/executable_wtr` → `~/.jongwan/bin/wtr` |
 | 셸 연결 | `home/dot_config/shell/rc.d/wtr.sh` (`wcd`) |
 | 테스트 | `test/wtr/run` |
-| 캐시 | `$XDG_CACHE_HOME/wtr/` |
 
 ## 기존 구현과 다른 곳
 
@@ -566,10 +576,10 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | 조각 | 내용 | 상태 |
 |---|---|---|
 | 1 | 싼 읽기: `ls` `path` `find` `owner` `main` `info` `init`, 세 출력 형식 | 됨 |
-| 2 | `--status`, `wtr status` (`git merged --porcelain <이름…>` 을 부른다. 아래 "상태 칸의 비용") | 됨. `status` 의 막는 이유 가운데 `submodule` 은 조각 5 에서 `rm` 과 함께 넣는다 |
+| 2 | `--status`, `wtr status` (`git merged --porcelain <이름…>` 을 부른다. 아래 "상태 칸의 비용") | 됨 |
 | 3 | `wtp` 를 걷어 낸다 (`rc.d/wtp.sh` → `rc.d/wtr.sh`, `.chezmoiremove`) | 됨 |
 | 4 | `git-shelf` | 됨 (스택의 맨 아래 층) |
-| 5 | `add`, `rm`, `gc` | |
+| 5 | `add`, `rm`, `gc` | 됨 |
 | 6 | handoff 가 `wtr` 를 부른다. `branch-worktree` 를 지운다 | |
 | 7 | tmux-dev 가 `wtr` 를 부른다 | |
 
