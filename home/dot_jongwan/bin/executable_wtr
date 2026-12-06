@@ -9,6 +9,15 @@
 #   wtr path [-i] [검색어…]                         검색어에 맞는 워크트리의 경로 (-i: 여럿이면 하나를 고른다)
 #   wtr find [--tip <커밋>] <브랜치>                이 브랜치를 고칠 곳: self | stack | none
 #   wtr owner [<디렉토리>…]                         그 디렉토리를 담는 가장 깊은 워크트리
+#   wtr add [--base <ref>] <브랜치>                 그 브랜치의 워크트리를 확보한다 (있으면 그대로, 없으면 만든다)
+#          --in-stack | --new-worktree              스택 워크트리에 든 브랜치일 때: 그 워크트리를 쓴다 | 그래도 새로 만든다
+#          --no-setup · -n, --dry-run · -q          wtr.setup 을 안 돌린다 · 할 일만 낸다 · 경로 한 줄만 낸다
+#   wtr rm [옵션] (<브랜치|경로>… | --merged)       워크트리와 그 브랜치를 정리한다 (wtr 가 만들지 않은 것도)
+#          --merged                                 대상 대신, 머지됐고 깨끗한 것 전부
+#          --keep-branch | --delete-branch          브랜치를 둔다 | 머지 안 된 브랜치도 지운다 (지우기 전에 늘 git shelf 로 보관)
+#          -f, --force                              dirty · submodule · unchecked · locked · detached 를 넘어간다
+#          --defer · -n, --dry-run                  휴지통으로 옮기기까지만 (실제 삭제는 wtr gc) · 될 일만 낸다
+#   wtr gc [-n]                                     휴지통을 비우고 디렉토리가 사라진 등록을 치운다
 #   wtr main                                        메인 체크아웃의 경로
 #   wtr info                                        이 저장소에서 쓰는 값과 그 출처
 #   wtr init <zsh|bash> [--cmd <이름>]              cd 까지 하는 셸 함수(wcd)와 Tab 완성의 정의를 출력한다
@@ -20,7 +29,8 @@
 #
 # 읽기는 어디에 있는 워크트리든 같게 동작한다. 자료는 `git worktree list --porcelain -z` 에서 온다 (메인이 늘 맨 앞).
 # 위치 규칙(wtr.root, wtr.location, wtr.name)은 wtr 가 만들 때의 자리만 정한다. 설정은 git config [--global] wtr.<키>.
-# 상태(--status, status)의 머지 판정은 git-merged 를 명령으로 부른다 (git merged --porcelain <이름…>. PATH 에 있어야 한다).
+# 상태(--status, status, rm)의 머지 판정은 git-merged 를, 브랜치를 지우기 전의 보관은 git-shelf 를 명령으로 부른다
+# (git merged --porcelain <이름…>, git shelf add --porcelain <브랜치>. 둘 다 PATH 에 있어야 한다. 없으면 그것이 필요한 호출만 2).
 # tmux 와 에이전트는 모른다. bash 3.2 에서 돈다 (macOS 의 /bin/bash): 연관 배열·mapfile·${x,,} 를 쓰지 않는다.
 set -euo pipefail
 
@@ -552,10 +562,466 @@ cmd_ls() {
   esac
 }
 
+# --- 지울 수 있나 --------------------------------------------------------------------
+# 서브모듈이 든 워크트리는 git 이 강제 없이는 지우지 않는다 ("working trees containing submodules cannot be moved or removed").
+# 서브모듈의 저장소가 그 워크트리의 관리 디렉토리(<공용 .git>/worktrees/<id>/modules/…)에 있어 워크트리와 함께 사라지기
+# 때문이다. 그래서 강제로 지우기 전에, 거기에만 있어서 함께 사라질 것을 서브모듈마다 본다:
+#   - 커밋 안 된 변경: 상위의 git status 도 보통 잡지만 .gitmodules 의 ignore= 가 있으면 숨으므로 서브모듈에서 직접 본다
+#   - 원격에 없는 커밋: 로컬 브랜치·HEAD 에서 닿고 어느 원격 추적 브랜치에서도 안 닿는 커밋. 원격이 없으면 모두 여기 든다
+#   - stash
+# 대상은 git 의 판정과 같게 잡는다: 관리 디렉토리의 modules/ 아래 저장소 전부(중첩, deinit 해서 체크아웃은 없는 것 포함)
+# + 체크아웃된 서브모듈 전부. → SUB_LOSS (쉼표로 이은 설명. 없으면 빈 값), SUB_UNCHECKED (판정을 못 했으면 1),
+# SUB_HAS (서브모듈이 있으면 1)
+SUB_LOSS="" SUB_UNCHECKED="" SUB_HAS=""
+submodule_losses() {  # $1 워크트리 경로
+  local wt=$1 admin d sub out n name i bad="" seen=$NL
+  local -a gitdirs=() names=() tips=()
+  SUB_LOSS=""; SUB_UNCHECKED=""; SUB_HAS=""
+  admin=$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null) || return 0   # 깨진 워크트리는 변경 수 검사가 이미 막는다
+  if [ -d "$admin/modules" ]; then
+    while IFS= read -r d; do
+      d=${d%/HEAD}; [ -d "$d/objects" ] || continue   # logs/HEAD, refs/remotes/*/HEAD 는 저장소가 아니다
+      name=${d#"$admin/modules/"}; gitdirs+=("$d"); names+=("${name//\/modules\//\/}")   # 중첩: a/modules/b → a/b
+    done < <(find "$admin/modules" -type f -name HEAD 2>/dev/null)
+  fi
+  if [ -f "$wt/.gitmodules" ]; then
+    out=$(git -C "$wt" submodule foreach --quiet --recursive 'pwd' 2>/dev/null) || { SUB_UNCHECKED=1; SUB_HAS=1; return 0; }
+    while IFS= read -r sub; do
+      [ -n "$sub" ] || continue
+      name=${sub#"$wt/"}
+      if n=$(git -C "$sub" status --porcelain -unormal 2>/dev/null); then [ -z "$n" ] || bad+=", $name: uncommitted changes"
+      else bad+=", $name: git status failed"; continue; fi
+      d=$(git -C "$sub" rev-parse --absolute-git-dir 2>/dev/null) || { bad+=", $name: no git dir"; continue; }
+      gitdirs+=("$d"); names+=("$name")   # modules/ 에서 이미 찾은 것이면 아래에서 한 번만 본다
+    done <<< "$out"
+  fi
+  [ ${#gitdirs[@]} -eq 0 ] || SUB_HAS=1
+  for i in ${gitdirs[@]+"${!gitdirs[@]}"}; do
+    d=${gitdirs[$i]}; name=${names[$i]}
+    case $seen in *"$NL$d$NL"*) continue ;; esac; seen+="$d$NL"
+    tips=(--branches)
+    if git --git-dir="$d" rev-parse -q --verify HEAD >/dev/null 2>&1; then tips+=(HEAD); fi
+    n=$(git --git-dir="$d" rev-list --count "${tips[@]}" --not --remotes 2>/dev/null) || { bad+=", $name: git rev-list failed"; continue; }
+    [ "$n" = 0 ] || bad+=", $name: $n unpushed commit(s)"
+    if git --git-dir="$d" rev-parse -q --verify refs/stash >/dev/null 2>&1; then bad+=", $name: stash"; fi
+  done
+  SUB_LOSS=${bad#, }
+}
+# 그 항목을 지울 때 막는 이유 → BLK ("<이유>|<--force 로 넘는가 1/0>|<설명>" 들), ACTION (브랜치를 delete | keep | none).
+# status 와 rm 이 같은 판정을 쓴다. status_load 로 그 항목의 상태를 채운 뒤에 부른다
+#   main · base 는 --force 로도 못 넘는다. dirty · submodule · unchecked · locked · detached 는 넘는다
+#   detached: 브랜치 없이 체크아웃된 워크트리의 HEAD 가 어느 브랜치·태그·보관에도 들어 있지 않다. 브랜치가 없으니 보관할
+#   것도 없어서, 지우면 그 커밋을 가리키는 것이 남지 않는다 (git 이 언젠가 치운다)
+#   브랜치: 머지됐거나(merged) 커밋한 적이 없으면(new) delete, 베이스에 없는 커밋이 있으면 keep, 브랜치가 없거나 베이스면 none
+BLK=() ACTION=none
+removal_check() {  # $1 인덱스
+  local i=$1 lb kind=${E_KIND[$1]} path=${E_PATH[$1]} branch=${E_BRANCH[$1]} f=${E_FLAGS[$1]} d=${E_DIRTY[$1]} st=${E_STATE[$1]}
+  BLK=(); ACTION=none
+  lb=$(default_base)
+  [ "$kind" != main ] || BLK+=("main|0|the main checkout is not removed")
+  [ -z "$branch" ] || [ "$branch" != "$lb" ] || BLK+=("base|0|the base branch $lb is not removed")
+  ! has_flag "$f" locked || BLK+=("locked|1|locked worktree (git worktree unlock)")
+  case $d in
+    '?') BLK+=("unchecked|1|cannot check for uncommitted changes (git status failed)") ;;
+    ''|0) ;;
+    *) BLK+=("dirty|1|$d uncommitted change(s)") ;;
+  esac
+  if [ "$kind" = linked ] && [ -z "$branch" ] && [ -n "${E_HEAD[$i]}" ] &&
+     [ -z "$(git for-each-ref --contains "${E_HEAD[$i]}" --count=1 --format='%(refname)' 2>/dev/null)" ]; then
+    BLK+=("detached|1|its HEAD ${E_HEAD[$i]:0:7} is on no branch, tag or shelf: removing it leaves those commits unreferenced")
+  fi
+  if [ -n "$path" ] && [ "$kind" != main ] && ! has_flag "$f" missing; then
+    submodule_losses "$path"
+    [ -z "$SUB_UNCHECKED" ] || BLK+=("unchecked|1|cannot check its submodules (git submodule foreach failed)")
+    [ -z "$SUB_LOSS" ] || BLK+=("submodule|1|only in its submodules, would be lost with it: $SUB_LOSS")
+  fi
+  if [ -n "$branch" ] && [ "$branch" != "$lb" ]; then
+    case $st in merged:*|new) ACTION=delete ;; *) ACTION=keep ;; esac
+  fi
+}
+
+# --- add ---------------------------------------------------------------------------
+# 모음 디렉토리가 다른 저장소의 것인가 (이름이 같은 다른 저장소). 그 안의 워크트리 .git 파일 한 줄
+# (gitdir: <공용 .git>/worktrees/<n>)로 가린다 → FOREIGN (그 저장소)
+FOREIGN=""
+foreign_project_dir() {
+  local g line other; FOREIGN=""
+  [ -d "$1" ] || return 1
+  for g in "$1"/*/.git; do
+    [ -f "$g" ] || continue
+    IFS= read -r line < "$g" || continue
+    line=${line#gitdir: }; other=${line%/worktrees/*}
+    [ "$other" != "$COMMON" ] || return 1
+    FOREIGN=${other%/.git}; return 0
+  done
+  return 1
+}
+cmd_add() {
+  local base="" mode="" nosetup="" dry=0 quiet="" branch="" c
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --base) [ $# -ge 2 ] || die "add: --base needs a ref"; base=$2; shift ;;
+      --in-stack|--new-worktree) [ -z "$mode" ] || [ "$mode" = "$1" ] || die "add: --in-stack and --new-worktree cannot be combined"; mode=$1 ;;
+      --no-setup) nosetup=1 ;;
+      -n|--dry-run) dry=1 ;;
+      -q|--quiet) quiet=1 ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; [ $# -le 1 ] || die "add: one branch only"; branch=${1:-}; break ;;
+      -*) die "add: unknown option: $1" ;;
+      *) [ -z "$branch" ] || die "add: one branch only: $branch, $1"; branch=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$branch" ] || die "add: give a branch name"
+  git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "add: not a valid branch name: $branch"
+  fmt_resolve; colors
+  repo_load; settings_load
+  locate "$branch"
+  local wt="" created=0 src="" from="" stack="" setup=none breason="" bdetail="" make="" path srckind rref b out
+  local -a args=()
+  case $F_KIND in
+    self)
+      [ -z "$base" ] || note "add: --base $base is not used: branch $branch already has a worktree"
+      if [ "$F_WT" = "$MAIN" ]; then breason=main-checkout; bdetail="$branch is checked out in the main checkout (switch the main checkout back to its base branch first)"
+      else wt=$F_WT; src=existing; fi ;;
+    stack)
+      case $mode in
+        --new-worktree) make=1 ;;
+        --in-stack)
+          if [ "$F_WT" = "$MAIN" ]; then breason=main-checkout; bdetail="the stack holding $branch is the main checkout (${F_CHECKOUT:-detached HEAD})"
+          else wt=$F_WT; src=stack; stack=$F_CHECKOUT; fi ;;
+        *) breason=stack
+           bdetail="$branch is checked out nowhere but is in the stack worktree $F_WT (checked out: ${F_CHECKOUT:-detached HEAD}). A new worktree would keep that stack from checking it out, and rebase --update-refs would not move it. Use --in-stack to work there, or --new-worktree to make one anyway" ;;
+      esac ;;
+    none)
+      if [ "$mode" = --in-stack ]; then breason=stack; bdetail="no stack worktree holds $branch"; else make=1; fi ;;
+  esac
+  if [ -n "$make" ]; then
+    path=$(wt_path_for "$branch")
+    if foreign_project_dir "$PDIR"; then
+      breason="path-exists"; bdetail="$PDIR holds worktrees of $FOREIGN. Give this repository another name: git config wtr.name <name>"
+    elif [ -e "$path" ]; then breason="path-exists"; bdetail="$path already exists"
+    else
+      srckind=$(branch_source "$branch")
+      if [ "$srckind" = local ]; then
+        args=("$path" "$branch"); src=local-branch
+        [ -z "$base" ] || note "add: --base $base is not used: branch $branch already exists"
+      elif [ "$srckind" = remote ] && [ -z "$base" ]; then
+        # 원격 하나에만 있으면 그것을 따르는 브랜치를 명시적으로 만든다 (git 의 추측에 맡기지 않는다)
+        rref=$(git for-each-ref --format='%(refname:short)' "refs/remotes/*/$branch")
+        args=(--track -b "$branch" "$path" "$rref"); src=remote-branch; from=$rref
+      else
+        # 원격 추적 브랜치에서 가르면 git 이 새 브랜치의 업스트림을 그 원격 브랜치로 잡는다 (feat 의 업스트림이 origin/main 이
+        # 된다). 새 브랜치는 아직 푸시하지 않은 것이므로 잡지 않는다: 잡히면 git status · pull 이 main 을 기준으로 삼는다
+        b=${base:-$(default_base)}; src=new-branch; from=$b
+        if git show-ref -q --verify "refs/remotes/$b"; then args=(--no-track -b "$branch" "$path" "$b"); else args=(-b "$branch" "$path" "$b"); fi
+      fi
+      wt=$path; created=1
+      if [ "$dry" = 0 ]; then
+        [ -z "$F_MISSING" ] || git -C "$MAIN" worktree prune   # 디렉토리가 사라진 등록이 남아 있으면 git 이 거절한다
+        mkdir -p "${path%/*}"
+        # 메인 체크아웃에서 만든다: 베이스가 HEAD 일 때 메인의 HEAD 를 뜻하게
+        out=$(git -C "$MAIN" worktree add "${args[@]}" 2>&1) || die "add: git worktree add failed: ${out##*"$NL"}"
+        if [ -n "$nosetup" ]; then setup=skipped
+        elif [ -n "$S_SETUP" ]; then
+          # 새 워크트리 안에서 한 번. 출력은 stderr 로 (stdout 은 데이터다). 실패해도 워크트리는 남는다
+          if ( cd "$wt" && WTR_MAIN=$MAIN WTR_PATH=$wt WTR_BRANCH=$branch sh -c "$S_SETUP" ) >&2; then setup=ok
+          else setup=failed; note "setup failed (the worktree was created): $S_SETUP"; fi
+        fi
+      elif [ -n "$nosetup" ]; then setup=skipped
+      fi
+    fi
+  fi
+  if [ -n "$quiet" ] && [ "$FMT" != json ]; then
+    if [ -n "$breason" ]; then note "add: $bdetail"; exit 1; fi
+    printf '%s\n' "$wt"; return 0
+  fi
+  case $FMT in
+    json)
+      local o sep=""
+      json_str "$branch"; o="{\"branch\":$JS"; json_opt "$wt"; o+=",\"worktree\":$JS"
+      json_bool "$created"; o+=",\"created\":$JS"; json_opt "$src"; o+=",\"source\":$JS"
+      json_opt "$from"; o+=",\"from\":$JS"; json_opt "$stack"; o+=",\"stack\":$JS"
+      json_str "$MAIN"; o+=",\"main\":$JS,\"setup\":\"$setup\""
+      if [ -n "$breason" ]; then
+        json_str "$bdetail"; o+=",\"blocked\":{\"reason\":\"$breason\",\"detail\":$JS,\"candidates\":["
+        for c in ${F_CANDS[@]+"${F_CANDS[@]}"}; do json_str "$c"; o+="$sep$JS"; sep=,; done
+        o+="]}"
+      else o+=",\"blocked\":null"; fi
+      json_bool "$dry"; printf '%s,"dry_run":%s}\n' "$o" "$JS" ;;
+    porcelain)
+      kv() { [ -z "$2" ] || printf '%s\t%s\n' "$1" "$2"; }
+      kv branch "$branch"; kv worktree "$wt"; kv created "$created"; kv source "$src"; kv from "$from"; kv stack "$stack"
+      kv main "$MAIN"; kv setup "$setup"; kv dry_run "$dry"; kv blocked "$breason"; clean_field "$bdetail"; [ -z "$breason" ] || kv detail "$CF"
+      [ -z "$breason" ] || for c in ${F_CANDS[@]+"${F_CANDS[@]}"}; do kv candidate "$c"; done ;;
+    human)
+      local verb how=""
+      if [ -n "$breason" ]; then printf '%sblocked%s  %s\n' "$C_Y" "$C_R" "$bdetail"
+      else
+        abbrev_home "$wt"
+        if [ "$created" = 1 ]; then verb=created; [ "$dry" = 0 ] || verb="would create"; else verb=exists; fi
+        printf '%s%s%s  %s → %s\n' "$C_G" "$verb" "$C_R" "$branch" "$AH"
+        case $src in
+          stack) how="its stack worktree (checked out: ${stack:-detached HEAD}) · the checkout is left as it is" ;;
+          local-branch) how="the local branch" ;;
+          remote-branch) how="tracking $from" ;;
+          new-branch) how="new branch from $from" ;;
+        esac
+        case $setup in ok) how+=" · setup ok" ;; failed) how+=" · ${C_Y}setup failed${C_R}" ;; skipped) how+=" · setup skipped" ;; esac
+        [ -z "$how" ] || printf '         %s%s%s\n' "$C_D" "$how" "$C_R"
+      fi ;;
+  esac
+  [ -z "$breason" ]
+}
+
+# --- rm ----------------------------------------------------------------------------
+# 대상 하나 → 항목의 인덱스 (TGT. 없으면 -1). 경로면 그것을 담는 워크트리, 아니면 브랜치 이름 (워크트리가 먼저)
+TGT=-1
+target_find() {
+  local target=$1 i real p=""
+  TGT=-1
+  case $target in
+    .|/*|./*|../*|"~"|"~/"*)
+      expand_home "$target"
+      real=$(cd -P -- "$EH" 2>/dev/null && pwd) || real=$EH   # 디렉토리가 사라진 워크트리는 경로 그대로 맞춰 본다
+      for i in "${!W_PATH[@]}"; do
+        case $real in "${W_PATH[$i]}"|"${W_PATH[$i]}"/*) [ ${#W_PATH[$i]} -le ${#p} ] || p=${W_PATH[$i]} ;; esac
+      done
+      [ -n "$p" ] || return 1
+      for i in "${!E_KIND[@]}"; do [ "${E_PATH[$i]}" != "$p" ] || { TGT=$i; return 0; }; done ;;
+    *)
+      for i in "${!E_KIND[@]}"; do
+        [ "${E_KIND[$i]}" != remote ] && [ "${E_BRANCH[$i]}" = "$target" ] || continue
+        TGT=$i; return 0
+      done ;;
+  esac
+  return 1
+}
+cmd_rm() {
+  local merged="" keepb="" delb="" force="" defer="" dry=0 i t
+  local -a targets=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --merged) merged=1 ;;
+      --keep-branch) keepb=1 ;;
+      --delete-branch) delb=1 ;;
+      -f|--force) force=1 ;;   # dirty · submodule · unchecked · locked · detached 를 넘는다 (main · base 는 못 넘는다)
+      --defer) defer=1 ;;
+      -n|--dry-run) dry=1 ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; targets+=("$@"); break ;;
+      -*) die "rm: unknown option: $1" ;;
+      *) targets+=("$1") ;;
+    esac
+    shift
+  done
+  [ -z "$keepb" ] || [ -z "$delb" ] || die "rm: --keep-branch and --delete-branch cannot be combined"
+  if [ -n "$merged" ]; then [ ${#targets[@]} -eq 0 ] || die "rm: give targets or --merged, not both"
+  else [ ${#targets[@]} -gt 0 ] || die "rm: name a branch or a path, or --merged"; fi
+  fmt_resolve; colors
+  repo_load; settings_load lenient
+  # 브랜치를 지우려면 보관할 git-shelf 가 있어야 한다. 아무것도 지우기 전에 본다
+  [ -n "$keepb" ] || [ "$dry" = 1 ] || command -v git-shelf >/dev/null 2>&1 ||
+    die "git-shelf is not on PATH (rm shelves a branch before deleting it; --keep-branch removes only the worktree)"
+  entries_load all
+  # 대상 → 인덱스 (못 찾으면 -1). --merged 면 머지됐고 막는 것이 없는 것 전부
+  local -a names=() idx=() found=()
+  if [ -n "$merged" ]; then
+    for i in "${!E_KIND[@]}"; do [ "${E_KIND[$i]}" = remote ] || found+=("$i"); done
+    status_load "" ${found[@]+"${found[@]}"}
+    for i in ${found[@]+"${found[@]}"}; do
+      case ${E_STATE[$i]} in merged:*) ;; *) continue ;; esac
+      removal_check "$i"; [ ${#BLK[@]} -eq 0 ] || continue
+      names+=("${E_BRANCH[$i]}"); idx+=("$i")
+    done
+  else
+    for t in "${targets[@]}"; do
+      names+=("$t")
+      if target_find "$t"; then idx+=("$TGT"); found+=("$TGT"); else idx+=(-1); fi
+    done
+    status_load "" ${found[@]+"${found[@]}"}
+  fi
+  local rc=0 k b reason forceable detail kind path branch f st result reasons kept unmerged ref flags out err wtdone sub why canforce
+  local n_removed=0 n_kept=0 n_pruned=0 n_blocked=0 jout="" jsep="" bj bsep tdir dest
+  for k in ${names[@]+"${!names[@]}"}; do
+    t=${names[$k]}; i=${idx[$k]}
+    result=""; reasons=""; kept=""; unmerged=""; ref=""; bj=""; bsep=""; kind=""; path=""; branch=""; sub=""; why=""; canforce=1
+    if [ "$i" = -1 ]; then
+      result=blocked; reasons=not-found; why="no worktree or local branch of that name"; canforce=0
+      json_str "no worktree or local branch: $t"; bj="{\"reason\":\"not-found\",\"detail\":$JS,\"forceable\":false}"
+    else
+      kind=${E_KIND[$i]}; path=${E_PATH[$i]}; branch=${E_BRANCH[$i]}; f=${E_FLAGS[$i]}; st=${E_STATE[$i]}
+      removal_check "$i"; sub=$SUB_HAS
+      for b in ${BLK[@]+"${BLK[@]}"}; do
+        reason=${b%%|*}; detail=${b#*|}; forceable=${detail%%|*}; detail=${detail#*|}
+        [ -z "$force" ] || [ "$forceable" = 0 ] || continue   # --force 가 넘는 것은 뺀다
+        reasons+="${reasons:+,}$reason"; why+="${why:+; }$reason: $detail"; [ "$forceable" = 1 ] || canforce=0
+        json_str "$detail"; bj+="$bsep{\"reason\":\"$reason\",\"detail\":$JS"; json_bool "$forceable"; bj+=",\"forceable\":$JS}"; bsep=,
+      done
+      [ -z "$reasons" ] || result=blocked
+    fi
+    if [ -z "$result" ]; then
+      # 브랜치를 어떻게 할지: 없거나 베이스면 그대로 · --keep-branch · 머지됐으면 지운다 · 아니면 남긴다 (--delete-branch 면 지운다)
+      b=none
+      if [ "$ACTION" != none ]; then
+        if [ -n "$keepb" ]; then b=keep; kept=requested
+        elif [ "$ACTION" = delete ] || [ -n "$delb" ]; then b=delete
+        else b=keep; kept=unmerged; fi
+        case $st in +*) unmerged=${st#+}; case $unmerged in ''|*[!0-9]*) unmerged="" ;; esac ;; esac
+      fi
+      wtdone=1
+      if [ "$kind" = linked ]; then
+        if has_flag "$f" missing; then
+          result=pruned
+          # 그 등록 하나만 지운다 (prune 은 사라진 등록을 모두 지운다). 안 되면 prune 으로
+          [ "$dry" = 1 ] || git -C "$MAIN" worktree remove "$path" >/dev/null 2>&1 || git -C "$MAIN" worktree prune 2>/dev/null || true
+        elif [ "$dry" = 0 ]; then
+          err=""
+          # 잠긴 것은 강제를 두 번 줘야 지워진다. 서브모듈이 든 것은 강제 없이는 못 지운다 (잃을 것이 없다는 것은 위에서 봤다)
+          flags=""; { [ -z "$force" ] && [ -z "$sub" ]; } || flags="--force"
+          ! has_flag "$f" locked || flags="--force --force"
+          if [ -n "$defer" ]; then
+            # 같은 부모의 .trash/ 로 옮긴다: 같은 파일시스템의 이름 바꾸기라 바로 끝나고 경로가 곧 빈다. HEAD 를 떼어 브랜치도
+            # 바로 지울 수 있다. 실제 삭제는 wtr gc 가 한다. 못 옮기면(서브모듈, 다른 파일시스템 …) 바로 지운다
+            tdir="${path%/*}/.trash"; dest="$tdir/${path##*/}.$(date +%Y%m%d-%H%M%S).$$"
+            if mkdir -p "$tdir" 2>/dev/null && git -C "$MAIN" worktree move ${flags:+--force --force} "$path" "$dest" >/dev/null 2>&1; then
+              git -C "$dest" checkout -q --detach >/dev/null 2>&1 || true
+            else
+              rmdir "$tdir" 2>/dev/null || true
+              # shellcheck disable=SC2086  # flags 는 "--force" 하나나 둘이다
+              err=$(LC_ALL=C git -C "$MAIN" worktree remove $flags "$path" 2>&1) || wtdone=0
+            fi
+          else
+            # shellcheck disable=SC2086
+            err=$(LC_ALL=C git -C "$MAIN" worktree remove $flags "$path" 2>&1) || wtdone=0
+          fi
+          if [ "$wtdone" = 0 ]; then
+            result=blocked; reasons=failed; err=${err##*"$NL"}; err=${err#fatal: }; err=${err#error: }; why="git worktree remove failed: $err"; canforce=0
+            json_str "git worktree remove failed: $err"; bj="{\"reason\":\"failed\",\"detail\":$JS,\"forceable\":false}"
+          fi
+        fi
+      fi
+      if [ "$wtdone" = 1 ] && [ "$b" = delete ]; then
+        if [ "$dry" = 0 ]; then
+          # 지우기 전에 늘 보관한다. git-shelf 가 보관하고 지운다. 막히면 브랜치는 남는다.
+          # 메인 체크아웃에서 부른다: 방금 지운 워크트리 안에서 rm 을 불렀으면 현재 디렉토리가 이미 없다
+          out=$(cd "$MAIN" && git-shelf add --porcelain -- "$branch" 2>/dev/null) || true
+          IFS=$TAB read -r _ ref flags reason detail <<< "$out" || true
+          if [ "$flags" != 1 ]; then ref=""; kept=failed; note "rm: could not shelve and delete $branch: ${detail:-git shelf failed}"; fi
+          [ "$ref" != - ] || ref=""
+        fi
+      fi
+      if [ -z "$result" ]; then
+        if [ -n "$kept" ]; then result="kept-branch"; else result=removed; fi
+      fi
+    fi
+    case $result in
+      removed) n_removed=$((n_removed + 1)) ;; kept-branch) n_kept=$((n_kept + 1)) ;;
+      pruned) n_pruned=$((n_pruned + 1)) ;; blocked) n_blocked=$((n_blocked + 1)); rc=1 ;;
+    esac
+    case $FMT in
+      json)
+        json_str "$t"; jout+="$jsep{\"target\":$JS"; json_opt "$branch"; jout+=",\"branch\":$JS"; json_opt "$path"; jout+=",\"worktree\":$JS"
+        jout+=",\"result\":\"$result\",\"blockers\":[$bj]"
+        json_opt "$kept"; jout+=",\"branch_kept\":$JS,\"unmerged_commits\":${unmerged:-null}"
+        json_opt "$ref"; jout+=",\"shelf_ref\":$JS}"; jsep=, ;;
+      porcelain) prow "$t" "$result" "$branch" "$path" "$ref" "$reasons" "$unmerged" ;;
+      human)
+        local what=""
+        abbrev_home "${path:-}"
+        case $result in
+          blocked)
+            [ "$canforce" = 0 ] || [ -n "$force" ] || why+=" (--force)"
+            printf '%sblocked%s  %s  %s%s%s\n' "$C_Y" "$C_R" "$t" "$C_D" "$why" "$C_R" ;;
+          *)
+            if [ -n "$path" ]; then
+              if [ "$result" = pruned ]; then what="pruned the missing worktree"
+              elif [ -n "$kept" ]; then what="worktree removed"
+              else what="worktree"; fi
+            fi
+            case $kept in
+              '') [ -z "$branch" ] || [ "$b" != delete ] || what+="${what:+ + }branch${ref:+ · shelved → $ref}" ;;
+              unmerged) what+="${what:+ · }branch kept (+${unmerged:-?} not in $S_JUDGE. --delete-branch deletes it)" ;;
+              requested) what+="${what:+ · }branch kept" ;;
+              failed) what+="${what:+ · }${C_Y}branch kept (could not shelve it)${C_R}" ;;
+            esac
+            if [ "$result" = kept-branch ]; then printf '%skept%s     %s  %s%s%s\n' "$C_Y" "$C_R" "${branch:-$t}" "$C_D" "$what" "$C_R"
+            else printf '%s%s%s  %s  %s%s%s\n' "$C_G" "$result" "$C_R" "${branch:-$AH}" "$C_D" "$what" "$C_R"; fi ;;
+        esac ;;
+    esac
+  done
+  case $FMT in
+    json)
+      json_bool "$dry"
+      printf '{"dry_run":%s,"results":[%s],"summary":{"removed":%d,"kept_branch":%d,"pruned":%d,"blocked":%d}}\n' "$JS" "$jout" "$n_removed" "$n_kept" "$n_pruned" "$n_blocked" ;;
+    human)
+      if [ ${#names[@]} -eq 0 ]; then note "nothing to remove"
+      elif [ ${#names[@]} -gt 1 ] || [ "$dry" = 1 ]; then
+        printf '%s%s%d target(s): %d removed, %d branch kept, %d pruned, %d blocked%s\n' "$C_D" "${dry:+}" "${#names[@]}" "$n_removed" "$n_kept" "$n_pruned" "$n_blocked" "$C_R"
+        [ "$dry" = 0 ] || printf '%s(dry run: nothing was changed)%s\n' "$C_D" "$C_R"
+      fi ;;
+  esac
+  return $rc
+}
+
+# --- gc ----------------------------------------------------------------------------
+# 휴지통(.trash/)에 남은 워크트리를 지우고, 디렉토리가 사라진 등록을 치운다
+cmd_gc() {
+  local dry=0 line p t
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -n|--dry-run) dry=1 ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "gc: unexpected argument: $1" ;;
+    esac
+    shift
+  done
+  fmt_resolve; colors
+  repo_load
+  local -a trash=() missing=()
+  while IFS= read -r -d '' line; do
+    case $line in "worktree "*/.trash/?*) trash+=("${line#worktree }") ;; esac
+  done < <(git worktree list --porcelain -z)
+  for p in "${!W_PATH[@]}"; do ! has_flag "${W_FLAGS[$p]}" missing || missing+=("${W_PATH[$p]}"); done
+  if [ "$dry" = 0 ]; then
+    for p in ${trash[@]+"${trash[@]}"}; do
+      git -C "$MAIN" worktree remove --force --force "$p" >/dev/null 2>&1 || {
+        case $p in */.trash/?*) /bin/rm -rf -- "$p" ;; esac   # 휴지통 안의 것만 지운다
+      }
+      t=${p%/*}; rmdir "$t" 2>/dev/null || true
+    done
+    [ ${#trash[@]} -eq 0 ] && [ ${#missing[@]} -eq 0 ] || git -C "$MAIN" worktree prune 2>/dev/null || true
+  fi
+  case $FMT in
+    json)
+      local o sep=""
+      json_bool "$dry"; o="{\"dry_run\":$JS,\"trash\":["
+      for p in ${trash[@]+"${trash[@]}"}; do json_str "$p"; o+="$sep$JS"; sep=,; done
+      o+="],\"pruned\":["; sep=""
+      for p in ${missing[@]+"${missing[@]}"}; do json_str "$p"; o+="$sep$JS"; sep=,; done
+      printf '%s]}\n' "$o" ;;
+    porcelain)
+      for p in ${trash[@]+"${trash[@]}"}; do prow trash "$p"; done
+      for p in ${missing[@]+"${missing[@]}"}; do prow pruned "$p"; done ;;
+    human)
+      if [ ${#trash[@]} -eq 0 ] && [ ${#missing[@]} -eq 0 ]; then printf 'nothing to clean up\n'
+      else
+        local v1=emptied v2=pruned; [ "$dry" = 0 ] || { v1="would empty"; v2="would prune"; }
+        for p in ${trash[@]+"${trash[@]}"}; do abbrev_home "$p"; printf '%s%s%s  %s\n' "$C_G" "$v1" "$C_R" "$AH"; done
+        for p in ${missing[@]+"${missing[@]}"}; do abbrev_home "$p"; printf '%s%s%s  %s %s(its directory is gone)%s\n' "$C_G" "$v2" "$C_R" "$AH" "$C_D" "$C_R"; done
+      fi ;;
+  esac
+}
+
 # --- status ------------------------------------------------------------------------
 # 대상 하나를 자세히. 대상: / ./ ../ ~ 로 시작하거나 . 이면 경로(그것을 담는 워크트리), 아니면 브랜치 이름. 없으면 지금 워크트리.
-# 지울 수 있는지(removal)는 rm 이 볼 것과 같은 이유를 낸다: main · base · locked · dirty · unchecked.
-# (서브모듈에만 있는 것을 잃는지는 rm 과 함께 넣는다. docs/wtr.md 의 "구현 순서")
+# 지울 수 있는지(removal)는 rm 이 보는 것과 같은 판정이다 (removal_check).
 cmd_status() {
   local target="" i at=-1 real p
   while [ $# -gt 0 ]; do
@@ -609,21 +1075,9 @@ cmd_status() {
       ccode+=("${line:0:2}"); chpath+=("${line:3}")
     done < <(git -C "$path" status --porcelain -unormal 2>/dev/null || true)
   fi
-  # 막는 이유: "<이유>|<--force 로 넘는가 1/0>|<설명>"
-  local -a blk=()
-  local action=none
-  lb=$(default_base)
-  [ "$kind" != main ] || blk+=("main|0|the main checkout is not removed")
-  [ -z "$branch" ] || [ "$branch" != "$lb" ] || blk+=("base|0|the base branch $lb is not removed")
-  ! has_flag "$f" locked || blk+=("locked|1|locked worktree (git worktree unlock)")
-  case $d in
-    '?') blk+=("unchecked|1|cannot check for uncommitted changes (git status failed)") ;;
-    ''|0) ;;
-    *) blk+=("dirty|1|$d uncommitted change(s)") ;;
-  esac
-  if [ -n "$branch" ] && [ "$branch" != "$lb" ]; then
-    case $st in merged:*|new) action=delete ;; *) action=keep ;; esac
-  fi
+  removal_check "$at"
+  local -a blk=(${BLK[@]+"${BLK[@]}"})
+  local action=$ACTION
   local removable=1; [ ${#blk[@]} -eq 0 ] || removable=0
   local b reason forceable detail
   case $FMT in
@@ -1110,10 +1564,13 @@ case $cmd in
   find) cmd_find "$@" ;;
   owner) cmd_owner "$@" ;;
   status) cmd_status "$@" ;;
+  add) cmd_add "$@" ;;
+  rm|remove) cmd_rm "$@" ;;
+  gc) cmd_gc "$@" ;;
   main) cmd_main "$@" ;;
   info) cmd_info "$@" ;;
   init) cmd_init "$@" ;;
   help|-h|--help) usage ;;
   "") usage >&2; exit 2 ;;
-  *) die "unknown command: $cmd (ls, path, find, owner, status, main, info, init)" ;;
+  *) die "unknown command: $cmd (ls, path, find, owner, status, add, rm, gc, main, info, init)" ;;
 esac
