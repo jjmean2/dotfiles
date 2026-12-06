@@ -64,7 +64,6 @@ done
 printf 'set -g default-shell /bin/sh\n' > "$T/tmux.conf"
 
 BASE_ENV=(env -i PATH="$T/bin:$PL/bin:$PATH" HOME="$H" TMPDIR="$T/tmp" TERM=xterm-256color LC_ALL=en_US.UTF-8
-          TMUX_DEV_GIT_MERGED="$ROOT/home/dot_jongwan/bin/executable_git-merged"
           GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid)
 TM() { "${BASE_ENV[@]}" tmux "$@"; }
 G() { "${BASE_ENV[@]}" git "$@"; }
