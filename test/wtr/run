@@ -571,14 +571,14 @@ suite() {
   mkm mg
   CWD=$M; w rm --porcelain mg
   rc "rm: 0" 0
-  eq "rm: <대상> <결과> <브랜치> <경로> <보관 ref> <이유> <머지 안 된 커밋>" "$OUT" "mg${TAB}removed${TAB}mg${TAB}$MP/mg${TAB}refs/archive/2026-12-07/mg${TAB}-${TAB}-"
+  eq "rm: <대상> <결과> <브랜치> <경로> <보관 ref> <이유> <머지 안 된 커밋> <남긴 까닭> <설명>" "$OUT" "mg${TAB}removed${TAB}mg${TAB}$MP/mg${TAB}refs/archive/2026-12-07/mg${TAB}-${TAB}-${TAB}-${TAB}-"
   [ ! -e "$MP/mg" ] && ok "rm: 워크트리를 지웠다" || no "rm: 워크트리를 지웠다"
   br mg && no "rm: 머지된 브랜치를 지웠다" || ok "rm: 머지된 브랜치를 지웠다"
   eq "rm: 지우기 전에 보관했다" "$(g "$M" rev-parse refs/archive/2026-12-07/mg)" "$(g "$M" rev-parse main)"
   mkc um
   CWD=$M; w rm --porcelain um
   rc "rm: 머지 안 된 브랜치를 남겨도 0" 0
-  eq "rm: 워크트리만 지우고 브랜치는 남긴다 (+N)" "$(cut -f2,5,7 <<< "$OUT")" "kept-branch${TAB}-${TAB}1"
+  eq "rm: 워크트리만 지우고 브랜치는 남긴다 (+N). 남긴 까닭은 unmerged" "$(cut -f2,5,7,8 <<< "$OUT")" "kept-branch${TAB}-${TAB}1${TAB}unmerged"
   [ ! -e "$MP/um" ] && br um && ok "rm: 워크트리는 없고 브랜치는 있다" || no "rm: 워크트리는 없고 브랜치는 있다"
   CWD=$M; w rm --porcelain um
   eq "rm: 워크트리 없는 머지 안 된 브랜치는 그대로 둔다" "$(cut -f2,4 <<< "$OUT")" "kept-branch${TAB}-"
@@ -587,13 +587,13 @@ suite() {
   br um && no "rm --delete-branch: 브랜치가 없다" || ok "rm --delete-branch: 브랜치가 없다"
   mkm kb
   CWD=$M; w rm --porcelain --keep-branch kb
-  eq "rm --keep-branch: 머지됐어도 브랜치를 둔다" "$(cut -f2,5 <<< "$OUT")" "kept-branch${TAB}-"
+  eq "rm --keep-branch: 머지됐어도 브랜치를 둔다. 남긴 까닭은 requested" "$(cut -f2,5,8 <<< "$OUT")" "kept-branch${TAB}-${TAB}requested"
   br kb && [ "$(shelved kb)" = 0 ] && ok "rm --keep-branch: 브랜치는 있고 보관은 없다" || no "rm --keep-branch: 브랜치는 있고 보관은 없다"
   # 막는 이유
   mk dt; echo x > "$MP/dt/x.txt"
   CWD=$M; w rm --porcelain dt
   rc "rm: 변경이 있으면 막는다 (1)" 1
-  eq "rm: 이유 dirty" "$(cut -f2,6 <<< "$OUT")" "blocked${TAB}dirty"
+  eq "rm: 이유 dirty 와 그 설명" "$(cut -f2,6,9 <<< "$OUT")" "blocked${TAB}dirty${TAB}dirty: 1 uncommitted change(s)"
   [ -f "$MP/dt/x.txt" ] && br dt && ok "rm: 막혔으면 아무것도 바꾸지 않는다" || no "rm: 막혔으면 아무것도 바꾸지 않는다"
   CWD=$M; w rm --porcelain -f dt
   eq "rm -f: dirty 를 넘어간다 (커밋한 적 없는 브랜치는 지운다)" "$(cut -f2,5 <<< "$OUT")" "removed${TAB}refs/archive/2026-12-07/dt"
@@ -646,8 +646,8 @@ suite() {
   CWD=$M; w rm --porcelain m1 d1 nope u1
   rc "rm: 막힌 것이 있으면 1" 1
   eq "rm: 준 순서대로 한 줄씩" "$(cut -f1,2 <<< "$OUT" | tr '\t\n' ':,')" "m1:removed,d1:blocked,nope:blocked,u1:kept-branch,"
-  local a b c d e f h got=""
-  while IFS=$TAB read -r a b c d e f h; do got+="$a|$b|$e|$f|$h "; done <<< "$OUT"
+  local a b c d e f h rest got=""   # 칸은 뒤에 더해질 수 있다: 끝에 버리는 변수를 둔다
+  while IFS=$TAB read -r a b c d e f h rest; do got+="$a|$b|$e|$f|$h "; done <<< "$OUT"
   eq "rm: IFS=탭 read 로 읽어도 칸이 밀리지 않는다" "$got" "m1|removed|refs/archive/2026-12-07/m1|-|- d1|blocked|-|dirty|- nope|blocked|-|not-found|- u1|kept-branch|-|-|1 "
   # dry-run · json
   mkm j1; mkc j2
@@ -710,6 +710,25 @@ suite() {
   has "status: 무엇을 잃는지" "$OUT" "sub: 1 unpushed commit(s)"
   CWD=$M; w rm --porcelain -f sm2
   eq "rm -f: submodule 을 넘어간다" "$(cut -f2 <<< "$OUT") $([ -e "$MP/sm2" ] && echo there || echo gone)" "kept-branch gone"
+  # --base: 머지됐는지를 그 기준으로 본다. 로컬 브랜치를 주면 그 브랜치도 베이스다 (지우지 않는다)
+  mkc bs; g "$M" branch dev bs
+  CWD=$M; w rm -n --porcelain bs
+  eq "rm -n: 베이스에 없는 커밋이 있으면 브랜치를 남길 것이다" "$(cut -f2,7,8 <<< "$OUT")" "kept-branch${TAB}1${TAB}unmerged"
+  CWD=$M; w rm -n --porcelain --base dev bs
+  eq "rm --base: 그 기준에 들어 있으면 지울 것이다" "$(cut -f2,8 <<< "$OUT")" "removed${TAB}-"
+  CWD=$M; w status --porcelain --base dev bs
+  has "status --base: 상태와 기준" "$OUT" "state${TAB}merged:ancestor"$'\n'"base${TAB}dev"
+  has "status --base: 브랜치는 지울 것이다" "$OUT" "branch_action${TAB}delete"
+  CWD=$M; w status --porcelain bs
+  has "status: --base 가 없으면 베이스 브랜치로 본다" "$OUT" "state${TAB}+1"
+  has "status: 그때는 브랜치를 남긴다" "$OUT" "branch_action${TAB}keep"
+  CWD=$M; w rm -n --porcelain --base dev dev
+  eq "rm --base: 그 브랜치 자신은 베이스라 막는다" "$RC $(cut -f2,6 <<< "$OUT")" "1 blocked${TAB}base"
+  CWD=$M; w rm --porcelain --base dev bs
+  eq "rm --base: 보관하고 지운다" "$(cut -f2,5 <<< "$OUT")" "removed${TAB}refs/archive/2026-12-07/bs"
+  CWD=$M; w rm --base
+  rc "rm --base: 값이 없으면 2" 2
+  g "$M" branch -q -D dev
   # git-shelf: 네임스페이스는 git-shelf 의 설정을 따른다 · PATH 에 없으면 지우기 전에 2
   g "$M" config shelf.namespace attic; mkm ns1
   CWD=$M; w rm --porcelain ns1

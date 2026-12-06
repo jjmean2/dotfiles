@@ -5,7 +5,7 @@
 #          --status                                 커밋 안 된 변경 수 · 베이스 대비 상태(merged | new | +N) · 업스트림 대비
 #          --merged | --dirty | --clean             상태로 거르기 (--status 를 켠다).  --missing | --managed 도 거르기
 #          --base <ref>                             상태를 판정할 베이스 (기본: 베이스 브랜치. --status 를 켠다)
-#   wtr status [<브랜치|경로>]                      하나를 자세히: 변경 목록, 지울 수 있는지와 막는 이유 (기본: 지금 워크트리)
+#   wtr status [--base <ref>] [<브랜치|경로>]       하나를 자세히: 변경 목록, 지울 수 있는지와 막는 이유 (기본: 지금 워크트리)
 #   wtr path [-i] [검색어…]                         검색어에 맞는 워크트리의 경로 (-i: 여럿이면 하나를 고른다)
 #   wtr find [--tip <커밋>] <브랜치>                이 브랜치를 고칠 곳: self | stack | none
 #   wtr owner [<디렉토리>…]                         그 디렉토리를 담는 가장 깊은 워크트리
@@ -17,6 +17,7 @@
 #          --keep-branch | --delete-branch          브랜치를 둔다 | 머지 안 된 브랜치도 지운다 (지우기 전에 늘 git shelf 로 보관)
 #          -f, --force                              dirty · submodule · unchecked · locked · detached 를 넘어간다
 #          --defer · -n, --dry-run                  휴지통으로 옮기기까지만 (실제 삭제는 wtr gc) · 될 일만 낸다
+#          --base <ref>                             머지됐는지 판정할 베이스 (기본: 베이스 브랜치)
 #   wtr gc [-n]                                     휴지통을 비우고 디렉토리가 사라진 등록을 치운다
 #   wtr main                                        메인 체크아웃의 경로
 #   wtr info                                        이 저장소에서 쓰는 값과 그 출처
@@ -614,10 +615,12 @@ submodule_losses() {  # $1 워크트리 경로
 #   것도 없어서, 지우면 그 커밋을 가리키는 것이 남지 않는다 (git 이 언젠가 치운다)
 #   브랜치: 머지됐거나(merged) 커밋한 적이 없으면(new) delete, 베이스에 없는 커밋이 있으면 keep, 브랜치가 없거나 베이스면 none
 BLK=() ACTION=none
+BASE_WANT=""   # status · rm 의 --base (판정 기준). 비면 베이스 브랜치
 removal_check() {  # $1 인덱스
   local i=$1 lb kind=${E_KIND[$1]} path=${E_PATH[$1]} branch=${E_BRANCH[$1]} f=${E_FLAGS[$1]} d=${E_DIRTY[$1]} st=${E_STATE[$1]}
   BLK=(); ACTION=none
   lb=$(default_base)
+  [ -z "$BASE_WANT" ] || [ "$branch" != "$BASE_WANT" ] || lb=$BASE_WANT   # --base 로 준 것이 이 브랜치면 그것도 베이스다
   [ "$kind" != main ] || BLK+=("main|0|the main checkout is not removed")
   [ -z "$branch" ] || [ "$branch" != "$lb" ] || BLK+=("base|0|the base branch $lb is not removed")
   ! has_flag "$f" locked || BLK+=("locked|1|locked worktree (git worktree unlock)")
@@ -809,6 +812,7 @@ cmd_rm() {
       --delete-branch) delb=1 ;;
       -f|--force) force=1 ;;   # dirty · submodule · unchecked · locked · detached 를 넘는다 (main · base 는 못 넘는다)
       --defer) defer=1 ;;
+      --base) [ $# -ge 2 ] || die "rm: --base needs a ref"; BASE_WANT=$2; shift ;;
       -n|--dry-run) dry=1 ;;
       --porcelain) FMT=porcelain ;;
       --json) FMT=json ;;
@@ -832,7 +836,7 @@ cmd_rm() {
   local -a names=() idx=() found=()
   if [ -n "$merged" ]; then
     for i in "${!E_KIND[@]}"; do [ "${E_KIND[$i]}" = remote ] || found+=("$i"); done
-    status_load "" ${found[@]+"${found[@]}"}
+    status_load "$BASE_WANT" ${found[@]+"${found[@]}"}
     for i in ${found[@]+"${found[@]}"}; do
       case ${E_STATE[$i]} in merged:*) ;; *) continue ;; esac
       removal_check "$i"; [ ${#BLK[@]} -eq 0 ] || continue
@@ -843,7 +847,7 @@ cmd_rm() {
       names+=("$t")
       if target_find "$t"; then idx+=("$TGT"); found+=("$TGT"); else idx+=(-1); fi
     done
-    status_load "" ${found[@]+"${found[@]}"}
+    status_load "$BASE_WANT" ${found[@]+"${found[@]}"}
   fi
   local rc=0 k b reason forceable detail kind path branch f st result reasons kept unmerged ref flags out err wtdone sub why canforce
   local n_removed=0 n_kept=0 n_pruned=0 n_blocked=0 jout="" jsep="" bj bsep tdir dest
@@ -911,7 +915,10 @@ cmd_rm() {
           # 메인 체크아웃에서 부른다: 방금 지운 워크트리 안에서 rm 을 불렀으면 현재 디렉토리가 이미 없다
           out=$(cd "$MAIN" && git-shelf add --porcelain -- "$branch" 2>/dev/null) || true
           IFS=$TAB read -r _ ref flags reason detail <<< "$out" || true
-          if [ "$flags" != 1 ]; then ref=""; kept=failed; note "rm: could not shelve and delete $branch: ${detail:-git shelf failed}"; fi
+          if [ "$flags" != 1 ]; then
+            ref=""; kept=failed; [ "${detail:--}" != - ] || detail="git shelf failed"
+            why="could not shelve and delete $branch: $detail"; note "rm: $why"
+          fi
           [ "$ref" != - ] || ref=""
         fi
       fi
@@ -929,7 +936,7 @@ cmd_rm() {
         jout+=",\"result\":\"$result\",\"blockers\":[$bj]"
         json_opt "$kept"; jout+=",\"branch_kept\":$JS,\"unmerged_commits\":${unmerged:-null}"
         json_opt "$ref"; jout+=",\"shelf_ref\":$JS}"; jsep=, ;;
-      porcelain) prow "$t" "$result" "$branch" "$path" "$ref" "$reasons" "$unmerged" ;;
+      porcelain) prow "$t" "$result" "$branch" "$path" "$ref" "$reasons" "$unmerged" "$kept" "$why" ;;
       human)
         local what=""
         abbrev_home "${path:-}"
@@ -1028,6 +1035,7 @@ cmd_status() {
     case $1 in
       --porcelain) FMT=porcelain ;;
       --json) FMT=json ;;
+      --base) [ $# -ge 2 ] || die "status: --base needs a ref"; BASE_WANT=$2; shift ;;
       -h|--help) usage; exit 0 ;;
       --) shift; [ $# -le 1 ] || die "status: one target only"; target=${1:-}; break ;;
       -*) die "status: unknown option: $1" ;;
@@ -1063,7 +1071,7 @@ cmd_status() {
       done ;;
   esac
   [ "$at" -ge 0 ] || die "status: no worktree or local branch: $target" 1
-  status_load "" "$at"
+  status_load "$BASE_WANT" "$at"
   local kind=${E_KIND[$at]} path=${E_PATH[$at]} branch=${E_BRANCH[$at]} f=${E_FLAGS[$at]} d=${E_DIRTY[$at]} st=${E_STATE[$at]}
   # 변경 목록 (50줄까지)
   local -a ccode=() chpath=()

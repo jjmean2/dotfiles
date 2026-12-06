@@ -140,6 +140,7 @@ wtr [-C <디렉토리>] <명령> [옵션] [인자]
     bash 호출자(피커, handoff)가 쓴다. 값 안의 탭과 줄바꿈은 공백으로 바꾸고, **빈 칸은 `-` 로 쓴다**.
     탭은 셸의 공백 구분자라 `IFS=$'\t' read` 가 이어진 탭을 하나로 합쳐 뒤 칸이 밀리기 때문이다
     (`cut`·`awk` 로는 드러나지 않는다). `키<탭>값` 줄을 내는 명령은 값이 없는 키를 내지 않는다.
+    칸과 키는 뒤에만 더해진다. `read` 로 읽을 때는 끝에 버리는 변수를 하나 둔다 (마지막 변수가 남은 칸을 모두 받는다).
   - `--json`: 객체 하나. 에이전트가 쓴다. 키는 snake_case, 계산하지 않은 값은 키를 빼지 않고 `null`.
     경로는 절대 경로, 시각은 epoch 초.
 - **종료 코드**: 0 성공 · 1 없음, 또는 막혀서 아무것도 안 함 · 2 잘못된 사용이나 실패 · 130 고르기 취소.
@@ -277,11 +278,12 @@ feat/low  in a stack worktree
 
 porcelain: 입력마다 `dir<탭>worktree<탭>branch`. 사람용: 인자가 하나면 워크트리 경로만, 여럿이면 `디렉토리 → 워크트리`.
 
-### `wtr status [<대상>]`
+### `wtr status [--base <ref>] [<대상>]`
 
 항목 하나를 자세히. 인자가 없으면 지금 있는 워크트리. "지워도 되나" 를 묻는 에이전트와 피커가 쓴다 (피커의 미리보기는 행의
 상태를 `ls --status` 의 줄에서 읽고, 그 줄이 없을 때만 이것에 묻는다: 한 번 부를 때마다 `git merged` 가 다시 돈다).
 
+- `--base <ref>`: 상태를 판정할 베이스 (`ls --base` 와 같다). 로컬 브랜치를 주면 그 브랜치도 베이스로 친다 (지우지 않는다).
 - 종료 코드: 0 · 대상이 없으면 1.
 
 ```ts
@@ -393,6 +395,7 @@ blocked  feat/low is in the stack worktree ~/…/feat-top (--in-stack or --new-w
 | `--delete-branch` | 머지 안 된 브랜치도 지운다 (보관은 늘 먼저) |
 | `-f`, `--force` | `dirty` `submodule` `unchecked` `locked` `detached` 를 넘어간다 |
 | `--defer` | 휴지통으로 옮기기까지만 한다. 실제 삭제는 `wtr gc` |
+| `--base <ref>` | 머지됐는지 판정할 베이스 (`ls --base` 와 같다). 로컬 브랜치를 주면 그 브랜치도 베이스로 친다 |
 | `-n`, `--dry-run` | 대상마다 될 일과 막는 이유를 낸다 |
 
 - 순서: 검사 → 워크트리 제거(`git worktree remove`) → 보관하고 브랜치 삭제(`git shelf add`).
@@ -440,7 +443,19 @@ blocked  feat/low is in the stack worktree ~/…/feat-top (--in-stack or --new-w
 }
 ```
 
-porcelain: 대상마다 `target<탭>result<탭>branch<탭>worktree<탭>shelf_ref<탭>이유들(쉼표)<탭>unmerged_commits`.
+porcelain: 대상마다 한 줄, 칸 9개. 대상을 하나 끝낼 때마다 그 줄을 낸다 (여럿을 주고 진행을 보일 수 있다).
+
+| # | 칸 | 값 |
+|---|---|---|
+| 1 | target | 준 그대로 |
+| 2 | result | `removed` `kept-branch` `pruned` `blocked` |
+| 3 | branch | 없으면 `-` |
+| 4 | worktree | 없으면 `-` |
+| 5 | shelf_ref | 보관한 ref. 없으면 `-` |
+| 6 | reasons | 막은 이유들을 쉼표로. 없으면 `-` |
+| 7 | unmerged_commits | 베이스에 없는 커밋 수. 모르거나 없으면 `-` |
+| 8 | branch_kept | `unmerged` `requested` `failed`. 브랜치를 지웠거나 없으면 `-` |
+| 9 | detail | 막은 이유의 설명(`이유: 설명` 을 `; ` 로 이은 것), 또는 보관하지 못한 까닭. 없으면 `-` |
 
 사람용:
 
