@@ -76,7 +76,7 @@ suite() {
   w ls --porcelain
   rc "ls: 0" 0
   eq "ls: 워크트리마다 한 줄" "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" 7
-  eq "ls: 칸은 12개" "$(printf '%s\n' "$OUT" | awk -F"$TAB" '{print NF}' | sort -u)" 12
+  eq "ls: 칸은 14개" "$(printf '%s\n' "$OUT" | awk -F"$TAB" '{print NF}' | sort -u)" 14
   eq "ls: 첫 줄은 메인" "$(printf '%s\n' "$OUT" | head -1 | cut -f1-3)" "main$TAB$R/repo${TAB}main"
   eq "ls: 워크트리는 최근 커밋 순" "$(col "$OUT" 3 | sed -n '2,4p' | tr '\n' ' ')" "Fix/Upper feat/a nest "
   eq "ls: 메인에서 부르면 메인이 current" "$(col "$(line 1 main)" 5)" current
@@ -106,8 +106,8 @@ suite() {
   hasnt "ls -a: 같은 이름의 로컬 브랜치가 있는 원격·HEAD 는 내지 않는다" "$(line 1 remote | cut -f11)" 'origin/solo'
   eq "ls -a: 순서는 메인 → 워크트리 → 브랜치 → 원격" "$(col "$OUT" 1 | uniq | tr '\n' ' ')" "main linked branch remote "
   # 부르는 쪽(피커, 완성)은 IFS=탭 read 로 읽는다. 탭은 공백 구분자라 빈 칸이 있으면 뒤 칸이 밀린다 → 빈 칸은 -
-  local kind wpath branch head flags managed ts dirty state up remote subj got=""
-  while IFS=$TAB read -r kind wpath branch head flags managed ts dirty state up remote subj; do
+  local kind wpath branch head flags managed ts dirty state up remote subj rest got=""
+  while IFS=$TAB read -r kind wpath branch head flags managed ts dirty state up remote subj rest; do
     case $kind in
       linked) [ "$wpath" != "$PD/det" ] || got+="det:$branch:${#head}:$flags:$managed " ;;
       branch) got+="branch:$wpath:$branch:${#head} " ;;
@@ -336,7 +336,9 @@ suite() {
   local R0=$R; R=$T; local CW=$ST   # w 는 $R/repo 에서 돈다: 여기서는 CWD 로 저장소를 준다
   CWD=$ST; w ls -a --status --porcelain
   rc "ls --status: 0" 0
-  eq "ls --status: 칸은 그대로 12개" "$(printf '%s\n' "$OUT" | awk -F"$TAB" '{print NF}' | sort -u)" 12
+  eq "ls --status: 칸은 그대로 14개" "$(printf '%s\n' "$OUT" | awk -F"$TAB" '{print NF}' | sort -u)" 14
+  eq "ls --status: 13번 칸은 업스트림 ref, 14번 칸은 그 상태를 판정한 기준" "$(line 3 work | cut -f10,13,14)" "+1-0${TAB}origin/work${TAB}origin/main"
+  eq "ls --status: 상태가 없는 줄(베이스 브랜치)은 판정 기준도 없다" "$(line 3 main | cut -f9,14)" "-${TAB}-"
   st() { line 3 "$1" | cut -f8,9,10 | tr '\t' ' '; }   # 브랜치 $1 의 dirty · state · upstream
   eq "ls --status: 베이스 브랜치는 상태가 없다" "$(st main)" "0 - ="
   eq "ls --status: 커밋한 적 없는 브랜치는 new" "$(st new1)" "0 new -"
@@ -347,8 +349,8 @@ suite() {
   eq "ls --status: PR 로 머지된 것은 번호까지" "$(st prb)" "0 merged:pr:#7 -"
   eq "ls --status: 워크트리 없는 브랜치는 변경 수가 없다 · ff 로 들어간 것은 merged:ancestor" "$(st ffd)" "- merged:ancestor -"
   eq "ls --status: 업스트림이 사라진 것" "$(st gonebr)" "- new gone"
-  local kind wpath branch head flags managed ts dirty state up remote subj got=""
-  while IFS=$TAB read -r kind wpath branch head flags managed ts dirty state up remote subj; do
+  local kind wpath branch head flags managed ts dirty state up remote subj rest got=""
+  while IFS=$TAB read -r kind wpath branch head flags managed ts dirty state up remote subj rest; do
     case $branch in ffd|work) got+="$branch:$dirty:$state:$up:${#head} " ;; esac
   done <<< "$OUT"
   eq "ls --status: IFS=탭 read 로 읽어도 칸이 밀리지 않는다" "$got" "work:2:+2:+1-0:40 ffd:-:merged:ancestor:-:40 "
