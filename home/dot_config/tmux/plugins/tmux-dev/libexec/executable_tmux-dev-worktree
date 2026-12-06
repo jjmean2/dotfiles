@@ -208,16 +208,25 @@ hist_rank() {  # $1 경로 → RANK (0 부터, 없으면 -1)
 }
 
 rows_worktree() {  # $1 = --marks 면 상태 마커(dirty, merged/new/+N)까지 (없으면 빠른 목록)
-  local marks=${1:-} kind path branch head flags managed ts dirty st _up rref subj key sub rk name_style
+  local marks=${1:-} kind path branch head flags managed ts dirty st _up rref subj _rest key sub rk name_style src=""
   local -a parts opt=(-a --porcelain)
   # 목록은 wtr ls -a 가 낸다 (워크트리 → 로컬 브랜치 → 원격에만 있는 브랜치. 같은 이름의 로컬 브랜치가 있는 원격 행은 없다).
   # 줄은 탭으로 나눈 12칸이고 빈 칸은 - 다 (docs/wtr.md):
   #   종류(main | linked | branch | remote) · 경로 · 브랜치 · 커밋 · 플래그(쉼표: current detached locked missing) · wtr 의 자리인가
-  #   · 커밋 시각 · 변경 수 · 상태(merged:<방법>[:#<PR>] | new | +N) · 업스트림 대비 · 원격 ref · 제목
+  #   · 커밋 시각 · 변경 수 · 상태(merged:<방법>[:#<PR>] | new | +N) · 업스트림 대비 · 원격 ref · 제목 · (업스트림 ref · 판정 기준)
+  # 칸은 뒤에 더해질 수 있어 끝에 버리는 변수(_rest)를 둔다.
   # 상태 마커는 워크트리마다 git status, 그리고 머지 판정(wtr 가 git merged 를 한 번 부른다)이 들어 비용이 크다. 그래서
   # 마커 없는 목록을 먼저 띄우고 fzf 의 load 이벤트에서 --marks(--status) 로 다시 읽는다. 판정 기준은 피커의 베이스다.
   # 행의 상태를 따로 캐시하지 않는다: 머지 판정의 캐시는 git-merged 가 갖고 있다.
-  [ "$marks" = --marks ] && opt+=(--status --base "$(base)")
+  # 마커까지 읽은 줄은 피커의 상태(wtr_ls)에도 남긴다: 미리보기가 행의 상태를 거기서 읽는다 (row_state). 다 받은 뒤에 이름을
+  # 바꿔 넣으므로 미리보기가 쓰다 만 파일을 읽지 않는다
+  if [ "$marks" = --marks ]; then
+    opt+=(--status --base "$(base)")
+    if [ -d "${TMUX_DEV_STATE:-/nonexistent}" ]; then
+      src=$TMUX_DEV_STATE/wtr_ls
+      { wtr ls "${opt[@]}" > "$src.$$" 2>/dev/null && mv -f "$src.$$" "$src"; } 2>/dev/null || src=""
+    fi
+  fi
   load_hist
   panes_load
   NOW=$(date +%s)
@@ -225,7 +234,7 @@ rows_worktree() {  # $1 = --marks 면 상태 마커(dirty, merged/new/+N)까지 
   #   · 3 끝난 워크트리(merged) · 4 진행 중 브랜치 · 5 끝난 브랜치 · 6 원격. 상태는 마커를 읽은 뒤에야 알므로 끝난 것이
   #   아래로 내려가는 것은 --marks 로 다시 읽을 때다.
   # 이름 칸의 폭은 마지막에 awk 가 맞춘다 (가장 긴 이름에. 30 을 넘는 이름은 그 행만 밀린다): 줄을 두 번 읽지 않으려는 것이다
-  while IFS=$'\t' read -r kind path branch head flags managed ts dirty st _up rref subj; do
+  while IFS=$'\t' read -r kind path branch head flags managed ts dirty st _up rref subj _rest; do
     [ -n "$kind" ] || continue
     parts=(); name_style=""
     [ "$dirty" != - ] || dirty=0
@@ -255,7 +264,7 @@ rows_worktree() {  # $1 = --marks 면 상태 마커(dirty, merged/new/+N)까지 
         age_of "${ts:-$NOW}"; trim_to "$subj" 50
         printf '6\t%s\t%s\t%s\t%s\tremote\t%s\t%s\n' "$((-ts))" "$D" "$rref" "${D}$AGE (remote) $TRIM${R}" "$rref" "$branch" ;;
     esac
-  done < <(wtr ls "${opt[@]}" 2>/dev/null || true) | sort -s -t$'\t' -k1,1n -k2,2n |
+  done < <(if [ -n "$src" ]; then cat "$src"; else wtr ls "${opt[@]}" 2>/dev/null || true; fi) | sort -s -t$'\t' -k1,1n -k2,2n |
     awk -F'\t' -v R="$R" '{ n = length($4); if (n > w) w = n; row[NR] = $0 }
       END { if (w < 12) w = 12; if (w > 30) w = 30; fmt = "%s%-" w "s%s\t%s\t%s\t%s\t%s\n"
             for (i = 1; i <= NR; i++) { split(row[i], f, "\t"); printf fmt, f[3], f[4], R, f[5], f[6], f[7], f[8] } }'
@@ -548,7 +557,7 @@ on_help() {
   else st_set help 1; printf '%s+show-preview' "$(act change-preview "$SELF --help-keys")"; fi
 }
 # --- 미리보기 -----------------------------------------------------------------------
-# 미리보기의 상태는 wtr status 가 낸다 ("키<탭>값" 줄: state · base · upstream · upstream_ref, 그리고 "change<탭>코드<탭>경로").
+# 미리보기의 상태 두 줄 (값은 branch_summary 가 구한다: 목록이 남긴 줄, 없으면 wtr status)
 state_summary() {  # $1 상태(merged:<방법>[:#<PR>] | new | +N | 빈 값) $2 판정 기준 ref. 베이스 브랜치 자신은 상태가 없다
   local how pr=""
   case $1 in
@@ -581,31 +590,53 @@ upstream_summary() {  # $1 업스트림 대비(= | +<앞선 수>-<뒤처진 수>
         echo "${D}$out${R}" ;;
   esac
 }
-# 브랜치(이름)나 워크트리(경로)의 상태를 두 줄로: 베이스 대비, 자신의 업스트림 대비. $1 = wtr status 의 대상
-branch_summary() {
-  local info; info=$(wtr status --porcelain --base "$(base)" -- "$1" 2>/dev/null) || true
+# 행의 상태를 목록이 남긴 줄(상태 wtr_ls: 마커까지 읽은 wtr ls --status 의 출력)에서 찾는다 → RS_STATE RS_BASE RS_UP RS_UPREF.
+# 없으면 1. 미리보기는 커서를 옮길 때마다 돈다: 그때마다 wtr status 를 부르면 머지 판정(git merged)이 다시 돌아 수백 ms 가 들고
+# (git 을 수십 번 띄운다), 행의 마커와 다른 답이 나올 수도 있다. 그래서 행을 그린 그 줄을 다시 읽는다 (아무것도 띄우지 않는다)
+RS_STATE="" RS_BASE="" RS_UP="" RS_UPREF=""
+row_state() {  # $1 worktree | branch $2 경로 $3 브랜치
+  local f=${TMUX_DEV_STATE:-/nonexistent}/wtr_ls kind path branch _h _f _m _t _d st up _r _s upref judged _rest
+  RS_STATE=""; RS_BASE=""; RS_UP=""; RS_UPREF=""
+  [ -f "$f" ] || return 1
+  while IFS=$'\t' read -r kind path branch _h _f _m _t _d st up _r _s upref judged _rest; do
+    case $1:$kind in
+      worktree:main|worktree:linked) [ "$path" = "$2" ] || continue ;;
+      branch:branch) [ "$branch" = "$3" ] || continue ;;
+      *) continue ;;
+    esac
+    [ "$st" = - ] || RS_STATE=$st
+    [ "$up" = - ] || RS_UP=$up
+    [ "${upref:--}" = - ] || RS_UPREF=$upref
+    [ "${judged:--}" = - ] || RS_BASE=$judged
+    [ -z "$RS_STATE" ] || [ -n "$RS_BASE" ] || return 1   # 상태는 있는데 기준이 없다: 줄이 온전하지 않다
+    return 0
+  done < "$f"
+  return 1
+}
+# 브랜치나 워크트리의 상태를 두 줄로: 베이스 대비, 자신의 업스트림 대비. 목록이 남긴 줄에 있으면 그것으로, 없으면(마커가
+# 아직이다, 목록에 없는 것이다, 피커 밖에서 불렀다) wtr status 에 묻는다 ("키<탭>값" 줄: state · base · upstream · upstream_ref)
+branch_summary() {  # $1 worktree | branch $2 경로 $3 브랜치
+  local info target=$3
+  if row_state "$@"; then state_summary "$RS_STATE" "$RS_BASE"; upstream_summary "$RS_UP" "$RS_UPREF"; return 0; fi
+  [ "$1" != worktree ] || target=$2
+  info=$(wtr status --porcelain --base "$(base)" -- "$target" 2>/dev/null) || true
   state_summary "$(kv "$info" state)" "$(kv "$info" base)"; upstream_summary "$(kv "$info" upstream)" "$(kv "$info" upstream_ref)"
 }
 preview() {  # $1 종류 $2 경로 $3 브랜치
-  local kind=$1 path=$2 branch=$3 info l n=0 first=1
+  local kind=$1 path=$2 branch=$3 st
   case $kind in
     worktree|prunable)
       printf '%s%s%s\n%s\n' "$B" "$branch" "$R" "$(abbrev_home "$path")"
       [ "$kind" = prunable ] && { printf '%sthe directory is gone. enter recreates it%s\n' "$Y" "$R"; return 0; }
       [ -d "$path" ] || return 0
-      info=$(wtr status --porcelain --base "$(base)" -- "$path" 2>/dev/null) || true
-      while IFS= read -r l; do
-        case $l in change$'\t'*) ;; *) continue ;; esac
-        [ -z "$first" ] || { printf '\n%suncommitted changes%s\n' "$Y" "$R"; first=""; }
-        n=$((n + 1)); [ "$n" -le 12 ] || break
-        l=${l#change$'\t'}; printf '%s %s\n' "${l%%$'\t'*}" "${l#*$'\t'}"
-      done <<< "$info"
-      echo; state_summary "$(kv "$info" state)" "$(kv "$info" base)"; upstream_summary "$(kv "$info" upstream)" "$(kv "$info" upstream_ref)"
+      st=$(git -C "$path" status --short 2>/dev/null | head -12) || true
+      [ -n "$st" ] && printf '\n%suncommitted changes%s\n%s\n' "$Y" "$R" "$st"
+      echo; branch_summary worktree "$path" "$branch"
       echo; git -C "$path" log --oneline --color=always -8 2>/dev/null ;;
     branch)
       printf '%s%s%s  %sno worktree%s\n' "$B" "$branch" "$R" "$D" "$R"
       printf 'would create: %s\n\n' "$(abbrev_home "$(wt_dir "$branch")")"
-      branch_summary "$branch"
+      branch_summary branch "" "$branch"
       echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
     remote)
       printf '%s%s%s  %sremote only%s\n' "$B" "$path" "$R" "$D" "$R"
@@ -880,7 +911,7 @@ confirm_preview() {  # $1 create | create-remote | open | back
     echo "worktree $(home_disp "$STACK_WT") ${D}(checked out: ${STACK_TOP:-detached})${R}"
     echo "${D}it is checked out nowhere, but that worktree holds it. its window opens.${R}"
     echo "${D}a separate worktree: wtr add --new-worktree $branch${R}"
-    echo; branch_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null
+    echo; branch_summary branch "" "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null
     return 0
   fi
   # 맨 위에 무엇이 디스크에 남는지부터 말한다 (이 목록이 뜨는 이유다. 좁은 미리보기에서 줄 끝은 잘린다)
@@ -905,7 +936,7 @@ confirm_preview() {  # $1 create | create-remote | open | back
   setup=$(kv "$(wtr info --porcelain 2>/dev/null)" settings.setup); setup=${setup%%$'\t'*}   # "값<탭>출처"
   [ -n "$setup" ] && [ "$setup" != - ] && echo "setup    ${D}$setup${R}"
   case $kind in
-    branch|prunable) echo; branch_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
+    branch|prunable) echo; branch_summary branch "" "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
     remote) echo; git log --oneline --color=always -8 "$path" 2>/dev/null ;;
   esac
   return 0

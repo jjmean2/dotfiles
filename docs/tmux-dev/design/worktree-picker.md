@@ -329,8 +329,16 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
   - 첫 목록은 `wtr ls -a --porcelain`, 마커는 `wtr ls -a --status --base <피커의 베이스> --porcelain` 이다. 줄을 행으로 바꾸는 곳은
     `rows_worktree` 하나고, fzf 가 콜백에 넘기는 칸(종류·경로·브랜치)은 그대로다: `main`·`linked` → `worktree`, `missing`
     플래그 → `prunable`, 원격 행의 경로 칸 = 원격 ref, detached 의 이름 = `(detached <7자>)`. 빈 칸 `-` 는 행으로 넘기지 않는다.
-  - 미리보기와 확인 목록의 상태 두 줄은 `wtr status --porcelain --base <베이스>` 에서 만든다(`state` · `base` · `upstream` ·
-    `upstream_ref` · `change`). 방법의 설명(ancestor, rebase, squash, tree, pr)은 피커의 문구다(`how_text`).
+  - 미리보기와 확인 목록의 상태 두 줄은 **목록이 남긴 줄**에서 읽는다(`row_state`). 마커까지 읽을 때 `wtr ls --status` 의 출력을
+    상태 `wtr_ls` 에 남기고(다 받은 뒤 이름을 바꿔 넣는다), 미리보기는 그 줄의 상태 · 업스트림 대비 · 업스트림 ref · 판정 기준
+    (9 · 10 · 13 · 14번 칸)을 bash 로 읽는다. 아무것도 띄우지 않고, 행의 마커와 미리보기가 늘 같은 답이다. 남긴 줄이 없으면
+    (마커가 아직이다, 목록에 없는 이름이다, 피커 밖에서 불렀다) `wtr status --porcelain --base <베이스>` 에 묻는다. 변경 목록은
+    전처럼 그 워크트리의 `git status --short` 다. 방법의 설명(ancestor, rebase, squash, tree, pr)은 피커의 문구다(`how_text`).
+    - 왜: 처음에는 미리보기마다 `wtr status` 를 불렀는데 0.23초이던 것이 0.32초가 됐다. 그 안의 `git merged` 한 번이 0.18초다
+      (브랜치 하나를 물어도 git 을 서른 번쯤 띄운다. 프로세스가 비싼 머신에서는 더 벌어진다). 커서를 옮길 때마다 판정을 다시
+      돌릴 까닭이 없다: 같은 답이 방금 그린 행에 있다.
+    - 브랜치 행의 `would create:` 는 `wtr add -n -q --new-worktree` 에 묻는다. 이 옵션은 스택을 찾지 않게 했다(워크트리마다
+      `git merge-base` 한 번. 워크트리 14개에서 0.28초 → 0.08초).
   - fetch 는 `git merged --fetch` 다(`git fetch --prune origin` 과 머지된 PR 목록). 끝난 뒤 목록을 다시 읽는 것은 원격 ref 가
     바뀌었을 때뿐이다. 전에는 PR 목록 파일도 견줬는데, 그 파일은 `git-merged` 의 캐시라 들여다보지 않는다. PR 목록만 바뀐
     경우는 다음에 읽을 때 반영된다.
@@ -347,7 +355,13 @@ ctrl-x ─▶ 검사 ─┬─ 메인 / 베이스 브랜치 / 원격 / locked �
     | 브랜치 1,001개 (워크트리 1) | 0.31초 → 0.39초 | 0.73초 → 1.27초 |
 
     둘째 줄은 일괄 판정을 고친 `git-merged` (PR #263)로 잰 것이다. 그것이 없으면 마커가 13.5초다(전에는 행 캐시가 가렸다).
-    미리보기(`wtr status`)는 대상이 워크트리면 워크트리의 브랜치만 읽는다: 브랜치가 많아도 커서를 옮길 때마다 전부 읽지 않는다.
+    미리보기 한 번은 dotfiles 의 워크트리 행 0.24초 → 0.05초, 브랜치 행 0.24초 → 0.10초, 브랜치 1,001개의 브랜치 행
+    0.28초 → 0.10초다 (남긴 줄이 없을 때는 0.33 · 0.37 · 0.53초).
+  - 확인 (2026-12-07): 격리한 tmux 서버(`tmux -L`)와 임시 홈·저장소에서 실제 fzf 로 띄워 봤다. 마커가 얹히고, 원격에서만 main 에
+    들어간 브랜치가 백그라운드 fetch 뒤에 `merged` 로 바뀌고, 행마다 미리보기가 맞고, ctrl-t → ctrl-x → clean up 2 가 보관하고
+    지우고, dirty 행의 ctrl-x 는 `not cleaned up · dirty: 2 uncommitted change(s)` 로 거절하고, 브랜치 행의 enter 가 확인 목록을
+    거쳐 `wtr` 의 자리에 워크트리와 창을 만든다. fetch 는 `test/tmux-dev/windows` 에도 넣었다(결과를 버리는 호출이라 실패해도
+    조용하다: origin/main 이 따라왔는지를 직접 본다).
 - **merge-tree 는 임시 오브젝트 디렉토리에 쓴다.** `--write-tree` 는 결과 블롭·트리를 저장소에 써서, 머지 안 된 브랜치마다 참조
   없는 루즈 오브젝트가 gc 전까지 쌓인다. `GIT_OBJECT_DIRECTORY=<임시>` + `GIT_ALTERNATE_OBJECT_DIRECTORIES=<저장소 objects>`
   로 새 것은 임시 디렉토리에만 쓰고 바로 지운다. 죽어서 남은 `$TMPDIR/tmux-dev.mt.*` 는 기존 `tmux-dev.*` 1시간 정리가 치운다.

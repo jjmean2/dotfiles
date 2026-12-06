@@ -466,5 +466,30 @@ if TM list-commands new-pane > /dev/null 2>&1; then
   if TM has-session -t '=self' 2>/dev/null; then ok "cleanup: the session outlives the picker's window"; else no "cleanup: the session outlives the picker's window"; fi
 fi
 
+# fetch: 피커가 뜰 때 받는 것은 git merged --fetch 다 (fetch_job). 원격의 main 이 나아갔으면 origin/main 이 따라오고, 그래서
+# pull 하지 않아도 그 브랜치가 merged 로 보인다. 결과를 버리는 호출이라 실패해도 조용하다: 받았는지를 직접 본다
+UP=$T/up.git; FC=$H/proj/fc
+G init -q --bare -b main "$UP"; G clone -q "$UP" "$FC" 2>/dev/null
+: > "$FC/a"; G -C "$FC" add -A; G -C "$FC" commit -q -m init; G -C "$FC" push -q origin main
+G -C "$FC" switch -q -c late; echo l > "$FC/l"; G -C "$FC" add -A; G -C "$FC" commit -q -m late; G -C "$FC" push -q origin late
+G -C "$FC" switch -q main
+G -C "$UP" update-ref refs/heads/main refs/heads/late    # 원격에서만 main 이 나아간다 (GitHub 에서 머지한 것처럼)
+fst=$(mktemp -d "$T/state.XXXXXX"); printf 'cl\n' > "$fst/session"; printf '%s\n' "$FC" > "$fst/root"; printf 'main\n' > "$fst/base"
+flist() { (cd "$FC" && RUN env TMUX_DEV_STATE="$fst" tmux-dev worktree --list worktree --marks) 2>&1 | strip | grep '^late ' || true; }
+not_has "fetch: before it, a branch merged on the remote is not merged here" "$(flist)" merged
+(cd "$FC" && RUN env TMUX_DEV_STATE="$fst" tmux-dev worktree --fetch-job) > "$T/fetch.out" 2>&1
+eq "fetch: origin/main follows the remote" "$(G -C "$FC" rev-parse late)" "$(G -C "$FC" rev-parse origin/main)"
+eq "fetch: the job leaves its mark for the picker" 0 "$(cat "$fst/fetched" 2>/dev/null)"
+yes_has "fetch: after it, merged without a pull" "$(flist)" merged
+eq "fetch: the local base was not moved" "$(G -C "$FC" rev-parse main)" "$(G -C "$FC" rev-parse 'late~1')"
+
+# git status 가 실패하는 워크트리(.git 이 깨졌다)는 깨끗한 것이 아니라 판정 못 한 것이다: 행은 dirty ?, 정리는 거절한다
+BRK=$H/.local/share/wtr/worktrees/fc/brk
+G -C "$FC" worktree add -q -b brk "$BRK" main; echo garbage > "$BRK/.git"
+yes_has "list: a worktree git cannot read is 'dirty ?', not clean" \
+  "$( (cd "$FC" && RUN env TMUX_DEV_STATE="$fst" tmux-dev worktree --list worktree --marks) 2>&1 | strip | grep '^brk ' || true)" 'dirty ?'
+yes_has "ctrl-x: and it is not cleaned up" \
+  "$( (cd "$FC" && RUN env TMUX_DEV_STATE="$fst" tmux-dev worktree --on cleanup worktree "$BRK" brk) 2>> "$T/stderr" | strip)" 'cannot check'
+
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
