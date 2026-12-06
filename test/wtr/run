@@ -356,6 +356,13 @@ suite() {
   eq "ls --status: IFS=탭 read 로 읽어도 칸이 밀리지 않는다" "$got" "work:2:+2:+1-0:40 ffd:-:merged:ancestor:-:40 "
   CWD=$ST; w ls --porcelain
   eq "ls: --status 가 없으면 상태 칸은 모두 -" "$(cut -f8,9,10 <<< "$OUT" | sort -u)" "-$TAB-$TAB-"
+  # 죽어서(SIGKILL) 남은 임시 디렉토리는 다음 --status 가 치운다. 한 시간이 안 된 것(지금 도는 다른 wtr 의 것일 수 있다)은 둔다
+  mkdir -p "$TMPDIR/wtr.oldold" "$TMPDIR/wtr.newnew"; touch -t 202001010000 "$TMPDIR/wtr.oldold"
+  CWD=$ST; w ls --status --porcelain
+  [ ! -e "$TMPDIR/wtr.oldold" ] && ok "ls --status: 오래 남은 임시 디렉토리를 치운다" || no "ls --status: 오래 남은 임시 디렉토리를 치운다"
+  [ -d "$TMPDIR/wtr.newnew" ] && ok "ls --status: 방금 생긴 것은 건드리지 않는다" || no "ls --status: 방금 생긴 것은 건드리지 않는다"
+  rmdir "$TMPDIR/wtr.newnew" 2>/dev/null
+  eq "ls --status: 자기 임시 디렉토리는 남기지 않는다" "$(find "$TMPDIR" -maxdepth 1 -name 'wtr.??????' | wc -l | tr -d ' ')" 0
   CWD=$ST; w ls -a --merged --porcelain
   eq "ls --merged" "$(col "$OUT" 3 | LC_ALL=C sort | tr '\n' ' ')" "ffd prb sq "
   CWD=$ST; w ls --dirty --porcelain
