@@ -1,11 +1,12 @@
 # agent-state: 에이전트 진행 상태를 보이게 하기
 
 Claude Code 를 여러 tmux 윈도우·패널에 띄워 두면 어느 것이 끝났고 어느 것이 나를 기다리는지 돌아다니며 봐야 한다.
-agent-state 는 에이전트의 상태를 **한 번 기록하고**, 그것을 **여러 도구가 각자 보여 주게** 하는 구조다.
+agent-state 는 에이전트의 상태를 **훅이 한 번 알리고**, 그것을 **tmux 가 들고 보여 주게** 하는 구조다.
 
 - 만드는 쪽: Claude Code 플러그인 [`claude-plugins/agent-state`](../claude-plugins/agent-state/README.md) (훅 + `bin/agent-state`).
   Cursor CLI 도 이 플러그인을 가져와 같은 훅을 돌린다 (아래 "Cursor CLI 훅 대응", 2026-11-24)
-- 받는 쪽: tmux 어댑터 `home/dot_config/tmux/plugins/agent-state` (탭·패널 테두리 표시, 키), 터미널 알림, 그 밖에 레코드를 읽는 아무 도구
+- 받는 쪽: tmux 어댑터 `home/dot_config/tmux/plugins/agent-state` (탭·패널 테두리 표시, 키, 목록과 설치 점검), 터미널 알림.
+  상태를 묻고 다루는 일은 tmux 패널 옵션을 읽는다 (2026-12-07 에 정한 방향, 아래 "묻고 다루기")
 
 2026-11-19 에 정한 설계다. 근거가 된 실측은 Claude Code 2.1.327, tmux 3.8 기준 (Ghostty 1.4.0 은 문서만 확인).
 
@@ -32,12 +33,18 @@ agent-state 는 에이전트의 상태를 **한 번 기록하고**, 그것을 **
 4. **실패는 조용히.** 훅은 늘 exit 0. 에이전트를 붙잡거나 오류를 띄우지 않는다.
 
 ```
- [만드는 쪽]                 [계약]                             [받는 쪽]
- Claude Code 훅 ──┐               ┌─ ① 레코드 파일 ─────────── 아무 도구: list / 파일 감시
+ [만드는 쪽]                 [쓰는 곳]                          [받는 쪽]
+ Claude Code 훅 ──┐               ┌─ ① 레코드 파일 ─────────── 훅 자신 (앞 상태를 기억하는 자리)
  (다른 에이전트) ─┼→ agent-state ─┼─ ② tmux 패널 옵션 ──────┐
- 스크립트(emit) ──┘   (번역)      └─ ③ 자기 tty 로 OSC 9;4 ──┴─ tmux: 탭 배지·상태바·패널 테두리·모아 보기
+ 스크립트(emit) ──┘   (번역)      └─ ③ 자기 tty 로 OSC 9;4 ──┴─ tmux: 탭 배지·상태바·패널 테두리·모아 보기·목록, resurrect
                                        + OSC 9 알림              (③ 은 #{pane_pb_state} 로)
 ```
+
+**묻고 다루는 쪽의 계약은 ② 하나다** (2026-12-07). "지금 어떤 상태인가, 봤다, 바뀌면 알려 달라" 에 답하려면 상태를 들고 살아 있는
+곳이 있어야 하고, 여기서는 그것이 tmux 서버다: 패널 옵션은 패널과 함께 사라지고, 들어오면 지우는 훅(`pane-focus-in`)이 있고,
+필요하면 `wait-for` 로 깨울 수 있다. 파일로 같은 일을 하려면 주인이 죽은 레코드의 청소, 다시 읽기(폴링), "봤다" 표지의 청소가
+따라온다. ① 은 남지만 계약이 아니다: 도구 호출마다 도는 훅이 tmux 를 띄우지 않고(한 번에 약 7 ms) 앞 상태를 읽는 자리이고,
+tmux 밖 세션의 알림이 상태가 바뀐 것을 아는 자리다. 다른 터미널 멀티플렉서를 쓰면 그 도구의 에이전트 상태 관리를 쓴다.
 
 ②는 훅이 자기 패널(`$TMUX_PANE`)을 알 때만 쓸 수 있다. ③은 패널을 몰라도 된다: 세션의 화면 출력에 섞여 흐르므로, tmux 패널에서 직접 띄운
 세션이면 그 패널로, **백그라운드 세션(`claude --bg`)이면 데몬이 지금 붙어 있는 패널로** 간다. tmux 어댑터는 ②가 있으면 ②를, 없으면 ③을 읽는다.
@@ -56,6 +63,9 @@ agent-state 는 에이전트의 상태를 **한 번 기록하고**, 그것을 **
 | 레코드 없음 | 에이전트 없음, 또는 정보 없음 | — |
 
 ### 레코드 파일
+
+훅이 스스로 읽는 자리다 (앞 상태와 견줘 바뀐 것만 쓴다). 다른 도구가 읽는 계약이 아니며, `agent-state list` 로 들여다볼 수 있다.
+tmux 밖에서 띄운 세션과 패널이 없는 백그라운드 세션은 여기에만 있다.
 
 경로: `agent-state dir` 이 알려 준다.
 
@@ -85,7 +95,8 @@ macOS 는 dirhelper 가 매일 03:35 에 3일 넘은 임시 파일을 지운다(
 
 ### tmux 패널 옵션
 
-tmux 안이면 레코드와 같은 내용을 **그 에이전트가 떠 있는 패널**의 사용자 옵션에도 쓴다. tmux 포맷은 파일을 읽지 못하고 폴링은 느려서다.
+tmux 안이면 **그 에이전트가 떠 있는 패널**의 사용자 옵션에 쓴다. 표시(어댑터), 목록(`agent-state.tmux ls`), 저장과 복원(resurrect)이
+모두 이것만 읽는다. 옵션은 뒤에만 는다.
 
 | 옵션 | 값 |
 |---|---|
@@ -94,6 +105,23 @@ tmux 안이면 레코드와 같은 내용을 **그 에이전트가 떠 있는 �
 | `@agent_name` | `claude` 등 |
 | `@agent_pid` | 패널의 **주인** 프로세스 |
 | `@agent_since` | 상태가 바뀐 시각 (epoch 초) |
+| `@agent_session` | 에이전트의 대화 ID (tmux 세션이 아니다. Claude 의 `session_id`, Cursor 의 `conversation_id`). 0.4.0 부터. resurrect 가 이어 갈 대화를 여기서 읽는다 |
+
+"봤다" 는 패널에만 있다: `prefix M-A` 와 `pane-focus-in` 은 `@agent_state` 를 `idle` 로 바꿀 뿐 레코드는 그대로 둔다. 그래서
+`agent-state list`(레코드)와 tmux 가 다를 수 있고, 맞는 쪽은 tmux 다.
+
+**0.3.0 까지의 훅으로 떠 있는 세션.** 떠 있는 세션은 시작할 때의 플러그인 사본을 계속 부른다고 보고 만들었다 (재 보지는 않았다:
+세션의 PATH 에 판 번호가 든 캐시 경로 `…/agent-state/0.3.0/bin` 이 들어 있고 캐시에 옛 판 디렉토리가 남아 있는 것에서 미룬 것이다).
+그러면 플러그인을 올려도 다시 띄우기 전까지 `@agent_session` 을 쓰지 않는다. 그래서 `gc` 가 주인이 살아 있는 패널의 `@agent_session` 을
+그 패널·그 주인의 레코드와 맞춘다 (비었거나 다르면 쓴다. 상태는 건드리지 않는다). `gc` 는 tmux 안에서 **새 사본으로** 돌아야 한다:
+
+- 올린 뒤 tmux 안에서 에이전트 세션을 하나 새로 띄운다 (`SessionStart` 가 `gc` 를 돈다). 또는
+- 설치된 새 사본을 경로로 부른다: `~/.claude/plugins/cache/<마켓>/agent-state/<판>/bin/agent-state gc` (tmux 안에서.
+  `agent-state.tmux status` 의 `session-id` 경고가 이 경로를 찍어 준다).
+
+떠 있는 세션 안에서 `agent-state gc` 라고만 치면 그 세션 PATH 의 옛 사본이 돌아 채워지지 않는다. 옛 사본의 세션에서 `/clear` 를 하면
+다음 `gc` 까지 예전 대화 ID 가 남고, 옛 사본의 세션이 끝나면 `@agent_session` 만 남는데 다음 `gc` 가 지운다 (그 사이에도 주인 pid 가
+없어 저장본에는 들어가지 않는다). 격리한 서버에서 main 의 0.3.0 스크립트를 훅으로 돌려 이 셋을 확인했다 (2026-12-07).
 
 **패널 주인.** 패널 안 Claude 가 Bash 로 띄운 `claude -p` 도 같은 `$TMUX_PANE` 을 물려받는다(실측: 중첩 세션이 같은 패널에서
 `SessionStart`…`SessionEnd` 를 낸다). 그래서 패널 옵션과 알림은 `@agent_pid` 가 비었거나, 자기 자신이거나, 죽은 프로세스일 때만 쓴다.
@@ -370,19 +398,116 @@ Cursor CLI 는 위처럼 Claude 플러그인을 가져오므로 따로 붙일 �
 `agent-state emit <상태> --agent <이름> [--session S] [--reason R] [--pid P]` 가 일반 입구다. 예: Codex 의 `notify` 설정(턴이 끝날 때
 프로그램을 부른다)에 `agent-state emit done --agent codex` 를 건다. 상태 어휘와 패널 옵션이 같으면 tmux 표시는 그대로 동작한다.
 
+에이전트마다 다른 사실(실행 파일 이름, tmux 에 보이는 명령 이름, 대화를 이어 가는 명령)은 한 곳에 모으지 않고 쓰는 도구가 각자
+들고 있다 (2026-12-07: 두 줄짜리 사실을 나누려고 도구 사이에 의존을 만들지 않는다). 에이전트를 더할 때 볼 곳:
+
+| 곳 | 들고 있는 것 |
+|---|---|
+| `claude-plugins/agent-state/bin/agent-state` | 훅 입력의 번역 (`hook_claude` · `hook_cursor`), 알림에 쓰는 이름 |
+| tmux 어댑터의 `@agent-state-agent-cmds` | 상태가 없어도 에이전트로 볼 패널 명령 (모아 보기의 "정보 없음", `status` 의 `no-hook`) |
+| `tmux.conf` 의 `@pane_cmd` · `S-Enter` | 탭에 보일 명령 이름, 줄바꿈 키를 넘길 패널 |
+| `scripts/resurrect` | 대화를 이어 가는 명령 (`claude --resume <id>`, `agent --resume="<id>"`) |
+| `claude-plugins/jw/bin/worktree-handoff` | 새 세션을 띄우는 명령과 옵션 |
+
 ## 검증 방법
 
 - 이벤트 순서: 기록만 하는 훅 플러그인을 `claude --plugin-dir` 로 올려 격리 tmux 서버(`tmux -L <이름> -f /dev/null`)의 패널에서
   진짜 Claude 를 띄우고 `send-keys` 로 조작했다. 중단 키는 사용자 설정이 Option+q 라 `M-q`, vim 입력 모드에서는 Esc 가 모드 전환에 먹힌다.
 - 번역: `claude-plugins/agent-state/test/run` 이 가짜 훅 입력(Claude, 그리고 Cursor 에서 기록한 입력)을 넣고 레코드를 확인한다.
+- tmux 쪽: `test/agent-state/run` 이 격리 서버에서 훅이 쓴 패널 옵션, `gc` 의 대화 ID 맞추기, resurrect 의 `agent` 줄, 어댑터의
+  `ls` · `status` · 진입 스크립트를 확인한다 (`AS_TEST_SH=/bin/dash` 로 다른 셸에서도).
 - Cursor: 기록용 훅을 임시 작업 폴더의 `.cursor/hooks.json`·`.claude/settings.json` 에 걸고, 고친 플러그인은 `agent --plugin-dir <경로>` 로 올린다.
   `AGENT_STATE_DIR` 를 임시 디렉터리로 주면 실제 레코드와 섞이지 않는다. 터미널로 나간 이스케이프는 `tmux pipe-pane` 으로 받아 본다.
   `/quit` 은 입력 칸이 비어 있고 메뉴에 `/quit  Exit` 가 뜬 것을 확인한 뒤 Enter (아니면 프롬프트로 나간다).
 - 단위: 같은 격리 서버에서 가짜 훅 입력을 `bin/agent-state hook claude` 에 넣고 패널 옵션·파일·클라이언트 출력을 본다.
   클라이언트는 `script -q -F <로그> tmux attach` 로 붙인다(`-F` 가 없으면 출력이 늦게 써져 패스스루가 안 온 것처럼 보인다).
 
+## 묻고 다루기 (2026-12-07)
+
+tmux 확장을 영역별 명령으로 정리하는 일의 넷째 묶음이다 (첫째는 워크트리 도구 `wtr`, [`wtr.md`](wtr.md)). 상태를 **만드는** 쪽은
+이미 명령 하나(`agent-state hook` · `emit`)였고, 비어 있던 것은 **묻고 다루는** 쪽이다.
+
+### 방향: tmux 가 상태를 든다
+
+처음 안은 플러그인의 `agent-state` 에 레코드를 읽는 명령(`ls` · `get` · `wait` · `ack` · `next`)을 더하는 것이었다. 그 길은 서버 없이
+서버가 하는 일을 흉내 내야 했다: 기다리려면 레코드를 다시 읽어야 하고(폴링), "봤다" 를 여러 도구가 같이 보려면 표지 파일과 그 청소가
+필요하고, 주인이 죽은 레코드도 누군가 지워야 한다. herdr 0.9.5 와 Rex 1.0.1 은 상태를 쥔 자기 서버가 있어 이 셋이 저절로 풀린다
+(둘의 명령은 `--help` 와 herdr 의 스킬 글로 읽었다).
+
+여기서는 tmux 서버가 그 자리다. 지금의 표시·바로 가기·지우기가 이미 패널 옵션만 읽고 있었고, 레코드를 읽던 곳은 `list`, 훅 자신,
+resurrect 뿐이었다. 그래서 (사용자 결정):
+
+- 묻고 다루는 쪽은 tmux 패널 옵션만 읽는다. 레코드는 훅의 메모로 내려간다 (위 "원칙" 의 그림).
+- 폴링은 어디에도 두지 않는다. 기다리기(`wait`)는 만들지 않았다. 필요해지면 훅이 이미 하는 `tmux set` 호출에 `wait-for -S` 를 묶는다
+  (아래 "후속 후보").
+- "봤다" 는 지금처럼 패널에만 둔다.
+- 다른 멀티플렉서(Rex 등)에 맞춘 출력은 넣지 않는다. 그 도구를 쓰면 그 도구의 상태 관리를 쓴다.
+- 에이전트마다 다른 사실은 도구가 각자 들고 있다 (위 "다른 에이전트 붙이기").
+
+### 명령
+
+| 하는 일 | 명령 | 어디 |
+|---|---|---|
+| 상태를 쓴다 | `agent-state hook claude <이벤트>` · `agent-state emit <상태> …` | 플러그인 |
+| 낡은 것을 치운다 | `agent-state gc` (세션이 시작할 때도 돈다) | 플러그인 |
+| 레코드를 들여다본다 | `agent-state list [--json]` · `agent-state dir` | 플러그인 |
+| 목록 | `agent-state.tmux ls [--state <상태>]… [--porcelain]` · `prefix : agent-ls` | 어댑터 |
+| 설치 점검 | `agent-state.tmux status` · `prefix : agent-status` | 어댑터 |
+| 모아 보기 · 다음 것으로 · 봤다 | `prefix a` · `prefix M-a` · `prefix M-A` (들어오면 저절로) | 어댑터 |
+| 켜고 끄기 | `agent-state.tmux on` · `off` | 어댑터 |
+
+어댑터의 명령은 설치된 자리의 경로로 부른다 (`~/.config/tmux/plugins/agent-state/agent-state.tmux ls`). tmux 안에서는 별칭이 있다.
+플러그인의 `agent-state` 는 Claude 세션 안에서만 PATH 에 있고, 셸에 따로 걸지 않는다 (훅이 부르는 것이 전부이므로).
+
+**`ls`.** 패널 옵션을 tmux 에 한 번 묻는다. 읽기만 하고, 주인 프로세스가 죽은 패널은 건너뛴다. 순서는 `prefix M-a` 와 같다
+(waiting → error → done → running → idle, 같은 상태끼리는 오래된 것부터).
+
+```
+STATE    AGENT    REASON      AGE   PANE               PATH
+waiting  claude   permission  6m    dotfiles:2.0       ~/dev/jwlee/dotfiles
+done     cursor   -           2h    api:1.1            ~/dev/api
+running  claude   -           30s   dotfiles:0.0       ~/dev/jwlee/dotfiles/.claude/worktrees/x
+```
+
+`--porcelain` 은 탭으로 나눈 열 칸이고 빈 칸은 `-` 다. 칸은 뒤에만 는다: 패널 ID · 상태 · 이유 · 에이전트 · 상태가 바뀐 시각 ·
+주인 pid · 대화 ID · 자리(세션:창.패널) · 패널의 지금 경로 · 출처. 출처는 `hook`(훅이 쓴 패널 옵션)이거나 `progress`(진행 표시에서
+읽은 것: 백그라운드 세션이 붙어 있는 패널. 어댑터가 켜져 있을 때만 나오고, 상태만 있다. 에이전트가 아닌 프로그램의 진행 표시일 수도 있다).
+`--json` 은 두지 않았다 (읽을 곳이 생기면 그때 모양을 정한다).
+
+**`status`.** 훅 → 패널 옵션 → 어댑터 → 터미널로 이어지는 고리를 한 화면에 낸다. 줄마다 `ok` · `missing`(끊겼다) · `warn`(일부가
+빠진다) · `info`(참고, 판정할 수 없음)가 붙고, `missing` · `warn` 이 하나라도 있으면 종료 코드 1 이다.
+
+| 묶음 | 보는 것 |
+|---|---|
+| Claude Code plugin | 설치 기록에 있는가와 판, 훅 파일, 설치된 훅이 `@agent_session` 을 쓰는가, 설정에서 켜져 있는가 |
+| Cursor CLI | `agent` 가 있는가 (참고) |
+| tmux | 서버, 어댑터가 읽혔는가, 슬롯 등록, `allow-passthrough`, `#{pane_pb_state}` 가 있는가 |
+| panes | 상태별 개수. 대화 ID 가 없는 패널(옛 사본의 훅) · 주인이 죽었는데 남은 표시 · 에이전트 명령이 떠 있는데 상태가 없는 패널(훅이 오지 않는다) |
+
+Claude 의 설치 기록(`~/.claude/plugins/installed_plugins.json`)은 문서로 약속된 형식이 아니라서, 읽지 못하면 `missing` 이 아니라
+`info` 로 낸다. 실제 훅이 최근에 왔는지는 보지 않는다 (한동안 쓰지 않은 머신에서 거짓 경고가 된다).
+
+### 쓰는 쪽에서 바뀐 것 (플러그인 0.4.0)
+
+- 훅이 패널에 `@agent_session` 을 쓴다. `gc` 가 옛 사본으로 떠 있는 세션의 것을 레코드에서 맞춘다 (위 "tmux 패널 옵션").
+- `scripts/resurrect` 는 레코드 파일과 그 자리를 정하는 규칙을 읽지 않고 패널 옵션만 읽는다 ([`resurrect-restore.md`](resurrect-restore.md)).
+  macOS 가 사흘 지난 레코드 파일을 지워도 저장본에서 빠지지 않게 됐다.
+
+**적용 순서.** 플러그인을 먼저 올리고(0.4.0), tmux 안에서 에이전트 세션을 하나 새로 띄운 뒤에(그때 `gc` 가 돈다. 위 "tmux 패널 옵션"
+의 끝) dotfiles 를 적용한다 (`chezmoi apply`). 거꾸로 하면 `@agent_session` 이 채워지기 전의 저장본에 `agent` 줄이 빠진다 (그 저장본으로 복원하면 에이전트가
+이어지지 않는다). `agent-state.tmux status` 의 `session-id` 줄이 지금 어느 쪽인지 보여 준다.
+
+### 빠른 길
+
+도구 호출마다 뜨는 훅의 비용은 그대로다: running 인 레코드에 `PostToolUse` 200번 평균이 고치기 전 7.8~7.9 ms, 뒤 7.9 ms 다
+(이 머신에서 번갈아 세 번. `env` 와 `printf` 를 띄우는 시간 포함). 상태가 바뀔 때의 `tmux set` 은 옵션 하나가 늘었지만 같은 호출 한 번이다.
+
 ## 후속 후보
 
 - tmux 가 받은 OSC 9;4 를 바깥 Ghostty 로도 넘기기(`terminal-features` 의 `progressbar`) — Ghostty 탭에도 진행 표시가 생긴다. 시험 안 함.
 - tmux-dev S·W 피커에 세션·윈도우별 상태 열.
+- 기다리기 (`wait`): 스크립트나 에이전트가 다른 에이전트의 상태를 기다리는 명령. 쓸 곳이 생기면 `tmux wait-for` 로 만든다 (폴링 없이).
+  격리한 tmux 3.8 에서 본 것 (2026-12-07): 훅의 `tmux set …` 에 `\; wait-for -S <채널>` 을 묶어도 걸리는 시간이 같다 (7.5 ms 대 7.2 ms),
+  신호 한 번에 기다리는 쪽이 모두 깬다, 기다리는 쪽이 없을 때 보낸 신호는 남아서 다음 `wait-for` 가 바로 돌아온다 (그래서 깬 뒤
+  패널 옵션을 다시 보고 아니면 다시 기다려야 한다).
 - 중단(공백)을 대화 기록으로 감지하는 감시자 — 내부 형식에 기대므로 보류.
