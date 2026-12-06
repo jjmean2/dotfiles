@@ -76,8 +76,7 @@ Claude Code 의 `WorktreeCreate` 훅은 `claude -w`, EnterWorktree, 백그라운
 띄우기(fresh), 그리고 이미 워크트리 안이면 대화만 비우고 지시서로 다시 시작하기(here). 모델이 방식을 정해 확인을 받는다.
 fork·fresh 는 tmux 안에서 부르면 그 워크트리의 윈도우를 `-d` 로 열고 거기서 세션을 띄우고(밖이면 `claude --bg`), 메인 세션은 남는다.
 move 는 모델이 `EnterWorktree` 에 그 워크트리 경로를 줘서 옮긴다 (패널의 현재 경로가 워크트리가 되므로 위 "윈도우는 패널의 경로로
-찾는다"가 그대로 적용된다). 워크트리 위치는 기본으로 handoff 자신의 XDG 디렉토리이고,
-tmux-dev 규칙으로 만들려면 `~/.config/worktree-handoff/config` 에 `create=tmux-dev`.
+찾는다"가 그대로 적용된다). 워크트리는 `wtr add` 가 확보한다 (자리는 `git config wtr.root`, 기본 `~/.local/share/wtr/worktrees`. dotfiles 저장소의 `docs/wtr.md`).
 창을 여는 것은 handoff 가 직접 한다 (`new-window -d -c <워크트리>`). tmux-dev 에는 창을 열고 명령까지 실행하는 비대화형 진입점이 없다.
 dotfiles 저장소의 `claude-plugins/jw/README.md` 참고 (이 파일은 홈에 배포되므로 상대 링크를 쓰지 않는다).
 
