@@ -154,7 +154,7 @@ chezmoi execute-template '{{ includeTemplate "enabled-features" . }}'   # 이 �
 chezmoi status        # 비어 있어야 정상
 exec $SHELL -l        # 새 셸 (PATH, LG_CONFIG_FILE 등)
 nvim                  # 첫 실행에서 lazy.nvim 이 LazyVim 과 플러그인의 최신 버전을, mason 이 LSP 서버와 포맷터를 받는다. :checkhealth
-tmux new -s test      # 상태바와 prefix G 팝업 확인
+tmux new -s test      # 상태바와 prefix G (lazygit floating pane) 확인
 ```
 
 ### 자주 하는 조정

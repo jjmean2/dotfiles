@@ -52,7 +52,7 @@ packages:
     tools:
       - bin: tmux
         mise: aqua:tmux/tmux-builds
-      # tmux-sessionizer(prefix S)와 셸 Ctrl-R/Ctrl-T 가 쓴다
+      # tmux-dev 의 피커(prefix S / W)와 셸 Ctrl-R/Ctrl-T 가 쓴다
       - bin: fzf
       - bin: rg
         mise: ripgrep
