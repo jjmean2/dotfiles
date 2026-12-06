@@ -573,8 +573,10 @@ gm_main() {
   local i=0 pshown="" at
   for ref in "${refs[@]}"; do
     at=$i; rsha=${shas[$i]}; i=$((i + 1))
-    # 금방 끝나는 실행에서는 깜빡이지 않게 1초가 지난 뒤부터 보인다. 결과 줄을 쓰기 전에 지운다
-    if [ -n "$MERGED_PROGRESS" ] && [ ${#refs[@]} -gt 1 ] && { [ -n "$force" ] || [ "$SECONDS" -ge 1 ]; }; then pshown=1; progress "checking $i/${#refs[@]} $ref"; fi
+    # 금방 끝나는 실행에서는 깜빡이지 않게 1초가 지난 뒤부터 보인다. 결과 줄을 쓰기 전에 지운다.
+    # SECONDS 는 지난 시간이 아니라 초 단위 시계의 차이다: 시작 직후에 초가 넘어가면 0.01초 만에도 1 이 된다
+    # (0.2초짜리 실행의 다섯에 한 번). 2 이상이어야 실제로 1초가 지난 것이다 (표시는 1~2초 사이에 뜬다)
+    if [ -n "$MERGED_PROGRESS" ] && [ ${#refs[@]} -gt 1 ] && { [ -n "$force" ] || [ "$SECONDS" -ge 2 ]; }; then pshown=1; progress "checking $i/${#refs[@]} $ref"; fi
     if [ -n "$explain" ]; then
       [ -z "$pshown" ] || progress_done
       if [ -n "$quiet" ]; then gm_explain "$ref" "$b" "$rsha" "$bsha" >/dev/null || rc=1

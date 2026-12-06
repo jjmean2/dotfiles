@@ -120,7 +120,8 @@ out=$(tty_out squashed)
 grep -qx '✓ squashed  merged into main  (squash: the whole diff matches [0-9a-f]* "squashed (#1)")' <<< "$out" \
   && ok "tty: one branch, squash shows the matching commit" || no "tty: one branch, squash shows the matching commit" "$out"
 out=$(tty_out open); grep -qx '✗ open  +1 commit(s) not in main' <<< "$out" && ok "tty: one branch, not merged" || no "tty: one branch, not merged" "$out"
-out=$(tty_out --all)
+# 표의 모양을 보는 것이라 진행 표시는 끈다 (느린 머신에서 실행이 길어지면 진행 줄이 섞인다. 진행 표시는 아래에서 따로 본다)
+out=$(GIT_MERGED_PROGRESS=0 tty_out --all)
 if grep -q '^base: main @ ' <<< "$out" && grep -qx '  ✓ merged   prmain    pr #11' <<< "$out" && grep -qx '  ✗ +1       open' <<< "$out" \
    && grep -qx '7 merged · 3 not merged' <<< "$out"; then ok "tty: --all is a table with a header and counts"; else no "tty: --all is a table with a header and counts" "$out"; fi
 
