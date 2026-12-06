@@ -582,7 +582,7 @@ submodule_losses() {  # $1 워크트리 경로
   if [ -d "$admin/modules" ]; then
     while IFS= read -r d; do
       d=${d%/HEAD}; [ -d "$d/objects" ] || continue   # logs/HEAD, refs/remotes/*/HEAD 는 저장소가 아니다
-      name=${d#"$admin/modules/"}; gitdirs+=("$d"); names+=("${name//\/modules\//\/}")   # 중첩: a/modules/b → a/b
+      name=${d#"$admin/modules/"}; gitdirs+=("$d"); names+=("${name//\/modules\///}")   # 중첩: a/modules/b → a/b (바꿀 글자를 \/ 로 쓰면 bash 3.2 는 \ 를 남긴다)
     done < <(find "$admin/modules" -type f -name HEAD 2>/dev/null)
   fi
   if [ -f "$wt/.gitmodules" ]; then
