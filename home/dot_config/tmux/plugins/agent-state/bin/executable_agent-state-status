@@ -1,0 +1,140 @@
+#!/bin/sh
+# 설치 점검: 훅 → 패널 옵션 → 어댑터 → 터미널로 이어지는 고리가 어디까지 이어져 있는지 한 화면에 낸다.
+# agent-state.tmux 의 `status` 하위 명령이 부른다 (tmux 안에서는 prefix : agent-status).
+#   agent-state.tmux status
+#
+# 읽기만 한다. 줄마다 앞에 판정이 붙는다:
+#   ok       이어져 있다
+#   missing  끊겼다 (고쳐야 표시가 나온다)
+#   warn     돌기는 하지만 일부가 빠진다
+#   info     참고 (없어도 되는 것, 판정할 수 없는 것)
+# 종료 코드: 0 missing·warn 이 없다 · 1 하나라도 있다
+#
+# Claude 플러그인의 설치 기록(~/.claude/plugins/installed_plugins.json)은 문서로 약속된 형식이 아니다. 읽지 못하면
+# "끊겼다" 가 아니라 info(모른다)로 낸다. jq 는 쓰지 않는다.
+set -u
+bad=0
+say() { printf '  %-8s %-12s %s\n' "$1" "$2" "$3"; case $1 in missing|warn) bad=1 ;; esac; }
+short() { case $1 in "${HOME-}"/*) printf '~%s' "${1#"$HOME"}" ;; *) printf '%s' "$1" ;; esac; }
+
+# ---------- Claude Code 플러그인 ----------
+echo "Claude Code plugin"
+cfg=${CLAUDE_CONFIG_DIR:-${HOME-}/.claude}
+reg=$cfg/plugins/installed_plugins.json
+root='' fresh=''
+if [ -r "$reg" ]; then
+  # "agent-state@<마켓>" 키 뒤에 처음 나오는 installPath. 한 줄로 붙은 JSON 도 읽게 { } , 에서 줄을 나눈다.
+  root=$(tr '{},' '\n\n\n' <"$reg" | awk '
+    /"agent-state@[^"]*"[ \t]*:/ { on = 1 }
+    on && /"installPath"[ \t]*:/ { sub(/^.*"installPath"[ \t]*:[ \t]*"/, ""); sub(/".*$/, ""); print; exit }')
+fi
+if [ -z "$root" ]; then
+  if [ -r "$reg" ]; then say missing installed "no agent-state entry in $(short "$reg")"
+  else say info installed "cannot read $(short "$reg")"; fi
+elif [ ! -r "$root/bin/agent-state" ]; then
+  say missing installed "$(short "$root") has no bin/agent-state"
+else
+  ver=$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$root/.claude-plugin/plugin.json" 2>/dev/null | head -1)
+  say ok installed "agent-state ${ver:-?}  $(short "$root")"
+  if [ -r "$root/hooks/hooks.json" ]; then say ok hooks "hooks/hooks.json"; else say missing hooks "no hooks/hooks.json in the installed copy"; fi
+  if grep -q '@agent_session' "$root/bin/agent-state" 2>/dev/null; then
+    fresh=1
+    say ok session-id "the installed hook writes @agent_session"
+  else
+    say warn session-id "the installed hook does not write @agent_session (needs 0.4.0 or later): resurrect cannot save agents"
+  fi
+fi
+set=$cfg/settings.json
+if [ -r "$set" ]; then
+  en=$(tr '{},' '\n\n\n' <"$set" | sed -n -E 's/.*"agent-state@[^"]*"[[:space:]]*:[[:space:]]*(true|false).*/\1/p' | head -1)
+  case $en in
+    true)  say ok enabled "$(short "$set")" ;;
+    false) say missing enabled "disabled in $(short "$set")" ;;
+    *)     say info enabled "not listed in $(short "$set") (may be set elsewhere)" ;;
+  esac
+else
+  say info enabled "cannot read $(short "$set")"
+fi
+
+# ---------- Cursor CLI ----------
+echo "Cursor CLI"
+cur=$(command -v agent 2>/dev/null) || cur=$(command -v cursor-agent 2>/dev/null) || cur=''
+[ -n "$cur" ] || for c in "${HOME-}/.local/bin/agent" "${HOME-}/.local/bin/cursor-agent"; do [ -x "$c" ] && { cur=$c; break; }; done
+if [ -n "$cur" ]; then say info agent "$(short "$cur")  (runs the Claude plugin's hooks)"; else say info agent "not found"; fi
+
+# ---------- tmux ----------
+echo "tmux"
+if ! ver=$(tmux display-message -p '#{version}' 2>/dev/null); then
+  say missing server "cannot reach a tmux server"
+  exit 1
+fi
+say ok server "tmux $ver"
+g() { tmux show-options -gqv "$1" 2>/dev/null; }
+if [ -n "$(g @agent_st)" ]; then
+  say ok adapter "loaded"
+elif [ "$(g @agent-state-enable)" = off ]; then
+  say missing adapter "turned off (agent-state.tmux on)"
+else
+  say missing adapter "not loaded (no run-shell line for agent-state.tmux in tmux.conf?)"
+fi
+slots=''
+for s in tab:@agent_badge right:@agent_summary pane:@agent_pane_badge; do
+  case $(g "@slot_${s%%:*}") in *"#{E:${s#*:}}"*) slots="$slots ${s%%:*}" ;; esac
+done
+case $slots in
+  ' tab right pane') say ok slots "tab right pane" ;;
+  '')                say warn slots "none registered (the status line has no @slot_* to draw into)" ;;
+  *)                 say warn slots "only$slots" ;;
+esac
+pt=$(g allow-passthrough); [ -n "$pt" ] || pt=$(tmux show-options -gwqv allow-passthrough 2>/dev/null)
+case $pt in
+  on|all) say ok passthrough "$pt  (desktop notifications reach the terminal)" ;;
+  *)      say warn passthrough "${pt:-off}  (tmux drops the desktop notifications: set -g allow-passthrough on)" ;;
+esac
+if [ -n "$(tmux display-message -p '#{pane_pb_state}' 2>/dev/null)" ]; then
+  say ok progress "#{pane_pb_state} is available (background sessions show up)"
+else
+  say info progress "this tmux has no #{pane_pb_state}: background sessions do not show up"
+fi
+
+# ---------- 지금 패널 ----------
+# 상태는 목록(ls)과 같은 식으로 읽는다: 패널 옵션이 있으면 그것(훅이 쓴 것), 없으면 진행 표시에서.
+#   session-id  훅이 쓴 상태는 있는데 대화 ID 가 없다 = @agent_session 을 쓰지 않던 판의 훅으로 떠 있는 세션
+#   dead-owner  주인 프로세스가 죽었는데 표시가 남았다
+#   no-hook     에이전트로 보이는 명령(@agent-state-agent-cmds)이 떠 있는데 상태가 없다 = 훅이 오지 않는다
+# 고치는 법: 떠 있는 세션의 PATH 에는 그 세션이 시작할 때의 사본이 있으므로 `agent-state gc` 라고만 적으면 옛 gc 가 돈다.
+# 설치된 새 사본을 경로로 부르게 적는다 (gc 는 tmux 안에서 불러야 패널을 만진다).
+echo "panes"
+re=$(g @agent_cmds)
+if [ -n "$fresh" ]; then
+  fix_s="written by an older hook. Inside tmux run: $(short "$root")/bin/agent-state gc  (or start a new agent session)"
+  fix_d="left over. Inside tmux run: $(short "$root")/bin/agent-state gc"
+else
+  fix_s="written by an older hook. Update the plugin, then start a new agent session inside tmux"
+  fix_d="left over. The next agent session to start clears them"
+fi
+out=$(tmux list-panes -a -F '#{pane_id}	#{?#{@agent_state},#{@agent_state},#{?#{E:@agent_st},#{E:@agent_st},-}}	#{?#{@agent_state},y,-}	#{?#{@agent_pid},#{@agent_pid},-}	#{?#{@agent_session},y,-}	#{?pane_current_command,#{pane_current_command},-}' 2>/dev/null |
+  while IFS='	' read -r pane state hook pid sess cmd; do
+    alive=y
+    # 패턴 앞의 ( 는 $( ) 안의 case 를 옛 bash(3.2, macOS 의 /bin/sh)가 읽게 하려는 것이다
+    case $pid in (-|*[!0-9]*) ;; (*) kill -0 "$pid" 2>/dev/null || alive=n ;; esac
+    printf '%s\t%s\t%s\t%s\t%s\t%s\n' "$pane" "$state" "$hook" "$alive" "$sess" "$cmd"
+  done | awk -F '\t' -v re="$re" -v fix_s="$fix_s" -v fix_d="$fix_d" '
+    $2 != "-" && $4 == "n" { stale = stale " " $1; next }
+    $2 != "-" { n++; c[$2]++; if ($3 == "y" && $5 == "-") nosess = nosess " " $1; next }
+    re != "" && $6 ~ re { unk = unk " " $1 }
+    END {
+      d = ""
+      split("waiting error done running idle", o, " ")
+      for (i = 1; i <= 5; i++) if (c[o[i]] > 0) d = d (d == "" ? "" : ", ") c[o[i]] " " o[i]
+      printf "ok\tagents\t%d%s\n", n, (d == "" ? "" : "  (" d ")")
+      if (nosess != "") printf "warn\tsession-id\t%s  (%s)\n", substr(nosess, 2), fix_s
+      if (stale != "")  printf "warn\tdead-owner\t%s  (%s)\n", substr(stale, 2), fix_d
+      if (unk != "")    printf "warn\tno-hook\t%s  (looks like an agent but no hook has arrived)\n", substr(unk, 2)
+    }')
+while IFS='	' read -r a b c; do
+  [ -z "$a" ] || say "$a" "$b" "$c"
+done <<EOF
+$out
+EOF
+exit "$bad"
