@@ -134,7 +134,9 @@ wtr [-C <디렉토리>] <명령> [옵션] [인자]
 - **출력은 세 가지**
   - 사람용: stdout 이 터미널일 때. 홈은 `~` 로 줄이고 색은 터미널에서만 쓴다 (`NO_COLOR` 를 따른다).
   - `--porcelain`: 탭으로 나눈 줄. stdout 이 터미널이 아니고 옵션이 없을 때도 이 형식이다 (`git-merged` 와 같은 규칙).
-    bash 호출자(피커, handoff)가 쓴다. 값 안의 탭과 줄바꿈은 공백으로 바꾼다.
+    bash 호출자(피커, handoff)가 쓴다. 값 안의 탭과 줄바꿈은 공백으로 바꾸고, **빈 칸은 `-` 로 쓴다**.
+    탭은 셸의 공백 구분자라 `IFS=$'\t' read` 가 이어진 탭을 하나로 합쳐 뒤 칸이 밀리기 때문이다
+    (`cut`·`awk` 로는 드러나지 않는다). `키<탭>값` 줄을 내는 명령은 값이 없는 키를 내지 않는다.
   - `--json`: 객체 하나. 에이전트가 쓴다. 키는 snake_case, 계산하지 않은 값은 키를 빼지 않고 `null`.
     경로는 절대 경로, 시각은 epoch 초.
 - **종료 코드**: 0 성공 · 1 없음, 또는 막혀서 아무것도 안 함 · 2 잘못된 사용이나 실패 · 130 고르기 취소.
@@ -172,32 +174,32 @@ porcelain: 항목마다 한 줄, 칸 12개.
 | # | 칸 | 값 |
 |---|---|---|
 | 1 | kind | `main` `linked` `branch` `remote` |
-| 2 | path | 없으면 빈 칸 |
-| 3 | branch | detached 면 빈 칸 |
+| 2 | path | 없으면 `-` |
+| 3 | branch | detached 면 `-` |
 | 4 | head | SHA |
-| 5 | flags | `current` `detached` `locked` `missing` 을 쉼표로 |
+| 5 | flags | `current` `detached` `locked` `missing` 을 쉼표로. 없으면 `-` |
 | 6 | managed | `1` / `0` |
 | 7 | commit_time | epoch 초 |
-| 8 | dirty | 수, 판정 못 하면 `?`, 계산 안 했거나 워크트리가 아니면 빈 칸 |
-| 9 | state | `merged:<방법>` (PR 이면 `merged:pr:#<번호>`) · `new` · `+<N>` · 빈 칸 |
-| 10 | upstream | `=` · `+<a>-<b>` · `gone` · 빈 칸 |
-| 11 | remote_ref | remote 일 때만 |
-| 12 | subject | |
+| 8 | dirty | 수, 판정 못 하면 `?`, 계산 안 했거나 워크트리가 아니면 `-` |
+| 9 | state | `merged:<방법>` (PR 이면 `merged:pr:#<번호>`) · `new` · `+<N>` · `-` |
+| 10 | upstream | `=` · `+<a>-<b>` · `gone` · `-` |
+| 11 | remote_ref | remote 일 때만. 아니면 `-` |
+| 12 | subject | 비면 `-` |
 
 사람용 (`wtr ls -a --status`):
 
 ```
   BRANCH        STATE          DIRTY  AGE  PATH
-* main                                2h   ~/dev/jwlee/dotfiles
-> tmux-tidy     +1                 3  10m  ~/dev/jwlee/dotfiles/.claude/worktrees/tmux-tidy
-  feat/wtr      merged squash         3d   ~/.local/share/wtr/worktrees/dotfiles/feat-wtr
-  old/exp       +4 missing            2w   ~/.local/share/wtr/worktrees/dotfiles/old-exp
-  fix/typo      merged                5d   (branch)
-  feat/remote                         1d   (origin/feat/remote)
+ * main                               2h   ~/dev/jwlee/dotfiles
+>  tmux-tidy    +1                 3  10m  ~/dev/jwlee/dotfiles/.claude/worktrees/tmux-tidy
+   feat/wtr     merged squash         3d   ~/.local/share/wtr/worktrees/dotfiles/feat-wtr
+   old/exp      +4 missing            2w   ~/.local/share/wtr/worktrees/dotfiles/old-exp
+   fix/typo     merged                5d   (branch)
+   feat/remote                        1d   (origin/feat/remote)
 base: origin/main
 ```
 
-`*` 는 메인, `>` 는 지금 있는 워크트리. `--status` 가 없으면 STATE·DIRTY 칸과 마지막 줄이 없다. merged 는 초록,
+앞의 두 칸은 표시다: 첫 칸의 `>` 는 지금 있는 워크트리, 둘째 칸의 `*` 는 메인 (메인에 있으면 `>*`). `--status` 가 없으면 STATE·DIRTY 칸과 마지막 줄이 없다. merged 는 초록,
 dirty·missing·판정 못 함(`?`)은 노랑, merged 인 행은 흐리게.
 
 ### `wtr path [-i] [검색어…]`
@@ -223,7 +225,9 @@ dirty·missing·판정 못 함(`?`)은 노랑, merged 인 행은 흐리게.
   PR 을 쌓으면 아래 브랜치가 이렇게 된다. 그런 브랜치로 새 워크트리를 만들면 스택 워크트리에서 체크아웃할 수 없고
   `git rebase --update-refs` 도 그 브랜치를 옮기지 않으므로, "그 브랜치를 품은 워크트리" 를 고칠 곳으로 본다.
   기본 브랜치가 체크아웃된 워크트리는 치지 않는다. 여럿이면 지금 있는 워크트리를, 아니면 커밋 차이가 가장 적은 것을 고른다.
-  로컬 브랜치 끝으로 먼저 보고, 없으면 `--tip` 으로 준 커밋으로 본다.
+  로컬 브랜치 끝으로 먼저 보고, 없으면 `--tip` 으로 준 커밋으로 본다. 그 커밋이 베이스 브랜치에 이미 들어 있으면 스택으로
+  치지 않는다 (갓 만든 브랜치나 fast-forward 로 머지된 브랜치는 베이스에서 가른 워크트리가 모두 품는다).
+  베이스 브랜치를 정하지 못한 저장소(main·master·origin/HEAD 가 없다)에서는 이 검사를 하지 않는다.
 - `none`: 둘 다 없다.
 - 종료 코드: 답했으면 0 (`none` 도 답이다).
 
@@ -307,7 +311,7 @@ feat/wtr  ~/.local/share/wtr/worktrees/dotfiles/feat-wtr
 이 저장소에서 `wtr` 가 쓰는 값과 그 출처.
 
 ```ts
-type Setting = { value: string | null; source: "repo" | "global" | "default" }
+type Setting = { value: string | null; source: "repo" | "global" | "default" | "env" }   // env 는 WTR_ROOT
 {
   main: string; here: string | null; name: string; base: string; root: string   // root 는 이 저장소의 워크트리가 모이는 디렉토리
   settings: { root: Setting; location: Setting; name: Setting; setup: Setting }
@@ -440,7 +444,7 @@ blocked  exp/ui     dirty: 2 uncommitted changes · --force
 `cd` 까지 하는 셸 함수(기본 이름 `wcd`)와 Tab 완성의 정의를 출력한다. 쓰는 쪽이 `eval "$(wtr init zsh)"` 한다.
 
 - `wcd foo` = `cd "$(wtr path -i foo)"`, `wcd -m` = `cd "$(wtr main)"`, `wcd` = 전체에서 고르기.
-- 완성 후보는 `wtr ls --porcelain` 의 3번 칸(브랜치)에서 뽑는다. 브랜치가 비었거나 5번 칸에 `missing` 이 있는 줄은 뺀다.
+- 완성 후보는 `wtr ls --porcelain` 의 3번 칸(브랜치)에서 뽑는다. 브랜치가 없거나(`-`) 5번 칸에 `missing` 이 있는 줄은 뺀다.
 
 ## git-shelf
 
@@ -504,6 +508,8 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | `wtr.setup` | 없음 | 새 워크트리 안에서 한 번 돌릴 셸 명령 |
 
 - 예전 키(`tmux-dev.worktree.*`, `~/.config/worktree-handoff/config`)는 읽지 않는다. 남아 있으면 `wtr info` 가 한 줄로 알린다.
+- 위치 설정이 틀렸을 때(모르는 `wtr.location`, 상대 경로 `wtr.root`): 만들기와 `info` 는 2 로 끝나고, 읽기(`ls`, `find`)는
+  stderr 에 알린 뒤 답한다. 그때 `managed` 는 모두 거짓이고 `find` 는 만들 자리(`create.path`)를 내지 않는다.
 - 이미 있는 워크트리는 옮기지 않는다. 읽기가 위치와 무관하므로 옮길 이유가 없다.
 - 환경 변수 `WTR_ROOT`, `WTR_CACHE` 는 테스트용으로 위 값을 덮는다.
 
@@ -527,6 +533,7 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 | detached 워크트리 | tmux-dev 는 보여 줌, `wtp` 는 뺌 | `ls` 는 보여 주고 `path` 는 뺀다 |
 | 같은 이름의 다른 저장소 | tmux-dev 는 검사 후 `name` 설정을 안내, `branch-worktree` 는 중단 | tmux-dev 방식 |
 | 스택의 아래 브랜치 | `branch-worktree` 만 처리 | `find`·`add` 가 늘 본다 |
+| 베이스에 이미 든 브랜치(갓 만든 것 등) | `branch-worktree` 는 다른 워크트리가 품으면 stack 으로 봄 | 스택으로 치지 않는다 |
 | `sibling` 위치, setup 명령 | tmux-dev 만 | 둔다 |
 | 만들기 전 y/N 질문 | tmux-dev 의 셸 호출 | 묻지 않는다. `--dry-run` 으로 미리 본다 |
 | 머지 안 된 브랜치의 정리 | 피커는 안전한 행을 위에 두고 고르게 함, 훅은 남김 | 기본은 남기고, `--delete-branch` 로 지운다 |
@@ -546,7 +553,7 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 
 | 조각 | 내용 | 상태 |
 |---|---|---|
-| 1 | 싼 읽기: `ls` `path` `find` `owner` `main` `info` `init`, 세 출력 형식 | |
+| 1 | 싼 읽기: `ls` `path` `find` `owner` `main` `info` `init`, 세 출력 형식 | 됨 |
 | 2 | `--status`, `wtr status` (`git merged --all --porcelain` 을 부른다) | |
 | 3 | `wtp` 를 걷어 낸다 (`rc.d/wtp.sh`, `.chezmoiremove`) | |
 | 4 | `git-shelf` | |

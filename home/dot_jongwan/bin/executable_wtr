@@ -1,0 +1,800 @@
+#!/usr/bin/env bash
+# wtr: git 워크트리를 찾고, 만들고, 정리한다. 명세는 저장소의 docs/wtr.md (이 파일은 그 문서를 따른다).
+#
+#   wtr ls [-a] [--missing] [--managed] [검색어…]   워크트리 목록 (-a: 워크트리 없는 브랜치·원격 브랜치도)
+#   wtr path [-i] [검색어…]                         검색어에 맞는 워크트리의 경로 (-i: 여럿이면 하나를 고른다)
+#   wtr find [--tip <커밋>] <브랜치>                이 브랜치를 고칠 곳: self | stack | none
+#   wtr owner [<디렉토리>…]                         그 디렉토리를 담는 가장 깊은 워크트리
+#   wtr main                                        메인 체크아웃의 경로
+#   wtr info                                        이 저장소에서 쓰는 값과 그 출처
+#   wtr init <zsh|bash> [--cmd <이름>]              cd 까지 하는 셸 함수(wcd)와 Tab 완성의 정의를 출력한다
+#   모든 명령 앞에: -C <디렉토리>.   읽기 명령에: --porcelain | --json
+#
+# 출력: 터미널이면 사람용, --porcelain 이거나 터미널이 아니면 탭으로 나눈 줄, --json 이면 객체 하나.
+# porcelain 의 빈 칸은 - 로 쓴다: 탭은 셸의 공백 구분자라 `IFS=$'\t' read` 가 이어진 탭을 하나로 합쳐 뒤 칸이 밀린다.
+# 종료 코드: 0 성공 · 1 없음 · 2 잘못된 사용이나 실패 · 130 고르기 취소. 데이터는 stdout, 알림은 stderr.
+#
+# 읽기는 어디에 있는 워크트리든 같게 동작한다. 자료는 `git worktree list --porcelain -z` 에서 온다 (메인이 늘 맨 앞).
+# 위치 규칙(wtr.root, wtr.location, wtr.name)은 wtr 가 만들 때의 자리만 정한다. 설정은 git config [--global] wtr.<키>.
+# tmux 와 에이전트는 모른다. bash 3.2 에서 돈다 (macOS 의 /bin/bash): 연관 배열·mapfile·${x,,} 를 쓰지 않는다.
+set -euo pipefail
+
+readonly PROG=wtr
+readonly US=$'\037' TAB=$'\t' NL=$'\n'
+# 읽기만 하는 git 이 index.lock 을 쥐지 않게 한다 (git status 가 stat 캐시를 다시 쓰느라 락을 잡는다)
+export GIT_OPTIONAL_LOCKS=0
+# bash 5.2 부터 ${x//a/b} 의 b 에서 & 와 \ 가 특별해졌다. 끄면 예전처럼 글자 그대로다 (json_str 이 \ 를 바꿔 넣는다)
+shopt -u patsub_replacement 2>/dev/null || true
+
+die() { printf '%s: %s\n' "$PROG" "$1" >&2; exit "${2:-2}"; }
+note() { printf '%s: %s\n' "$PROG" "$1" >&2; }
+usage() { sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; }
+
+# --- 출력 형식 ---------------------------------------------------------------------
+FMT=""   # human | porcelain | json. 명령이 인자를 읽은 뒤 fmt_resolve 로 정한다
+fmt_resolve() {
+  [ -n "$FMT" ] && return 0
+  if [ -t 1 ]; then FMT=human; else FMT=porcelain; fi
+}
+# 색은 사람용 출력에서만 (NO_COLOR 를 따른다)
+# shellcheck disable=SC2034  # C_G 는 상태 칸(--status)이 쓴다
+C_B="" C_D="" C_G="" C_Y="" C_R=""
+colors() {
+  [ "$FMT" = human ] && [ -z "${NO_COLOR:-}" ] || return 0
+  C_B=$'\033[1m'; C_D=$'\033[2m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_R=$'\033[0m'
+}
+abbrev_home() {  # $1 경로 → AH (홈은 ~ 로)
+  case $1 in "$HOME") AH='~' ;; "$HOME"/*) AH="~${1#"$HOME"}" ;; *) AH=$1 ;; esac
+}
+# 값을 JSON 문자열로 → JS. jq 없이 쓴다. 역슬래시·따옴표는 변수로 바꾼다 (치환문 안의 \ 는 bash 버전마다 뜻이 다르다)
+json_str() {
+  local s=$1 bs='\' dq='"'
+  s=${s//"$bs"/$bs$bs}; s=${s//"$dq"/$bs$dq}
+  s=${s//"$TAB"/${bs}t}; s=${s//"$NL"/${bs}n}; s=${s//$'\r'/${bs}r}
+  s=${s//[[:cntrl:]]/}
+  JS="\"$s\""
+}
+json_opt() { if [ -n "$1" ]; then json_str "$1"; else JS=null; fi; }   # 빈 값은 null
+json_bool() { if [ "$1" = 1 ]; then JS=true; else JS=false; fi; }
+# porcelain 칸에 넣을 값 → CF: 탭·줄바꿈은 공백으로, 빈 값은 - 로 (빈 칸이 있으면 IFS=탭 read 에서 뒤 칸이 밀린다)
+clean_field() { CF=${1//"$TAB"/ }; CF=${CF//"$NL"/ }; [ -n "$CF" ] || CF=-; }
+# 칸들을 탭으로 이어 한 줄로 낸다
+prow() {
+  local out="" sep="" a
+  for a in "$@"; do clean_field "$a"; out+="$sep$CF"; sep=$TAB; done
+  printf '%s\n' "$out"
+}
+
+# --- 저장소 ------------------------------------------------------------------------
+# 워크트리 목록 → W_PATH W_BRANCH W_HEAD W_FLAGS (같은 인덱스. 0 이 메인). 브랜치는 detached 면 빈 값.
+# 플래그는 쉼표로 이은 detached · locked · missing. 정리 중이라 휴지통(.trash/)에 있는 것은 없는 것으로 친다.
+MAIN="" HERE="" COMMON=""
+W_PATH=() W_BRANCH=() W_HEAD=() W_FLAGS=()
+repo_load() {
+  COMMON=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || die "not in a git repository"
+  HERE=$(git rev-parse --show-toplevel 2>/dev/null || true)
+  local line path="" head="" branch="" flags="" bare="" first=1
+  W_PATH=(); W_BRANCH=(); W_HEAD=(); W_FLAGS=()
+  while IFS= read -r -d '' line; do
+    case $line in
+      'worktree '*) path=${line#worktree } ;;
+      'HEAD '*) head=${line#HEAD } ;;
+      'branch refs/heads/'*) branch=${line#branch refs/heads/} ;;
+      bare) [ "$first" = 1 ] && bare=1 ;;
+      detached) flags="$flags,detached" ;;
+      locked*) flags="$flags,locked" ;;
+      prunable*) flags="$flags,missing" ;;
+      '')
+        if [ -n "$path" ]; then
+          case $path in
+            */.trash/*) ;;
+            *)
+              case ",$flags," in *,missing,*) ;; *) [ -d "$path" ] || flags="$flags,missing" ;; esac
+              W_PATH+=("$path"); W_BRANCH+=("$branch"); W_HEAD+=("$head"); W_FLAGS+=("${flags#,}") ;;
+          esac
+        fi
+        path="" head="" branch="" flags="" first=0 ;;
+    esac
+  done < <(git worktree list --porcelain -z)
+  [ -z "$bare" ] || die "bare repositories are not supported"
+  [ ${#W_PATH[@]} -gt 0 ] || die "no worktree found"
+  MAIN=${W_PATH[0]}
+}
+has_flag() { case ",$1," in *",$2,"*) return 0 ;; esac; return 1; }   # $1 플래그들 $2 찾을 것
+
+# --- 설정 --------------------------------------------------------------------------
+# wtr.* 설정을 한 번에 읽는다 → CFG_K CFG_V CFG_S (같은 인덱스. 같은 키가 여럿이면 뒤의 것이 이긴다: git 은 전역 → 저장소 순으로 낸다).
+# 출처는 repo | global. git 2.26 미만이면 --show-scope 가 없어 모두 global 로 적는다
+CFG_K=() CFG_V=() CFG_S=()
+conf_load() {
+  local out rc=0 scope rest k v
+  CFG_K=(); CFG_V=(); CFG_S=()
+  out=$(git config --show-scope --get-regexp '^wtr[.]' 2>/dev/null) || rc=$?
+  if [ "$rc" != 0 ] && [ "$rc" != 1 ]; then   # 1 은 "그런 키가 없다". 그 밖은 옵션을 모르는 옛 git
+    out=$(git config --get-regexp '^wtr[.]' 2>/dev/null | sed "s/^/global$TAB/") || true
+  fi
+  [ -n "$out" ] || return 0
+  while IFS=$TAB read -r scope rest; do
+    [ -n "$rest" ] || continue
+    k=${rest%% *}; v=""; [ "$rest" = "$k" ] || v=${rest#* }
+    case $scope in local|worktree) scope=repo ;; *) scope=global ;; esac
+    CFG_K+=("${k#wtr.}"); CFG_V+=("$v"); CFG_S+=("$scope")
+  done <<< "$out"
+}
+# 값과 출처 → CONF_V CONF_S (repo | global | default)
+CONF_V="" CONF_S=""
+conf_get() {
+  local i
+  CONF_V=""; CONF_S=default
+  for i in ${CFG_K[@]+"${!CFG_K[@]}"}; do
+    [ "${CFG_K[$i]}" = "$1" ] || continue
+    CONF_V=${CFG_V[$i]}; CONF_S=${CFG_S[$i]}
+  done
+}
+expand_home() { case $1 in "~") EH=$HOME ;; "~/"*) EH="$HOME/${1#\~/}" ;; *) EH=$1 ;; esac; }
+# 이 저장소의 설정 → S_ROOT S_LOCATION S_NAME S_SETUP (값) 와 S_*_SRC (출처), PDIR (이 저장소의 워크트리가 모이는 디렉토리)
+# $1 = lenient 면 잘못된 설정으로 죽지 않는다: 알리고 PDIR 을 비운다 (읽기는 위치 설정이 틀려도 답해야 한다.
+# managed 는 모두 0 이 되고 find 는 만들 자리를 내지 않는다)
+settings_fail() {
+  [ "$1" = lenient ] || die "$2"
+  note "$2 (ignored for this read)"; PDIR=""
+}
+settings_load() {
+  local mode=${1:-strict}
+  conf_load
+  conf_get root; S_ROOT=$CONF_V; S_ROOT_SRC=$CONF_S
+  if [ -n "${WTR_ROOT:-}" ]; then S_ROOT=$WTR_ROOT; S_ROOT_SRC="env"; fi
+  [ -n "$S_ROOT" ] || S_ROOT=${XDG_DATA_HOME:-$HOME/.local/share}/wtr/worktrees
+  expand_home "$S_ROOT"; S_ROOT=$EH
+  case $S_ROOT in /*) ;; *) settings_fail "$mode" "wtr.root must be an absolute path or start with ~: $S_ROOT"; return 0 ;; esac
+  conf_get location; S_LOCATION=${CONF_V:-central}; S_LOCATION_SRC=$CONF_S
+  conf_get name; S_NAME=${CONF_V:-${MAIN##*/}}; S_NAME_SRC=$CONF_S
+  conf_get setup; S_SETUP=$CONF_V; S_SETUP_SRC=$CONF_S
+  case $S_LOCATION in
+    central) PDIR=$S_ROOT/$S_NAME ;;
+    sibling) PDIR=${MAIN%/*}/$S_NAME.worktrees ;;
+    *) settings_fail "$mode" "unknown wtr.location '$S_LOCATION' (central, sibling)" ;;
+  esac
+}
+wt_path_for() { [ -z "$PDIR" ] || printf '%s/%s' "$PDIR" "${1//\//-}"; }   # 브랜치 → 새 워크트리가 놓일 경로
+# 새 브랜치의 베이스: origin/HEAD 가 가리키는 브랜치의 로컬 사본 → main → master → HEAD
+default_base() {
+  local b
+  b=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null) && b=${b#origin/} &&
+    git show-ref --verify --quiet "refs/heads/$b" && { printf '%s' "$b"; return; }
+  for b in main master; do git show-ref --verify --quiet "refs/heads/$b" && { printf '%s' "$b"; return; }; done
+  printf HEAD
+}
+# 기본 브랜치인가: main · master, 그리고 원격들의 HEAD 가 가리키는 브랜치
+is_default_branch() {
+  case $1 in main|master) return 0 ;; esac
+  local r
+  for r in $(git for-each-ref --format='%(symref:short)' 'refs/remotes/*/HEAD' 2>/dev/null); do
+    [ "${r#*/}" != "$1" ] || return 0
+  done
+  return 1
+}
+
+# --- 항목 --------------------------------------------------------------------------
+# 항목 표 E_* (같은 인덱스). 종류 main | linked | branch | remote. 순서: 메인 → 워크트리(최근 커밋 순) → 브랜치 → 원격.
+# 상태 칸(E_DIRTY E_STATE E_UP)은 --status 일 때만 채운다.
+E_KIND=() E_PATH=() E_BRANCH=() E_HEAD=() E_TIME=() E_SUBJ=() E_FLAGS=() E_MANAGED=() E_REMOTE=()
+E_DIRTY=() E_STATE=() E_UP=()
+entry_add() {  # 종류 경로 브랜치 head 시각 제목 플래그 원격ref
+  local managed=0 flags=$7
+  if [ -n "$2" ]; then
+    [ -z "$PDIR" ] || case $2 in "$PDIR"/*) managed=1 ;; esac
+    [ "$2" != "$HERE" ] || flags="current${flags:+,$flags}"
+  fi
+  E_KIND+=("$1"); E_PATH+=("$2"); E_BRANCH+=("$3"); E_HEAD+=("$4"); E_TIME+=("${5:-0}"); E_SUBJ+=("$6")
+  E_FLAGS+=("$flags"); E_MANAGED+=("$managed"); E_REMOTE+=("$8")
+  E_DIRTY+=(""); E_STATE+=(""); E_UP+=("")
+}
+# $1 = all 이면 워크트리 없는 브랜치와 원격에만 있는 브랜치까지
+entries_load() {
+  local all=${1:-} name sha ts wt subj i
+  # 브랜치 표. 워크트리에 체크아웃된 것(몇 개)만 따로 두어 워크트리마다 전체 브랜치를 훑지 않는다
+  local -a cn=() cs=() ct=() cj=()   # 체크아웃된 브랜치: 이름 · 커밋 · 시각 · 제목
+  local -a bn=() bs=() bt=() bj=()   # 워크트리 없는 브랜치
+  local locals=""
+  # -a 가 아니면 워크트리에 체크아웃된 브랜치만 묻는다 (브랜치가 천 개여도 워크트리 수만큼만 읽는다. Tab 완성이 이 길이다).
+  # for-each-ref 의 패턴은 "그 이름, 또는 그 이름 아래" 라 feat 를 주면 feat/x 도 나오지만 워크트리가 없는 것은 아래에서 버린다
+  local -a pat=(refs/heads)
+  if [ -z "$all" ]; then
+    pat=()
+    for i in "${!W_PATH[@]}"; do [ -z "${W_BRANCH[$i]}" ] || pat+=("refs/heads/${W_BRANCH[$i]}"); done
+  fi
+  [ ${#pat[@]} -gt 0 ] && while IFS=$US read -r name sha ts wt subj; do
+    [ -n "$name" ] || continue
+    locals+=$name$NL
+    if [ -n "$wt" ]; then cn+=("$name"); cs+=("$sha"); ct+=("$ts"); cj+=("$subj")
+    elif [ -n "$all" ]; then bn+=("$name"); bs+=("$sha"); bt+=("$ts"); bj+=("$subj"); fi
+  done < <(git for-each-ref "${pat[@]}" --sort=-committerdate \
+             --format='%(refname:short)%1f%(objectname)%1f%(committerdate:unix)%1f%(worktreepath)%1f%(subject)')
+  # 워크트리마다 시각·제목: 브랜치가 있으면 위 표에서, detached 면 git show 한 번으로 모아서
+  local -a wtime=() wsubj=() dsha=()
+  local j
+  for i in "${!W_PATH[@]}"; do
+    wtime+=(0); wsubj+=("")
+    if [ -n "${W_BRANCH[$i]}" ]; then
+      for j in ${cn[@]+"${!cn[@]}"}; do
+        [ "${cn[$j]}" = "${W_BRANCH[$i]}" ] || continue
+        wtime[$i]=${ct[$j]}; wsubj[$i]=${cj[$j]}; break
+      done
+    elif [ -n "${W_HEAD[$i]}" ]; then dsha+=("${W_HEAD[$i]}"); fi
+  done
+  if [ ${#dsha[@]} -gt 0 ]; then
+    while IFS=$US read -r sha ts subj; do
+      for i in "${!W_PATH[@]}"; do
+        [ -z "${W_BRANCH[$i]}" ] && [ "${W_HEAD[$i]}" = "$sha" ] && { wtime[$i]=$ts; wsubj[$i]=$subj; }
+      done
+    done < <(git show -s --format='%H%x1f%ct%x1f%s' "${dsha[@]}" 2>/dev/null || true)
+  fi
+  E_KIND=(); E_PATH=(); E_BRANCH=(); E_HEAD=(); E_TIME=(); E_SUBJ=(); E_FLAGS=(); E_MANAGED=(); E_REMOTE=()
+  E_DIRTY=(); E_STATE=(); E_UP=()
+  entry_add main "${W_PATH[0]}" "${W_BRANCH[0]}" "${W_HEAD[0]}" "${wtime[0]}" "${wsubj[0]}" "${W_FLAGS[0]}" ""
+  if [ ${#W_PATH[@]} -gt 1 ]; then
+    while IFS=$TAB read -r ts i; do
+      entry_add linked "${W_PATH[$i]}" "${W_BRANCH[$i]}" "${W_HEAD[$i]}" "${wtime[$i]}" "${wsubj[$i]}" "${W_FLAGS[$i]}" ""
+    done < <(for i in "${!W_PATH[@]}"; do [ "$i" = 0 ] || printf '%s\t%s\n' "${wtime[$i]}" "$i"; done | sort -s -t "$TAB" -k1,1nr)
+  fi
+  [ -n "$all" ] || return 0
+  for i in ${bn[@]+"${!bn[@]}"}; do
+    entry_add branch "" "${bn[$i]}" "${bs[$i]}" "${bt[$i]}" "${bj[$i]}" "" ""
+  done
+  # 원격에만 있는 브랜치: 같은 이름의 로컬 브랜치가 있으면 그쪽 항목이 대표한다. <원격>/HEAD 는 브랜치가 아니다
+  while IFS=$US read -r name sha ts subj; do
+    [ -n "$name" ] || continue
+    name=${name#refs/remotes/}
+    entry_add remote "" "${name#*/}" "$sha" "$ts" "$subj" "" "$name"
+  done < <(git for-each-ref refs/remotes --sort=-committerdate --format='%(refname)%1f%(objectname)%1f%(committerdate:unix)%1f%(subject)' |
+             awk -F"$US" 'NR == FNR { if ($0 != "") have[$0] = 1; next }
+                          $1 ~ /\/HEAD$/ { next }
+                          { n = $1; sub(/^refs\/remotes\/[^\/]*\//, "", n); if (!(n in have)) print }
+                         ' <(printf '%s' "$locals") -)
+}
+
+# --- 검색 --------------------------------------------------------------------------
+# 검색어(TERMS)가 "브랜치 이름 + 디렉토리 이름" 에 모두 들어 있나. 대문자가 하나라도 있으면 대소문자를 가린다.
+# 프로세스를 띄우지 않는다 (nocasematch): 항목 수만큼 불린다
+TERMS=()
+Q_CASE=0
+query_set() {  # $@ 검색어
+  local t
+  TERMS=("$@"); Q_CASE=0
+  for t in ${TERMS[@]+"${TERMS[@]}"}; do [[ $t == *[[:upper:]]* ]] && Q_CASE=1; done
+  return 0
+}
+query_match() {  # $1 브랜치 $2 경로(없을 수 있다)
+  [ ${#TERMS[@]} -gt 0 ] || return 0
+  local hay=$1 t ok=0
+  [ -z "$2" ] || hay="$hay ${2##*/}"
+  [ "$Q_CASE" = 1 ] || shopt -s nocasematch
+  for t in "${TERMS[@]}"; do
+    [[ $hay == *"$t"* ]] || { ok=1; break; }
+  done
+  shopt -u nocasematch
+  return $ok
+}
+query_exact() {  # $1 브랜치: 검색어 하나가 브랜치 이름과 똑같은가 (smart-case 로)
+  [ ${#TERMS[@]} -eq 1 ] || return 1
+  local ok=1
+  [ "$Q_CASE" = 1 ] || shopt -s nocasematch
+  [[ $1 == "${TERMS[0]}" ]] && ok=0
+  shopt -u nocasematch
+  return $ok
+}
+
+# --- ls ----------------------------------------------------------------------------
+age_of() {  # $1 epoch → AGE
+  local d=$((NOW - $1))
+  if [ "$1" -le 0 ]; then AGE=""
+  elif [ "$d" -lt 60 ]; then AGE="${d}s"
+  elif [ "$d" -lt 3600 ]; then AGE="$((d / 60))m"
+  elif [ "$d" -lt 86400 ]; then AGE="$((d / 3600))h"
+  elif [ "$d" -lt 1209600 ]; then AGE="$((d / 86400))d"
+  elif [ "$d" -lt 5184000 ]; then AGE="$((d / 604800))w"
+  elif [ "$d" -lt 31536000 ]; then AGE="$((d / 2592000))mo"
+  else AGE="$((d / 31536000))y"; fi
+}
+entry_json() {  # $1 인덱스 → EJ (Entry 객체)
+  local i=$1 f=${E_FLAGS[$1]} o
+  json_str "${E_KIND[$i]}"; o="{\"kind\":$JS"
+  json_opt "${E_BRANCH[$i]}"; o+=",\"branch\":$JS"
+  json_opt "${E_PATH[$i]}"; o+=",\"path\":$JS"
+  json_opt "${E_REMOTE[$i]}"; o+=",\"remote_ref\":$JS"
+  json_str "${E_HEAD[$i]}"; o+=",\"head\":$JS"
+  o+=",\"commit_time\":${E_TIME[$i]:-0}"
+  json_str "${E_SUBJ[$i]}"; o+=",\"subject\":$JS"
+  local k
+  for k in current managed detached locked missing; do
+    if [ "$k" = managed ]; then json_bool "${E_MANAGED[$i]}"
+    elif has_flag "$f" "$k"; then JS=true; else JS=false; fi
+    o+=",\"$k\":$JS"
+  done
+  EJ="$o,\"status\":null}"
+}
+cmd_ls() {
+  local all="" only_missing="" only_managed="" i
+  local -a terms=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -a|--all) all=all ;;
+      --missing) only_missing=1 ;;
+      --managed) only_managed=1 ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; terms+=("$@"); break ;;
+      -*) die "ls: unknown option: $1" ;;
+      *) terms+=("$1") ;;
+    esac
+    shift
+  done
+  fmt_resolve; colors
+  repo_load; settings_load lenient
+  entries_load "$all"
+  query_set ${terms[@]+"${terms[@]}"}
+  local -a show=()
+  for i in "${!E_KIND[@]}"; do
+    [ -z "$only_missing" ] || has_flag "${E_FLAGS[$i]}" missing || continue
+    [ -z "$only_managed" ] || [ "${E_MANAGED[$i]}" = 1 ] || continue
+    query_match "${E_BRANCH[$i]}" "${E_PATH[$i]}" || continue
+    show+=("$i")
+  done
+  case $FMT in
+    json)
+      local sep=""
+      json_str "$MAIN"; printf '{"main":%s,"base":null,"entries":[' "$JS"
+      for i in ${show[@]+"${show[@]}"}; do entry_json "$i"; printf '%s%s' "$sep" "$EJ"; sep=,; done
+      printf ']}\n' ;;
+    porcelain)
+      for i in ${show[@]+"${show[@]}"}; do
+        prow "${E_KIND[$i]}" "${E_PATH[$i]}" "${E_BRANCH[$i]}" "${E_HEAD[$i]}" "${E_FLAGS[$i]}" "${E_MANAGED[$i]}" "${E_TIME[$i]}" \
+          "${E_DIRTY[$i]}" "${E_STATE[$i]}" "${E_UP[$i]}" "${E_REMOTE[$i]}" "${E_SUBJ[$i]}"
+      done ;;
+    human)
+      [ ${#show[@]} -gt 0 ] || { note "no worktree matches"; return 0; }
+      local w=6 name where mark tags f
+      NOW=$(date +%s)
+      for i in "${show[@]}"; do
+        name=${E_BRANCH[$i]:-"(detached ${E_HEAD[$i]:0:7})"}
+        [ ${#name} -le "$w" ] || w=${#name}
+      done
+      [ "$w" -le 40 ] || w=40
+      printf '%s   %-*s  %-4s %s%s\n' "$C_D" "$w" BRANCH AGE PATH "$C_R"
+      for i in "${show[@]}"; do
+        f=${E_FLAGS[$i]}
+        name=${E_BRANCH[$i]:-"(detached ${E_HEAD[$i]:0:7})"}
+        mark=" "; has_flag "$f" current && mark=">"
+        if [ "${E_KIND[$i]}" = main ]; then mark+="*"; else mark+=" "; fi
+        case ${E_KIND[$i]} in
+          branch) where="${C_D}(branch)${C_R}" ;;
+          remote) where="${C_D}(${E_REMOTE[$i]})${C_R}" ;;
+          *) abbrev_home "${E_PATH[$i]}"; where=$AH ;;
+        esac
+        tags=""
+        has_flag "$f" missing && tags+=" ${C_Y}missing${C_R}"
+        has_flag "$f" locked && tags+=" ${C_D}locked${C_R}"
+        age_of "${E_TIME[$i]}"
+        printf '%s %-*s  %s%-4s%s %s%s\n' "$mark" "$w" "$name" "$C_D" "$AGE" "$C_R" "$where" "$tags"
+      done ;;
+  esac
+}
+
+# --- path --------------------------------------------------------------------------
+# 고를 수 있는 것: 브랜치가 체크아웃돼 있고 디렉토리가 있는 워크트리
+has_tty() { { : </dev/tty; } 2>/dev/null; }   # 제어 터미널이 있는가 (없으면 /dev/tty 를 열 수 없다)
+cmd_path() {
+  local interactive=0 i
+  local -a terms=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -i|--interactive) interactive=1 ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; terms+=("$@"); break ;;
+      -*) die "path: unknown option: $1" ;;
+      *) terms+=("$1") ;;
+    esac
+    shift
+  done
+  repo_load
+  query_set ${terms[@]+"${terms[@]}"}
+  local -a m=()
+  local exact=-1
+  for i in "${!W_PATH[@]}"; do
+    [ -n "${W_BRANCH[$i]}" ] || continue
+    has_flag "${W_FLAGS[$i]}" missing && continue
+    query_exact "${W_BRANCH[$i]}" && exact=$i
+    query_match "${W_BRANCH[$i]}" "${W_PATH[$i]}" && m+=("$i")
+  done
+  [ "$exact" -lt 0 ] || m=("$exact")
+  if [ "$FMT" = json ]; then
+    local sep="" o="{\"query\":["
+    for i in ${terms[@]+"${terms[@]}"}; do json_str "$i"; o+="$sep$JS"; sep=,; done
+    o+="],\"matches\":["; sep=""
+    for i in ${m[@]+"${m[@]}"}; do
+      json_str "${W_BRANCH[$i]}"; o+="$sep{\"branch\":$JS"; json_str "${W_PATH[$i]}"; o+=",\"path\":$JS}"; sep=,
+    done
+    printf '%s]}\n' "$o"
+    [ ${#m[@]} -gt 0 ] || exit 1
+    return 0
+  fi
+  if [ ${#m[@]} -eq 0 ]; then
+    if [ ${#terms[@]} -gt 0 ]; then die "no worktree matches: ${terms[*]}" 1; else die "no worktree with a branch checked out" 1; fi
+  fi
+  if [ "$interactive" = 1 ] && [ ${#m[@]} -gt 1 ]; then
+    local w=0
+    for i in "${m[@]}"; do [ ${#W_BRANCH[$i]} -le "$w" ] || w=${#W_BRANCH[$i]}; done
+    row() {  # $1 인덱스 → 한 줄 (메인은 *)
+      local mark=' '; [ "$1" != 0 ] || mark='*'
+      abbrev_home "${W_PATH[$1]}"
+      printf '%s %-*s  %s' "$mark" "$w" "${W_BRANCH[$1]}" "$AH"
+    }
+    if ! has_tty; then
+      {
+        printf '%s: several worktrees match; no terminal to pick one. Narrow the query:\n' "$PROG"
+        for i in "${m[@]}"; do row "$i"; printf '\n'; done
+      } >&2
+      exit 1
+    fi
+    if [ "${WTR_PICKER:-}" != select ] && command -v fzf >/dev/null 2>&1; then
+      # 한 줄 = "보이는 칸<TAB>실제 경로". 고른 줄의 둘째 칸만 내보낸다. fzf 의 화면은 /dev/tty 에 그려진다
+      local picked rc=0
+      picked=$(
+        for i in "${m[@]}"; do row "$i"; printf '\t%s\n' "${W_PATH[$i]}"; done |
+          fzf --height=40% --reverse --no-sort --delimiter="$TAB" --with-nth=1 \
+            --prompt='worktree> ' --header='* = main worktree' \
+            --preview='git -C {2} log --oneline --decorate --color=always -15; echo; git -C {2} status --short' \
+            --preview-window='right,50%,wrap'
+      ) || rc=$?
+      [ "$rc" = 0 ] || exit 130
+      printf '%s\n' "${picked#*"$TAB"}"
+    else
+      # select 는 메뉴를 stderr 에 그리고 stdin 에서 읽는다. 둘 다 터미널로 돌려 $(...) 안에서도 고를 수 있게 한다
+      local -a rows=()
+      local choice=''   # 값을 줘야 한다: bash 5 는 Ctrl-D 뒤 미설정으로 남겨 set -u 에 걸린다
+      for i in "${m[@]}"; do rows+=("$(row "$i")"); done
+      local PS3='worktree> ' COLUMNS=1 REPLY=''
+      {
+        select choice in "${rows[@]}"; do [ -n "$choice" ] && break; done
+      } </dev/tty 2>/dev/tty
+      [ -n "$choice" ] || exit 130
+      printf '%s\n' "${W_PATH[${m[$((REPLY - 1))]}]}"
+    fi
+    return 0
+  fi
+  for i in "${m[@]}"; do printf '%s\n' "${W_PATH[$i]}"; done
+}
+
+# --- find --------------------------------------------------------------------------
+# 그 브랜치를 고칠 곳. 읽기만 한다. F_KIND(self | stack | none) F_WT F_CHECKOUT F_MATCHED F_MISSING F_CANDS
+F_KIND="" F_WT="" F_CHECKOUT="" F_MATCHED="" F_MISSING=""
+F_CANDS=()
+locate() {  # $1 브랜치 [$2 추가 커밋]
+  local branch=$1 extra=${2:-} i tip name n best k
+  F_KIND=none; F_WT=""; F_CHECKOUT=""; F_MATCHED=""; F_MISSING=""; F_CANDS=()
+  # 1. 브랜치가 체크아웃된 워크트리. 디렉토리가 사라진 등록은 건너뛰고 적어만 둔다
+  for i in "${!W_PATH[@]}"; do
+    [ "${W_BRANCH[$i]}" = "$branch" ] || continue
+    if has_flag "${W_FLAGS[$i]}" missing; then F_MISSING=${W_PATH[$i]}
+    else F_KIND=self; F_WT=${W_PATH[$i]}; F_CHECKOUT=$branch; return 0; fi
+    break
+  done
+  # 2. 그 브랜치를 품은 워크트리. 로컬 브랜치 끝으로 먼저 보고, 없으면 추가 커밋으로 본다
+  local -a tips=() names=()
+  local dbase; dbase=$(default_base)
+  tip=$(git rev-parse -q --verify "refs/heads/$branch^{commit}" 2>/dev/null || true)
+  [ -z "$tip" ] || { tips+=("$tip"); names+=(branch); }
+  if [ -n "$extra" ]; then
+    extra=$(git rev-parse -q --verify "$extra^{commit}" 2>/dev/null || true)   # 로컬에 없는 커밋이면 버린다
+    [ -z "$extra" ] || [ "$extra" = "$tip" ] || { tips+=("$extra"); names+=(tip); }
+  fi
+  for k in ${tips[@]+"${!tips[@]}"}; do
+    tip=${tips[$k]}; name=${names[$k]}; best=""; F_CANDS=()
+    # 베이스 브랜치에 이미 들어 있는 커밋이면 스택이 아니다: 베이스에서 가른 워크트리가 모두 그것을 품는다
+    # (갓 만든 브랜치, fast-forward 로 머지된 브랜치)
+    # 베이스를 못 정해 HEAD 로 물러났으면 보지 않는다: 스택 워크트리 안에서는 HEAD 가 아래 브랜치를 모두 품는다
+    [ "$dbase" = HEAD ] || ! git merge-base --is-ancestor "$tip" "$dbase" 2>/dev/null || continue
+    for i in "${!W_PATH[@]}"; do
+      has_flag "${W_FLAGS[$i]}" missing && continue
+      [ -n "${W_HEAD[$i]}" ] || continue
+      # 기본 브랜치가 체크아웃된 워크트리는 치지 않는다 (머지된 브랜치를 품을 뿐이다)
+      [ -z "${W_BRANCH[$i]}" ] || ! is_default_branch "${W_BRANCH[$i]}" || continue
+      git merge-base --is-ancestor "$tip" "${W_HEAD[$i]}" 2>/dev/null || continue
+      n=$(git rev-list --count "$tip..${W_HEAD[$i]}")
+      F_CANDS+=("${W_PATH[$i]}")
+      # 여럿이면 지금 있는 워크트리, 아니면 커밋 차이가 가장 적은(바로 위) 것
+      if [ "${W_PATH[$i]}" = "$HERE" ]; then F_WT=${W_PATH[$i]}; F_CHECKOUT=${W_BRANCH[$i]}; best=-1
+      elif [ "$best" != -1 ] && { [ -z "$F_WT" ] || [ "$n" -lt "$best" ]; }; then F_WT=${W_PATH[$i]}; F_CHECKOUT=${W_BRANCH[$i]}; best=$n; fi
+    done
+    if [ -n "$F_WT" ]; then F_KIND=stack; F_MATCHED=$name; return 0; fi
+  done
+  F_CANDS=()
+}
+# 새 워크트리의 브랜치가 어디서 오나: local | remote (원격 하나에만 있다) | no
+branch_source() {
+  if git show-ref --verify --quiet "refs/heads/$1"; then printf local
+  elif [ "$(git for-each-ref --format='%(refname)' "refs/remotes/*/$1" | wc -l | tr -d ' ')" = 1 ]; then printf remote
+  else printf no; fi
+}
+cmd_find() {
+  local extra="" branch="" c
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --tip) [ $# -ge 2 ] || die "find: --tip needs a commit"; extra=$2; shift ;;
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; [ $# -le 1 ] || die "find: one branch only"; branch=${1:-}; break ;;
+      -*) die "find: unknown option: $1" ;;
+      *) [ -z "$branch" ] || die "find: one branch only: $branch, $1"; branch=$1 ;;
+    esac
+    shift
+  done
+  [ -n "$branch" ] || die "find: give a branch name"
+  git check-ref-format --branch "$branch" >/dev/null 2>&1 || die "find: not a valid branch name: $branch"
+  fmt_resolve; colors
+  repo_load; settings_load lenient
+  locate "$branch" "$extra"
+  local cpath="" cexists="" cbase=""
+  if [ "$F_KIND" != self ]; then
+    cpath=$(wt_path_for "$branch"); cexists=$(branch_source "$branch")   # 위치 설정이 틀렸으면 cpath 가 빈다
+    [ "$cexists" != no ] || cbase=$(default_base)
+  fi
+  case $FMT in
+    json)
+      local o sep=""
+      json_str "$branch"; o="{\"branch\":$JS"
+      json_str "$F_KIND"; o+=",\"kind\":$JS"
+      json_opt "$F_WT"; o+=",\"worktree\":$JS"
+      json_opt "$F_CHECKOUT"; o+=",\"checkout\":$JS"
+      json_opt "$F_MATCHED"; o+=",\"matched\":$JS"
+      o+=",\"candidates\":["
+      for c in ${F_CANDS[@]+"${F_CANDS[@]}"}; do json_str "$c"; o+="$sep$JS"; sep=,; done
+      json_opt "$F_MISSING"; o+="],\"missing\":$JS"
+      json_str "$MAIN"; o+=",\"main\":$JS"
+      json_opt "$HERE"; o+=",\"here\":$JS"
+      if [ -n "$cexists" ]; then
+        json_opt "$cpath"; o+=",\"create\":{\"path\":$JS"
+        json_str "$cexists"; o+=",\"exists\":$JS"
+        json_opt "$cbase"; o+=",\"base\":$JS}"
+      else o+=",\"create\":null"; fi
+      printf '%s}\n' "$o" ;;
+    porcelain)
+      kv() { [ -z "$2" ] || printf '%s\t%s\n' "$1" "$2"; }
+      kv branch "$branch"; kv kind "$F_KIND"; kv worktree "$F_WT"; kv checkout "$F_CHECKOUT"; kv matched "$F_MATCHED"
+      for c in ${F_CANDS[@]+"${F_CANDS[@]}"}; do kv candidate "$c"; done
+      kv missing "$F_MISSING"; kv main "$MAIN"; kv here "$HERE"
+      kv create_path "$cpath"; kv create_exists "$cexists"; kv create_base "$cbase" ;;
+    human)
+      local from
+      case $F_KIND in
+        self) abbrev_home "$F_WT"; printf '%s%s%s  %s\n' "$C_B" "$branch" "$C_R" "$AH" ;;
+        stack)
+          abbrev_home "$F_WT"
+          printf '%s%s%s  in a stack worktree\n' "$C_B" "$branch" "$C_R"
+          printf '  worktree  %s  %s(checked out: %s)%s\n' "$AH" "$C_D" "${F_CHECKOUT:-detached HEAD}" "$C_R"
+          [ "$F_MATCHED" != tip ] || printf '  matched   the given tip, not the local branch %s(the stack has to be rebuilt)%s\n' "$C_D" "$C_R"
+          if [ ${#F_CANDS[@]} -gt 1 ]; then
+            for c in "${F_CANDS[@]}"; do [ "$c" = "$F_WT" ] || { abbrev_home "$c"; printf '  also in   %s\n' "$AH"; }; done
+          fi
+          printf '  next      wtr add --in-stack %s   or   --new-worktree\n' "$branch" ;;
+        none)
+          abbrev_home "${cpath:-?}"
+          case $cexists in local) from="the local branch" ;; remote) from="the remote branch" ;; *) from="$cbase" ;; esac
+          printf '%s%s%s  no worktree %s· would create %s from %s%s\n' "$C_B" "$branch" "$C_R" "$C_D" "$AH" "$from" "$C_R" ;;
+      esac
+      if [ -n "$F_MISSING" ]; then abbrev_home "$F_MISSING"; printf '  %smissing%s   %s is registered but its directory is gone\n' "$C_Y" "$C_R" "$AH"; fi ;;
+  esac
+}
+
+# --- owner -------------------------------------------------------------------------
+cmd_owner() {
+  local -a dirs=()
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      --) shift; dirs+=("$@"); break ;;
+      -*) die "owner: unknown option: $1" ;;
+      *) dirs+=("$1") ;;
+    esac
+    shift
+  done
+  [ ${#dirs[@]} -gt 0 ] || dirs=(.)
+  fmt_resolve
+  repo_load
+  local d real i owner branch rc=0 sep="" o="{\"results\":["
+  for d in "${dirs[@]}"; do
+    owner=""; branch=""
+    # 실제 경로로 푼다 (git worktree list 의 경로와 맞춘다). 없는 디렉토리는 주인이 없다
+    real=$(cd -P -- "$d" 2>/dev/null && pwd) || real=""
+    if [ -n "$real" ]; then
+      for i in "${!W_PATH[@]}"; do
+        case $real in
+          "${W_PATH[$i]}"|"${W_PATH[$i]}"/*)
+            # 겹치면 가장 깊은 것 (메인이 그 아래의 워크트리를 삼키지 않게)
+            [ ${#W_PATH[$i]} -le ${#owner} ] || { owner=${W_PATH[$i]}; branch=${W_BRANCH[$i]}; } ;;
+        esac
+      done
+    fi
+    [ -n "$owner" ] || rc=1
+    case $FMT in
+      json)
+        json_str "${real:-$d}"; o+="$sep{\"dir\":$JS"; json_opt "$owner"; o+=",\"worktree\":$JS"
+        json_opt "$branch"; o+=",\"branch\":$JS}"; sep=, ;;
+      porcelain) prow "${real:-$d}" "$owner" "$branch" ;;
+      human)
+        if [ ${#dirs[@]} -eq 1 ]; then [ -z "$owner" ] || printf '%s\n' "$owner"
+        else abbrev_home "${real:-$d}"; d=$AH; abbrev_home "${owner:--}"; printf '%s → %s\n' "$d" "$AH"; fi ;;
+    esac
+  done
+  [ "$FMT" != json ] || printf '%s]}\n' "$o"
+  [ "$rc" = 0 ] || { [ "$FMT" != human ] || [ ${#dirs[@]} -ne 1 ] || note "not inside a worktree of this repository: ${dirs[0]}"; exit 1; }
+}
+
+# --- main · info -------------------------------------------------------------------
+cmd_main() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "main: unexpected argument: $1" ;;
+    esac
+    shift
+  done
+  repo_load
+  if [ "$FMT" = json ]; then json_str "$MAIN"; printf '{"main":%s}\n' "$JS"; else printf '%s\n' "$MAIN"; fi
+}
+cmd_info() {
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --porcelain) FMT=porcelain ;;
+      --json) FMT=json ;;
+      -h|--help) usage; exit 0 ;;
+      *) die "info: unexpected argument: $1" ;;
+    esac
+    shift
+  done
+  fmt_resolve; colors
+  repo_load; settings_load
+  local base; base=$(default_base)
+  # 예전 도구의 설정이 남아 있으면 알린다 (읽지는 않는다)
+  if git config --get-regexp '^tmux-dev\.worktree\.' >/dev/null 2>&1; then
+    note "old settings tmux-dev.worktree.* are not read (use wtr.root, wtr.location, wtr.name, wtr.setup)"
+  fi
+  [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/worktree-handoff/config" ] ||
+    note "the old ${XDG_CONFIG_HOME:-$HOME/.config}/worktree-handoff/config is not read (use git config wtr.root)"
+  case $FMT in
+    json)
+      local o k v s
+      json_str "$MAIN"; o="{\"main\":$JS"
+      json_opt "$HERE"; o+=",\"here\":$JS"
+      json_str "$S_NAME"; o+=",\"name\":$JS"
+      json_str "$base"; o+=",\"base\":$JS"
+      json_str "$PDIR"; o+=",\"root\":$JS,\"settings\":{"
+      local sep=""
+      for k in root location name setup; do
+        case $k in
+          root) v=$S_ROOT; s=$S_ROOT_SRC ;; location) v=$S_LOCATION; s=$S_LOCATION_SRC ;;
+          name) v=$S_NAME; s=$S_NAME_SRC ;; setup) v=$S_SETUP; s=$S_SETUP_SRC ;;
+        esac
+        json_opt "$v"; o+="$sep\"$k\":{\"value\":$JS,\"source\":\"$s\"}"; sep=,
+      done
+      printf '%s}}\n' "$o" ;;
+    porcelain)
+      prow main "$MAIN"; prow here "$HERE"; prow name "$S_NAME"; prow base "$base"; prow root "$PDIR"
+      prow settings.root "$S_ROOT" "$S_ROOT_SRC"; prow settings.location "$S_LOCATION" "$S_LOCATION_SRC"
+      prow settings.name "$S_NAME" "$S_NAME_SRC"; prow settings.setup "$S_SETUP" "$S_SETUP_SRC" ;;
+    human)
+      row() { printf '%-13s %s%s\n' "$1" "$2" "${3:+  $C_D($3)$C_R}"; }
+      abbrev_home "$MAIN"; row main "$AH"
+      abbrev_home "${HERE:--}"; row here "$AH"
+      row base "$base"
+      abbrev_home "$PDIR"; row root "$AH" "new worktrees go here"
+      abbrev_home "$S_ROOT"; row wtr.root "$AH" "$S_ROOT_SRC"
+      row wtr.location "$S_LOCATION" "$S_LOCATION_SRC"
+      row wtr.name "$S_NAME" "$S_NAME_SRC"
+      row wtr.setup "${S_SETUP:--}" "$S_SETUP_SRC" ;;
+  esac
+}
+
+# --- init --------------------------------------------------------------------------
+# cd 함수와 완성 정의를 출력한다. 함수 이름 자리는 __CMD__ 로 써 두고 바꿔 넣는다.
+# 완성 후보는 wtr ls --porcelain 의 3번 칸(브랜치). 브랜치가 없거나(-) 5번 칸에 missing 이 있는 줄은 뺀다.
+init_zsh() {
+  cat <<'EOF'
+# wtr init zsh 가 만든 정의
+__CMD__() {
+	local dir
+	if [[ ${1-} == (-m|--main) ]]; then dir=$(command wtr main) || return
+	else dir=$(command wtr path -i "$@") || return; fi
+	builtin cd -- "$dir"
+}
+
+_wtr___CMD__() {
+	local -a branches expl
+	local kind wpath branch head flags rest
+	while IFS=$'\t' read -r kind wpath branch head flags rest; do
+		[[ $branch != - && ,$flags, != *,missing,* ]] && branches+=("$branch")
+	done < <(command wtr ls --porcelain 2>/dev/null)
+	# 부분 일치 + smart-case (소문자는 대문자와도 맞는다. wtr 의 검색 규칙과 같게)
+	_wanted branches expl 'worktree branch' \
+		compadd -M 'm:{[:lower:]}={[:upper:]} l:|=* r:|=*' -a branches
+}
+(( $+functions[compdef] )) && compdef _wtr___CMD__ __CMD__
+EOF
+}
+init_bash() {
+  cat <<'EOF'
+# wtr init bash 가 만든 정의
+__CMD__() {
+	local dir
+	case ${1-} in
+	-m | --main) dir=$(command wtr main) || return ;;
+	*) dir=$(command wtr path -i "$@") || return ;;
+	esac
+	builtin cd -- "$dir"
+}
+
+_wtr___CMD__() {
+	local cur=${COMP_WORDS[COMP_CWORD]} kind wpath branch head flags rest
+	COMPREPLY=()
+	# 부분 일치 + smart-case (wtr 의 검색 규칙과 같게)
+	local nocase=0
+	shopt -q nocasematch && nocase=1
+	[[ $cur == *[[:upper:]]* ]] || shopt -s nocasematch
+	while IFS=$'\t' read -r kind wpath branch head flags rest; do
+		[[ $branch != - && ,$flags, != *,missing,* && $branch == *"$cur"* ]] && COMPREPLY+=("$branch")
+	done < <(command wtr ls --porcelain 2>/dev/null)
+	((nocase)) || shopt -u nocasematch
+}
+complete -F _wtr___CMD__ __CMD__
+EOF
+}
+cmd_init() {
+  local shell=${1:-} cmd=wcd out
+  [ -n "$shell" ] || die "init needs a shell: zsh or bash"
+  shift
+  while [ $# -gt 0 ]; do
+    case $1 in
+      --cmd) [ $# -ge 2 ] || die "init: --cmd needs a name"; cmd=$2; shift ;;
+      *) die "init: unknown option: $1" ;;
+    esac
+    shift
+  done
+  [[ $cmd =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || die "init: invalid function name: $cmd"
+  case $shell in
+    zsh) out=$(init_zsh) ;;
+    bash) out=$(init_bash) ;;
+    *) die "init: unsupported shell: $shell (zsh or bash)" ;;
+  esac
+  printf '%s\n' "${out//__CMD__/$cmd}"
+}
+
+# --- 인자 --------------------------------------------------------------------------
+while [ $# -gt 0 ]; do
+  case $1 in
+    -C) [ $# -ge 2 ] || die "-C needs a directory"; cd "$2" 2>/dev/null || die "cannot cd to $2"; shift 2 ;;
+    *) break ;;
+  esac
+done
+cmd=${1:-}
+[ $# -eq 0 ] || shift
+case $cmd in
+  ls|list) cmd_ls "$@" ;;
+  path) cmd_path "$@" ;;
+  find) cmd_find "$@" ;;
+  owner) cmd_owner "$@" ;;
+  main) cmd_main "$@" ;;
+  info) cmd_info "$@" ;;
+  init) cmd_init "$@" ;;
+  help|-h|--help) usage ;;
+  "") usage >&2; exit 2 ;;
+  *) die "unknown command: $cmd (ls, path, find, owner, main, info, init)" ;;
+esac
