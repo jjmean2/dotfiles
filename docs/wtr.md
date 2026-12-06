@@ -522,6 +522,7 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 - 위치 설정이 틀렸을 때(모르는 `wtr.location`, 상대 경로 `wtr.root`): 만들기와 `info` 는 2 로 끝나고, 읽기(`ls`, `find`)는
   stderr 에 알린 뒤 답한다. 그때 `managed` 는 모두 거짓이고 `find` 는 만들 자리(`create.path`)를 내지 않는다.
 - 이미 있는 워크트리는 옮기지 않는다. 읽기가 위치와 무관하므로 옮길 이유가 없다.
+- `--status` 는 임시 디렉토리(`$TMPDIR/wtr.XXXXXX`)를 쓰고 끝날 때 지운다. SIGKILL 로 죽어 남은 것은 한 시간 뒤 다음 `--status` 가 치운다.
 - 환경 변수 `WTR_ROOT`, `WTR_CACHE` 는 테스트용으로 위 값을 덮는다.
 
 | 파일 | 자리 |
