@@ -59,7 +59,8 @@
 #   → 원격 브랜치(origin/*, 같은 이름의 로컬 브랜치가 있으면 숨긴다). 마커: dirty · merged(·r ·s ·t ·p) · [ahead n, behind m] · missing · locked
 #   merged 는 베이스 브랜치에 모두 들어 있다는 뜻이다 (뒤 글자는 판정 방법. git-merged 머리말). 로컬 베이스가 origin 보다 뒤처져 있으면 origin/<베이스> 로 판정한다
 #   (PR 로 머지한 뒤 pull 하지 않아도 맞게). 피커가 뜰 때 백그라운드에서 git fetch --prune 을 하고, 원격 ref 가 바뀌었으면
-#   목록을 다시 읽는다. 머지 판정은 git-merged 가 하고 ~/.cache/git-merged/ 에 캐시한다 (행의 상태는 ~/.cache/tmux-dev/marks/).
+#   목록을 다시 읽는다. 목록과 상태는 wtr ls 가 낸다. 머지 판정은 wtr 가 git-merged 에 묻고, 캐시는 git-merged 의 것이다
+#   (~/.cache/git-merged/). 행의 상태를 따로 캐시하지 않는다.
 # subdirectory / directory 목록: 이 세션에 열린 윈도우의 디렉토리(●N) → 최근 고른 곳(◷) → 탐색.
 # 최근 기록: ~/.local/state/tmux-dev/windows (피커로 연 것만).
 #
@@ -117,21 +118,15 @@ fi
 . "$LIB/dirs.sh"
 # shellcheck source=../lib/panes.sh
 . "$LIB/panes.sh"            # 창을 패널의 경로로 찾는다 (주인 규칙). project 와 공유
-# 머지 판정은 git-merged 의 함수를 쓴다 (source 하면 함수만 정의한다). base() 는 위 worktree-events.sh 의 것이 쓰인다.
-# tmux 서버의 PATH 에 ~/.jongwan/bin 이 없을 수 있어 자리도 직접 본다. TMUX_DEV_GIT_MERGED 는 테스트용
-GIT_MERGED=${TMUX_DEV_GIT_MERGED:-$(command -v git-merged 2>/dev/null || true)}
-[ -n "$GIT_MERGED" ] && [ -f "$GIT_MERGED" ] || GIT_MERGED=$HOME/.jongwan/bin/git-merged
-[ -f "$GIT_MERGED" ] || die "git-merged not found (expected in PATH or ~/.jongwan/bin)"
-# shellcheck source=../../../../../dot_jongwan/bin/executable_git-merged
-. "$GIT_MERGED"
 
 HISTORY_MAX=500
 TMUX_DEV_WINDOWS="${TMUX_DEV_WINDOWS:-${TMUX_DEV_HISTORY%/*}/windows}"   # 피커로 연 윈도우의 경로 (최근 순)
 CONFIRMED=""                               # 피커에서 이미 확인을 받았으면 1 (open_target 이 다시 묻지 않는다)
 
 # --- wtr ---------------------------------------------------------------------------
-# 워크트리를 만들고 지우는 것, 만들 자리, 브랜치의 상태는 워크트리 도구 wtr 가 한다 (dotfiles 가 ~/.jongwan/bin/wtr 로 설치한다.
-# 저장소의 docs/wtr.md). 여기서는 그것을 이름으로 부르고 --porcelain 출력만 읽는다. 없으면 대신 하지 않고 멈춘다.
+# 워크트리를 만들고 지우는 것, 만들 자리, 목록과 브랜치의 상태는 워크트리 도구 wtr 가 한다 (dotfiles 가 ~/.jongwan/bin/wtr 로
+# 설치한다. 저장소의 docs/wtr.md). 여기서는 그것을 이름으로 부르고 --porcelain 출력만 읽는다. 없으면 대신 하지 않고 멈춘다.
+# 머지 판정(git-merged)과 브랜치 보관(git-shelf)은 wtr 가 부른다. 이 스크립트는 git-merged 를 fetch 때만 직접 부른다.
 # 이 스크립트에 남는 것은 피커(화면)와 tmux 쪽(창 찾기·열기·패널 닫기)이다.
 # tmux 서버의 PATH 에 ~/.jongwan/bin 이 없을 수 있다 (셸의 rc 를 거치지 않고 뜬 서버). 그때는 dotfiles 가 설치하는 그 자리를
 # PATH 뒤에 붙여 본다: wtr 와 그것이 부르는 git-merged · git-shelf 가 함께 잡힌다. PATH 에 있는 것이 늘 먼저다
@@ -143,7 +138,7 @@ kv() { local l; while IFS= read -r l; do case $l in "$2"$'\t'*) printf '%s\n' "$
 # 현재 디렉토리에서 메인 체크아웃을 찾는다. 워크트리 안에서 불러도 된다 (worktree list 의 첫 줄이 메인).
 IN_REPO=""   # repo_try 가 저장소를 찾았으면 1
 repo_try() {  # 저장소가 아니면 1 (죽지 않는다)
-  COMMON=$(git rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || return 1
+  git rev-parse --git-dir >/dev/null 2>&1 || return 1
   WT_LIST=$(list_worktrees)                              # 워크트리 목록은 한 번만 읽는다
   WT_PATHS=$(cut -f1 <<< "$WT_LIST")
   wt_set "$WT_PATHS"                                     # 패널의 주인을 가릴 워크트리들 (lib/panes.sh)
@@ -213,112 +208,59 @@ hist_rank() {  # $1 경로 → RANK (0 부터, 없으면 -1)
 }
 
 rows_worktree() {  # $1 = --marks 면 상태 마커(dirty, merged/new/+N)까지 (없으면 빠른 목록)
-  local marks=${1:-} path branch flags ref track sha ts subj w=12 n
-  local -a wt=() br=() rm=()
-  # 브랜치가 수천 개여도 행마다 전체 브랜치를 훑지 않는다 (예전에는 이름 → 커밋을 배열 전체 비교로 찾아서 로컬 1200·원격 1500
-  # 에서 마커 없는 목록만 10초였다). 그래서
-  #   - 워크트리에 체크아웃된 브랜치(몇십 개)만 따로 표로 둔다: wnames·wshas·wtss. 워크트리 행은 이 작은 표에서 찾는다
-  #   - 워크트리 없는 브랜치는 행(br)과 커밋(brsha)을 같은 인덱스로 둔다. 찾을 일이 없다
-  #   - 원격 브랜치 중 같은 이름의 로컬 브랜치가 있는 것은 awk 가 해시로 거른다
-  # 긴 문자열에 ${var#*패턴} 글로브 매칭을 하면 멀티바이트 로케일에서 아주 느리므로 표는 배열을 단순 비교로 훑는다.
-  local -a wnames=() wshas=() wtss=() brsha=()
-  while IFS=$'\t' read -r path branch flags; do
-    wt+=("$path|$branch|$flags"); n=${#branch}; [ "$n" -gt "$w" ] && w=$n
-  done <<< "$WT_LIST"
-  # worktreepath 는 비어 있을 수 있으므로 구분자는 US (git 포맷의 %1f). 최근 커밋 순. 제목은 마지막 칸 (US 가 들어 있을 리 없다)
-  # 원격 행을 거르는 데 쓸 로컬 이름 목록은 같은 출력에서 한 번에 모은다 (local_names)
-  local local_names=""
-  while IFS=$US read -r ref path track sha ts subj; do
-    local_names+=$ref$'\n'
-    if [ -n "$path" ]; then wnames+=("$ref"); wshas+=("$sha"); wtss+=("$ts")
-    else br+=("$ref|$ts|$subj"); brsha+=("$sha"); n=${#ref}; [ "$n" -gt "$w" ] && w=$n; fi
-  done < <(git for-each-ref refs/heads --sort=-committerdate --format='%(refname:short)%1f%(worktreepath)%1f%(upstream:track)%1f%(objectname)%1f%(committerdate:unix)%1f%(subject)')
-  wt_branch() {  # 워크트리의 브랜치 이름 → IDX (wnames 의 인덱스, 없으면 -1). 서브셸 없이 전역에 둔다
-    local i; IDX=-1
-    for ((i = 0; i < ${#wnames[@]}; i++)); do [ "${wnames[$i]}" = "$1" ] && { IDX=$i; return 0; }; done
-    return 1
-  }
-  while IFS=$US read -r ref ts subj; do
-    ref=${ref#refs/remotes/}
-    rm+=("$ref|$ts|$subj"); n=${#ref}; [ "$n" -gt "$w" ] && w=$n
-  done < <(git for-each-ref refs/remotes/origin --sort=-committerdate --format='%(refname)%1f%(committerdate:unix)%1f%(subject)' \
-             | awk -F"$US" 'NR == FNR { if ($0 != "") have["refs/remotes/origin/" $0] = 1; next }
-                            $1 ~ /\/HEAD$/ { next }      # origin/HEAD 는 브랜치가 아니다
-                            !($1 in have)                # 같은 이름의 로컬 브랜치가 있으면 그쪽 행이 대표한다
-                           ' <(printf '%s' "$local_names") -)
-  [ "$w" -gt 30 ] && w=30                       # 이름 칸. 더 긴 이름은 그 행만 밀린다 (모든 행을 가장 긴 이름에 맞추지 않는다)
-  # 상태 마커는 행마다 git 을 띄워야 해서 비용이 크다. 그래서 (1) 마커 없는 목록을 먼저 띄우고 fzf 의 load 이벤트에서
-  # --marks 로 다시 읽으며, (2) --marks 때는 베이스 쪽 계산을 한 번만 하고(merge_prepare) 행마다는 작은 일만 남기며
-  # 그것도 캐시하고(is_merged), (3) 행 작업은 코어 수만큼만 동시에 띄운다. 결과는 임시 파일로 ("<dirty 수>\t<상태>").
-  find "${TMPDIR:-/tmp}" -maxdepth 1 -name 'tmux-dev.*' -type d -mmin +60 -exec /bin/rm -rf {} + 2>/dev/null || true
-  local tmp b bsha lb lbsha i; tmp=$(mktemp -d "${TMPDIR:-/tmp}/tmux-dev.XXXXXX")
-  # shellcheck disable=SC2064  # 지금 값의 tmp 를 지우는 것이 맞다
-  trap "/bin/rm -rf '$tmp'" EXIT
-  if [ "$marks" = --marks ]; then
-    b=$(judge_ref); bsha=$(git rev-parse -q --verify "$b^{commit}" 2>/dev/null || true)
-    lb=$(base); lbsha=$(git rev-parse -q --verify "$lb^{commit}" 2>/dev/null || true)
-    [ -n "$bsha" ] && merge_prepare "$bsha"     # 자식들이 상속받도록 fork 전에
-    local jobs running=0; jobs=${TMUX_DEV_JOBS:-$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 8)}
-    i=0; for e in "${wt[@]+"${wt[@]}"}"; do
-      path=${e%%|*}; branch=${e#*|}; branch=${branch%%|*}
-      sha=""; wt_branch "$branch" && sha=${wshas[$IDX]}
-      ( marks_for "$path" "$branch" "$b" "$sha" "$bsha" "$lb" "$lbsha" > "$tmp/w$i" ) & i=$((i + 1))
-      running=$((running + 1)); [ "$running" -ge "$jobs" ] && { wait; running=0; }
-    done
-    i=0; for e in "${br[@]+"${br[@]}"}"; do
-      sha=${brsha[$i]}; branch=${e%%|*}
-      # 워크트리 없는 브랜치는 dirty 가 없으니 상태가 캐시에 있으면 fork 하지 않는다 (브랜치 대부분이 여기서 끝난다)
-      case $branch in "$b"|"$lb") printf '0\t\n' > "$tmp/b$i"; i=$((i + 1)); continue ;; esac
-      if marks_cached "$branch" "$sha" "$bsha"; then printf '0\t%s\n' "$MC" > "$tmp/b$i"; i=$((i + 1)); continue; fi
-      ( marks_for "" "$branch" "$b" "$sha" "$bsha" "$lb" "$lbsha" > "$tmp/b$i" ) & i=$((i + 1))
-      running=$((running + 1)); [ "$running" -ge "$jobs" ] && { wait; running=0; }
-    done
-    wait
-    cache_prune
-  fi
+  local marks=${1:-} kind path branch head flags managed ts dirty st _up rref subj key sub rk name_style
+  local -a parts opt=(-a --porcelain)
+  # 목록은 wtr ls -a 가 낸다 (워크트리 → 로컬 브랜치 → 원격에만 있는 브랜치. 같은 이름의 로컬 브랜치가 있는 원격 행은 없다).
+  # 줄은 탭으로 나눈 12칸이고 빈 칸은 - 다 (docs/wtr.md):
+  #   종류(main | linked | branch | remote) · 경로 · 브랜치 · 커밋 · 플래그(쉼표: current detached locked missing) · wtr 의 자리인가
+  #   · 커밋 시각 · 변경 수 · 상태(merged:<방법>[:#<PR>] | new | +N) · 업스트림 대비 · 원격 ref · 제목
+  # 상태 마커는 워크트리마다 git status, 그리고 머지 판정(wtr 가 git merged 를 한 번 부른다)이 들어 비용이 크다. 그래서
+  # 마커 없는 목록을 먼저 띄우고 fzf 의 load 이벤트에서 --marks(--status) 로 다시 읽는다. 판정 기준은 피커의 베이스다.
+  # 행의 상태를 따로 캐시하지 않는다: 머지 판정의 캐시는 git-merged 가 갖고 있다.
+  [ "$marks" = --marks ] && opt+=(--status --base "$(base)")
   load_hist
   panes_load
-  NOW=$(date +%s); PDIR=$(kv "$(wtr info --porcelain 2>/dev/null)" root); [ -n "$PDIR" ] || PDIR=/nonexistent
+  NOW=$(date +%s)
   # 정렬 키 (묶음, 묶음 안 순서): 0 창 열림(창 번호) · 1 최근(최근 순) · 2 진행 중 워크트리(메인 먼저, 그다음 최근 커밋 순)
   #   · 3 끝난 워크트리(merged) · 4 진행 중 브랜치 · 5 끝난 브랜치 · 6 원격. 상태는 마커를 읽은 뒤에야 알므로 끝난 것이
   #   아래로 내려가는 것은 --marks 로 다시 읽을 때다.
-  {
-    local dirty st key sub kind name_style
-    local -a parts
-    i=0; for e in "${wt[@]+"${wt[@]}"}"; do
-      path=${e%%|*}; branch=${e#*|}; flags=${branch#*|}; branch=${branch%%|*}
-      kind=worktree; parts=(); dirty=0; st=""; ts=0
-      wt_branch "$branch" && ts=${wtss[$IDX]:-0}
-      [ "$marks" = --marks ] && { IFS=$'\t' read -r dirty st < "$tmp/w$i" || true; }; i=$((i + 1))
-      if [ "$path" = "$MAIN" ]; then key=2 sub=-9999999999; elif [ "${st%%:*}" = merged ]; then key=3 sub=$((-ts)); else key=2 sub=$((-ts)); fi
-      if window_for "$path"; then parts+=("${G}●${WIN_IDX}${R}"); key=0; sub=$WIN_IDX
-      elif hist_rank "$path"; then parts+=("${D}◷${R}"); key=1; sub=$RANK; fi
-      case " $flags " in *" prunable "*) kind=prunable; parts+=("${Y}missing${R}") ;; esac
-      case " $flags " in *" locked "*) parts+=("${D}locked${R}") ;; esac
-      state_marks "$st" "$dirty"
-      [ "$ts" -gt 0 ] && { age_of "$ts"; parts+=("${D}$AGE${R}"); }
-      short_loc "$path"; [ -n "$LOC" ] && parts+=("${D}$LOC${R}")
-      name_style=""; [ "$key" = 3 ] && name_style=$D
-      printf '%s\t%s\t%s%-*s%s\t%s\t%s\t%s\t%s\n' "$key" "$sub" "$name_style" "$w" "$branch" "$R" "${parts[*]+"${parts[*]}"}" "$kind" "$path" "$branch"
-    done
-    i=0; for e in "${br[@]+"${br[@]}"}"; do
-      ref=${e%%|*}; ts=${e#*|}; subj=${ts#*|}; ts=${ts%%|*}
-      parts=(); dirty=0; st=""
-      [ "$marks" = --marks ] && { IFS=$'\t' read -r dirty st < "$tmp/b$i" || true; }; i=$((i + 1))
-      key=4; name_style=""; [ "${st%%:*}" = merged ] && { key=5; name_style=$D; }
-      state_marks "$st" 0
-      age_of "${ts:-$NOW}"; trim_to "$subj" 50; parts+=("${D}$AGE (branch) $TRIM${R}")
-      printf '%s\t%s\t%s%-*s%s\t%s\tbranch\t\t%s\n' "$key" "$((-${ts:-0}))" "$name_style" "$w" "$ref" "$R" "${parts[*]}" "$ref"
-    done
-    for e in "${rm[@]+"${rm[@]}"}"; do
-      ref=${e%%|*}; ts=${e#*|}; subj=${ts#*|}; ts=${ts%%|*}
-      age_of "${ts:-$NOW}"; trim_to "$subj" 50
-      printf '6\t%s\t%s%-*s%s\t%s\tremote\t%s\t%s\n' "$((-${ts:-0}))" "$D" "$w" "$ref" "$R" "${D}$AGE (remote) $TRIM${R}" "$ref" "${ref#origin/}"
-    done
-  } | sort -s -t$'\t' -k1,1n -k2,2n | cut -f3-
-  /bin/rm -rf "$tmp"
+  # 이름 칸의 폭은 마지막에 awk 가 맞춘다 (가장 긴 이름에. 30 을 넘는 이름은 그 행만 밀린다): 줄을 두 번 읽지 않으려는 것이다
+  while IFS=$'\t' read -r kind path branch head flags managed ts dirty st _up rref subj; do
+    [ -n "$kind" ] || continue
+    parts=(); name_style=""
+    [ "$dirty" != - ] || dirty=0
+    [ "$st" != - ] || st=""
+    [ "$subj" != - ] || subj=""
+    case $ts in ''|*[!0-9]*) ts=0 ;; esac
+    case $kind in
+      main|linked)
+        rk=worktree
+        [ "$branch" != - ] || branch="(detached ${head:0:7})"
+        if [ "$kind" = main ]; then key=2 sub=-9999999999; elif [ "${st%%:*}" = merged ]; then key=3 sub=$((-ts)); else key=2 sub=$((-ts)); fi
+        if window_for "$path"; then parts+=("${G}●${WIN_IDX}${R}"); key=0; sub=$WIN_IDX
+        elif hist_rank "$path"; then parts+=("${D}◷${R}"); key=1; sub=$RANK; fi
+        case ",$flags," in *,missing,*) rk=prunable; parts+=("${Y}missing${R}") ;; esac
+        case ",$flags," in *,locked,*) parts+=("${D}locked${R}") ;; esac
+        state_marks "$st" "$dirty"
+        [ "$ts" -gt 0 ] && { age_of "$ts"; parts+=("${D}$AGE${R}"); }
+        short_loc "$path" "$managed"; [ -n "$LOC" ] && parts+=("${D}$LOC${R}")
+        [ "$key" = 3 ] && name_style=$D
+        printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$key" "$sub" "$name_style" "$branch" "${parts[*]+"${parts[*]}"}" "$rk" "$path" "$branch" ;;
+      branch)
+        key=4; [ "${st%%:*}" = merged ] && { key=5; name_style=$D; }
+        state_marks "$st" 0
+        age_of "${ts:-$NOW}"; trim_to "$subj" 50; parts+=("${D}$AGE (branch) $TRIM${R}")
+        printf '%s\t%s\t%s\t%s\t%s\tbranch\t\t%s\n' "$key" "$((-ts))" "$name_style" "$branch" "${parts[*]}" "$branch" ;;
+      remote)
+        age_of "${ts:-$NOW}"; trim_to "$subj" 50
+        printf '6\t%s\t%s\t%s\t%s\tremote\t%s\t%s\n' "$((-ts))" "$D" "$rref" "${D}$AGE (remote) $TRIM${R}" "$rref" "$branch" ;;
+    esac
+  done < <(wtr ls "${opt[@]}" 2>/dev/null || true) | sort -s -t$'\t' -k1,1n -k2,2n |
+    awk -F'\t' -v R="$R" '{ n = length($4); if (n > w) w = n; row[NR] = $0 }
+      END { if (w < 12) w = 12; if (w > 30) w = 30; fmt = "%s%-" w "s%s\t%s\t%s\t%s\t%s\n"
+            for (i = 1; i <= NR; i++) { split(row[i], f, "\t"); printf fmt, f[3], f[4], R, f[5], f[6], f[7], f[8] } }'
 }
-# 상태 마커를 parts 에 더한다: $1 상태(merged:<방법> | new | +N | 빈 값) $2 dirty 수. 베이스 기준 하나만 행에 둔다
+# 상태 마커를 parts 에 더한다: $1 상태(merged:<방법>[:#<PR>] | new | +N | 빈 값) $2 dirty 수. 베이스 기준 하나만 행에 둔다
 # (브랜치 자신의 업스트림 대비 ahead/behind/gone 은 미리보기에서 말로 보여 준다).
 state_marks() {
   case $1 in
@@ -330,12 +272,14 @@ state_marks() {
   elif [ "${2:-0}" -gt 0 ] 2>/dev/null; then parts+=("${Y}dirty $2${R}"); fi
   return 0
 }
-# 판정 방법 → TAG (merged 뒤에 붙는 글자). ancestor 는 글자 없음 (가장 흔하고 확실하다). $1 은 ":<방법>" 이나 "<방법>".
+# 판정 방법 → TAG (merged 뒤에 붙는 글자). ancestor 는 글자 없음 (가장 흔하고 확실하다). $1 은 ":<방법>" 이나 "<방법>"
+# (뒤에 ":#<PR 번호>" 가 붙어 있어도 된다).
 # 색: 로컬 git 내용으로 증명한 r·s·t 는 흐린 초록(merged 와 한 덩어리로 읽힌다), GitHub 정보가 근거인 p 는
 # 마젠타(GitHub 의 머지된 PR 색). 노랑(살펴볼 것)·빨강(위험)은 쓰지 않는다: merged 는 모두 지워도 안전하다.
 # 행마다 부르므로 $(...) 없이 전역에 둔다
 how_tag() {
-  case ${1#:} in rebase) TAG="${DG}·r${R}" ;; squash) TAG="${DG}·s${R}" ;; tree) TAG="${DG}·t${R}" ;; pr) TAG="${M}·p${R}" ;; *) TAG="" ;; esac
+  local how=${1#:}
+  case ${how%%:*} in rebase) TAG="${DG}·r${R}" ;; squash) TAG="${DG}·s${R}" ;; tree) TAG="${DG}·t${R}" ;; pr) TAG="${M}·p${R}" ;; *) TAG="" ;; esac
 }
 age_of() {  # $1 커밋 시각(unix) → AGE (5m 3h 2d 3w 4mo 2y)
   local s=$(( NOW - ${1:-0} ))
@@ -346,10 +290,10 @@ age_of() {  # $1 커밋 시각(unix) → AGE (5m 3h 2d 3w 4mo 2y)
   elif [ "$s" -lt 63072000 ]; then AGE="$(( s / 2592000 ))mo"
   else AGE="$(( s / 31536000 ))y"; fi
 }
-# 위치를 짧게: 표준 모음 위치(tmux-dev.worktree.*)는 생략, Claude Code 의 .claude/worktrees 는 claude:<이름>. 전체 경로는 미리보기에
-short_loc() {
+# 위치를 짧게: wtr 의 자리(wtr.root 아래. $2 = 1)는 생략, Claude Code 의 .claude/worktrees 는 claude:<이름>. 전체 경로는 미리보기에
+short_loc() {  # $1 경로 $2 wtr 의 자리인가 (1 / 0)
+  [ "${2:-0}" != 1 ] || { LOC=""; return 0; }
   case $1 in
-    "$PDIR"/*) LOC="" ;;
     "$MAIN"/.claude/worktrees/*) LOC="claude:${1#"$MAIN"/.claude/worktrees/}" ;;
     "$HOME") LOC='~' ;;
     "$HOME"/*) LOC="~${1#"$HOME"}" ;;   # 행마다 $(...) 를 띄우지 않으려고 home_disp 대신 직접
@@ -383,63 +327,6 @@ list_mode() {  # $1 모드 $2 --marks
     worktree) [ -n "$IN_REPO" ] || return 0; rows_worktree "${2:-}" ;;
     subdirectory|directory) apply_scope "$1"; rows_dir "$1" ;;
   esac
-}
-
-# --- 머지 판정 ------------------------------------------------------------------------
-# 판정 자체는 git-merged 가 한다 (~/.jongwan/bin/git-merged. 방법·캐시는 그 머리말). 위에서 source 해서 함수로 쓴다:
-#   judge_ref (기준 ref) · merge_prepare · in_merged_set · is_merged (→ MERGED_HOW) · pr_file · pr_refresh · pr_merged
-# 여기에는 피커만의 것이 남는다: new 상태(never_committed), 행의 상태 캐시(marks), dirty 수.
-cache_prune() {  # 60일 지난 캐시를 치운다: git-merged 의 것과 행 상태(marks)
-  merged_cache_prune
-  [ -d "$TMUX_DEV_CACHE/marks" ] && find "$TMUX_DEV_CACHE/marks" -type f -mtime +60 -delete 2>/dev/null || true
-}
-# 브랜치에서 커밋한 적이 없나 (reflog 에 commit 항목이 없다). 베이스의 조상인(고유 커밋이 없는) 브랜치는 "막 만든 것" 과
-# "커밋한 뒤 ff 로 머지된 것" 이 같아 보여서 이것으로 가른다. reflog 가 없으면(꺼 두었거나 지워졌으면) 커밋한 적 없는 것으로 본다.
-# 파이프 + grep -q 로 쓰면 안 된다: grep 이 먼저 끝나 git 이 SIGPIPE 로 죽고 pipefail 이 그것을 실패로 돌려 판정이 뒤집혔다.
-never_committed() {
-  local l; l=$(git reflog show --format=%gs "refs/heads/$1" 2>/dev/null) || true
-  case $'\n'$l in *$'\n'commit*) return 1 ;; esac
-  return 0
-}
-marks_for() {  # $1 워크트리 경로 $2 브랜치 $3 기준 ref $4 브랜치 커밋 $5 기준 커밋 $6 로컬 베이스 이름 $7 로컬 베이스 커밋
-  # 출력 "<dirty 수>\t<상태>". 상태: new(커밋한 적 없고 고유 커밋도 없다), merged:<방법>(변경이 기준에 모두 들어 있다),
-  # +N(기준에 없는 커밋 수). 베이스 브랜치 자신과 detached 는 상태가 없다. new 는 커밋한 적도 없어야 한다(never_committed).
-  local dirty=0 st="" n
-  if [ -n "$1" ] && [ -d "$1" ]; then dirty=$(dirty_count "$1") || dirty='?'; fi
-  case $2 in "(detached "*|"$3"|"${6:-}") ;; *)
-    if marks_cached "$2" "${4:-}" "${5:-}"; then st=$MC
-    else
-      if in_merged_set "$2" && never_committed "$2"; then st=new   # 고유 커밋이 없고(기준의 조상) 커밋한 적도 없다
-      elif is_merged "$2" "$3" "${4:-}" "${5:-}"; then st="merged:$MERGED_HOW"
-      else n=$(git rev-list --count "${5:-$3}..${4:-$2}" 2>/dev/null || echo '?'); st="+$n"; fi
-      marks_put "$2" "${4:-}" "${5:-}" "$st"
-    fi ;;
-  esac
-  printf '%s\t%s\n' "$dirty" "$st"
-}
-# 브랜치 상태(new · merged:<방법> · +N) 캐시. 파일은 marks/<브랜치 커밋>-<브랜치 이름(/ 는 %)>, 내용은 "<기준 커밋> <상태>".
-# 브랜치 커밋과 기준 커밋이 그대로면 상태도 그대로라서(new 는 이름의 reflog 에도 달려 있어 이름도 키에 넣는다. 같은 커밋을
-# 가리키는 브랜치가 여럿이어도 서로 덮어쓰지 않는다) 다시 읽을 때 git 을 하나도 띄우지 않는다.
-# 브랜치가 천 개를 넘으면 이것이 없을 때 마커를 다시 읽을 때마다 브랜치마다 git 이 한두 번씩 떠서 코어를 다 쓰는 동안
-# 입력이 밀렸다. +N 만 예외로, 같은 기준이어도 fetch 가 머지된 PR 목록을 새로 받으면 merged:pr 로 바뀔 수 있어 그것만 다시 본다
-# (pr_merged 는 파일을 읽는다. 같은 이름의 PR 이 있을 때만 git 한 번).
-marks_cached() {  # $1 브랜치 $2 브랜치 커밋 $3 기준 커밋 → MC (상태). 없거나 맞지 않으면 1. 서브셸 없이
-  local f c
-  MC=""
-  [ -n "$2" ] && [ -n "$3" ] || return 1
-  f=$TMUX_DEV_CACHE/marks/$2-${1//\//%}
-  [ -f "$f" ] && IFS=' ' read -r c MC < "$f" || return 1
-  [ "$c" = "$3" ] && [ -n "$MC" ] || { MC=""; return 1; }
-  case $MC in +*) pr_merged "$1" "$2" && { MC=merged:pr; marks_put "$1" "$2" "$3" "$MC"; } ;; esac
-  return 0
-}
-marks_put() {  # $1 브랜치 $2 브랜치 커밋 $3 기준 커밋 $4 상태. 판정 못 한 것(+?)은 남기지 않는다
-  [ -n "$2" ] && [ -n "$3" ] && [ -n "$4" ] || return 0
-  case $4 in '+?') return 0 ;; esac
-  local f=$TMUX_DEV_CACHE/marks/$2-${1//\//%}
-  mkdir -p "${f%/*}" 2>/dev/null || return 0
-  printf '%s %s\n' "$3" "$4" > "$f.$$" 2>/dev/null && mv -f "$f.$$" "$f" 2>/dev/null || rm -f "$f.$$" 2>/dev/null
-  return 0
 }
 
 # --- 피커 화면 -------------------------------------------------------------------
@@ -606,19 +493,18 @@ on_deselect() {  # 선택을 모두 푼다 (ctrl-t 의 해제 쪽. 하나씩은 
 }
 on_marks() { cur_mode; [ "$MODE" = worktree ] && printf 'reload-sync(%s --list worktree --marks)' "$SELF"; return 0; }
 on_refresh() { cur_mode; to_mode "$MODE"; }
-# 백그라운드 fetch (피커가 뜰 때 한 번). 원격 ref 가 바뀌었고 아직 worktree 모드면 목록을 다시 읽는다. 실패는 조용히 넘긴다
+# 백그라운드 fetch (피커가 뜰 때 한 번). 원격 ref 가 바뀌었고 아직 worktree 모드면 목록을 다시 읽는다. 실패는 조용히 넘긴다.
+# 받는 것은 git merged --fetch 가 한다: git fetch --prune origin 과, 머지 판정이 쓰는 머지된 PR 목록(gh)을 함께 새로 받는다.
+# PR 목록만 바뀌고 원격 ref 는 그대로면 다시 읽지 않는다 (그 목록은 git-merged 의 것이라 들여다보지 않는다. 다음에 읽을 때 반영된다)
 # fetch 자체는 이 콜백(bg-transform)에서 돌리지 않고 tmux 서버의 run-shell -b 로 띄운다 (fetch_job). fzf 는 끝날 때(esc,
 # enter) bg-transform 을 프로세스 그룹째 SIGKILL 하므로, 여기서 돌던 fetch 는 refs/remotes/origin/*.lock·packed-refs.lock
 # 을 남길 수 있었다. 이 콜백은 끝났다는 표시(상태 fetched)만 기다린다: 죽어도 남는 것이 없다. tmux 가 없으면 예전처럼 직접.
 FETCH_WAIT=${TMUX_DEV_FETCH_WAIT:-120}   # 초. 이보다 오래 걸리면 기다리지 않는다 (fetch 는 tmux 서버에서 마저 끝난다)
-fetch_now() {  # 머지된 PR 목록(gh)도 fetch 와 동시에 받는다. gh 실패는 fetch 결과에 영향이 없다. 종료 코드 = fetch 의 것
-  local pr_pid rc=0
-  pr_refresh >/dev/null 2>&1 & pr_pid=$!
-  GIT_TERMINAL_PROMPT=0 git fetch --prune --quiet origin >/dev/null 2>&1 || rc=$?
-  wait "$pr_pid" 2>/dev/null || true
-  return "$rc"
+fetch_now() {  # 판정 결과는 쓰지 않는다 (베이스 자신을 물어 받기만 한다). 받지 못해도 조용히 넘어간다
+  local b; b=$(base)
+  GIT_TERMINAL_PROMPT=0 git-merged --fetch -q --base "$b" -- "$b" >/dev/null 2>&1 || true
 }
-fetch_job() { local rc=0; fetch_now || rc=$?; job_put fetched "$rc"; }   # tmux 서버에서. 피커가 이미 끝났으면 표시는 버려진다
+fetch_job() { fetch_now; job_put fetched 0; }   # tmux 서버에서. 피커가 이미 끝났으면 표시는 버려진다
 # 정리가 중간에 끊겨 휴지통에 남은 워크트리가 있으면 tmux 서버에서 비운다 (wtr gc. 피커를 기다리게 하지 않는다).
 # 남은 것이 있는지는 wtr gc -n 에 묻는다. 없으면 gc 를 돌리지 않는다: gc 는 디렉토리가 사라진 등록도 치우는데, 피커를 열 때마다
 # 그러면 missing 행이 말없이 사라진다 (정리를 한 뒤에는 돈다. 그때 사라진 행의 브랜치는 브랜치 행으로 남는다)
@@ -631,20 +517,18 @@ on_fetch() {
   [ -n "$IN_REPO" ] || return 0
   st_get busy; [ "$ST" = 1 ] || trash_sweep   # 지난번에 다 못 비운 휴지통이 있으면 마저 (tmux 서버에서)
   git remote get-url origin >/dev/null 2>&1 || return 0
-  # PR 목록이 바뀌어도 다시 읽는다
-  local before after waited=0; pr_file || true
-  before=$(git for-each-ref refs/remotes/origin --format='%(objectname) %(refname)' | cksum; { cat "$PR_FILE" 2>/dev/null || true; } | cksum)
+  local before after waited=0
+  before=$(git for-each-ref refs/remotes/origin --format='%(objectname) %(refname)' | cksum)
   st_del fetched
   if [ -n "${TMUX:-}" ] && [ -n "${TMUX_DEV_STATE:-}" ] && tmux run-shell -b "$(printf 'cd %q && PATH=%q TMUX_DEV_STATE=%q %q --fetch-job >/dev/null 2>&1' \
        "$PWD" "$PATH" "$TMUX_DEV_STATE" "$SELF")" 2>/dev/null; then
     while [ ! -f "$TMUX_DEV_STATE/fetched" ]; do
       sleep 0.2; waited=$((waited + 1)); [ "$waited" -ge $((FETCH_WAIT * 5)) ] && return 0
     done
-    st_get fetched; [ "$ST" = 0 ] || return 0
   else
-    fetch_now || return 0
+    fetch_now
   fi
-  after=$(git for-each-ref refs/remotes/origin --format='%(objectname) %(refname)' | cksum; { cat "$PR_FILE" 2>/dev/null || true; } | cksum)
+  after=$(git for-each-ref refs/remotes/origin --format='%(objectname) %(refname)' | cksum)
   [ "$before" = "$after" ] && return 0
   cur_mode; [ "$MODE" = worktree ] || return 0
   st_get busy; [ "$ST" = 1 ] && return 0             # 정리 중이면 끝날 때 다시 읽는다
@@ -664,47 +548,65 @@ on_help() {
   else st_set help 1; printf '%s+show-preview' "$(act change-preview "$SELF --help-keys")"; fi
 }
 # --- 미리보기 -----------------------------------------------------------------------
-merge_summary() {  # $1 = 브랜치. 기준(judge_ref)에 대한 상태: merged / new / 기준에 없는 커밋 수
-  local j n; j=$(judge_ref)
-  [ "$1" = "$(base)" ] && return 0
-  if git merge-base --is-ancestor "$1" "$j" 2>/dev/null && never_committed "$1"; then
-    echo "${D}new: no commits yet (same as $j)${R}"; return 0
-  fi
-  if is_merged "$1" "$j"; then [ "$MERGED_HOW" = pr ] && { pr_merged "$1" "$(git rev-parse -q --verify "$1^{commit}")" || true; }; how_tag "$MERGED_HOW"; echo "${G}merged${R}$TAG${G} into $j${R} ${D}($(merged_how_text "$MERGED_HOW"))${R}"; return 0; fi
-  n=$(git rev-list --count "$j..$1" 2>/dev/null || echo '?')
-  echo "${Y}+$n${R} commits not in $j"
-}
-upstream_summary() {  # $1 = 브랜치. 자신의 업스트림 대비를 말로 (행에서는 뺀 정보)
-  local up track
-  IFS=$US read -r up track < <(git for-each-ref "refs/heads/$1" --format='%(upstream:short)%1f%(upstream:track)') || true
-  if [ -z "$up" ]; then echo "${D}not pushed (no upstream)${R}"; return; fi
-  case $track in
-    "[gone]") echo "${D}upstream $up was deleted (usually after the PR merged)${R}" ;;
-    "") echo "${D}in sync with $up${R}" ;;
-    *) # "[ahead 1]" "[behind 3]" "[ahead 1, behind 3]"
-       local a="" bh="" out=""
-       case $track in *ahead*) a=${track#*ahead }; a=${a%%[],]*} ;; esac
-       case $track in *behind*) bh=${track#*behind }; bh=${bh%%]*} ;; esac
-       [ -n "$a" ] && out="$a not pushed to $up"
-       [ -n "$bh" ] && out="${out:+$out, }$bh behind $up"
-       echo "${D}$out${R}" ;;
+# 미리보기의 상태는 wtr status 가 낸다 ("키<탭>값" 줄: state · base · upstream · upstream_ref, 그리고 "change<탭>코드<탭>경로").
+state_summary() {  # $1 상태(merged:<방법>[:#<PR>] | new | +N | 빈 값) $2 판정 기준 ref. 베이스 브랜치 자신은 상태가 없다
+  local how pr=""
+  case $1 in
+    new) echo "${D}new: no commits yet (same as $2)${R}" ;;
+    merged:*)
+      how=${1#merged:}; case $how in *:\#*) pr=${how##*:}; how=${how%%:*} ;; esac
+      how_tag "$how"; echo "${G}merged${R}$TAG${G} into $2${R} ${D}($(how_text "$how" "$pr"))${R}" ;;
+    +*) echo "${Y}$1${R} commits not in $2" ;;
   esac
 }
+how_text() {  # $1 판정 방법 $2 PR 번호(#12. pr 일 때) → 한 줄 설명 (git merged 의 다섯 방법)
+  case $1 in
+    ancestor) printf 'ancestor: fast-forward or merge commit' ;;
+    rebase)   printf 'rebase: every commit has a same-patch commit' ;;
+    squash)   printf 'squash: the whole diff matches one commit' ;;
+    tree)     printf 'tree: merging it would change nothing' ;;
+    pr)       printf 'pr: GitHub PR%s was merged' "${2:+ $2}" ;;
+    *)        printf '%s' "$1" ;;
+  esac
+}
+upstream_summary() {  # $1 업스트림 대비(= | +<앞선 수>-<뒤처진 수> | gone | 빈 값) $2 업스트림 ref. 행에서는 뺀 정보를 말로
+  local a bh out=""
+  case $1 in
+    "") echo "${D}not pushed (no upstream)${R}" ;;
+    gone) echo "${D}upstream $2 was deleted (usually after the PR merged)${R}" ;;
+    =) echo "${D}in sync with $2${R}" ;;
+    +*) a=${1#+}; a=${a%%-*}; bh=${1##*-}
+        [ "${a:-0}" != 0 ] && out="$a not pushed to $2"
+        [ "${bh:-0}" != 0 ] && out="${out:+$out, }$bh behind $2"
+        echo "${D}$out${R}" ;;
+  esac
+}
+# 브랜치(이름)나 워크트리(경로)의 상태를 두 줄로: 베이스 대비, 자신의 업스트림 대비. $1 = wtr status 의 대상
+branch_summary() {
+  local info; info=$(wtr status --porcelain --base "$(base)" -- "$1" 2>/dev/null) || true
+  state_summary "$(kv "$info" state)" "$(kv "$info" base)"; upstream_summary "$(kv "$info" upstream)" "$(kv "$info" upstream_ref)"
+}
 preview() {  # $1 종류 $2 경로 $3 브랜치
-  local kind=$1 path=$2 branch=$3
+  local kind=$1 path=$2 branch=$3 info l n=0 first=1
   case $kind in
     worktree|prunable)
       printf '%s%s%s\n%s\n' "$B" "$branch" "$R" "$(abbrev_home "$path")"
       [ "$kind" = prunable ] && { printf '%sthe directory is gone. enter recreates it%s\n' "$Y" "$R"; return 0; }
       [ -d "$path" ] || return 0
-      local st; st=$(git -C "$path" status --short 2>/dev/null | head -12)
-      [ -n "$st" ] && printf '\n%suncommitted changes%s\n%s\n' "$Y" "$R" "$st"
-      echo; merge_summary "$branch"; upstream_summary "$branch"
+      info=$(wtr status --porcelain --base "$(base)" -- "$path" 2>/dev/null) || true
+      while IFS= read -r l; do
+        case $l in change$'\t'*) ;; *) continue ;; esac
+        [ -z "$first" ] || { printf '\n%suncommitted changes%s\n' "$Y" "$R"; first=""; }
+        n=$((n + 1)); [ "$n" -le 12 ] || break
+        l=${l#change$'\t'}; printf '%s %s\n' "${l%%$'\t'*}" "${l#*$'\t'}"
+      done <<< "$info"
+      echo; state_summary "$(kv "$info" state)" "$(kv "$info" base)"; upstream_summary "$(kv "$info" upstream)" "$(kv "$info" upstream_ref)"
       echo; git -C "$path" log --oneline --color=always -8 2>/dev/null ;;
     branch)
       printf '%s%s%s  %sno worktree%s\n' "$B" "$branch" "$R" "$D" "$R"
       printf 'would create: %s\n\n' "$(abbrev_home "$(wt_dir "$branch")")"
-      merge_summary "$branch"; upstream_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
+      branch_summary "$branch"
+      echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
     remote)
       printf '%s%s%s  %sremote only%s\n' "$B" "$path" "$R" "$D" "$R"
       printf 'would create: branch %s tracking it → %s\n\n' "$branch" "$(abbrev_home "$(wt_dir "$branch")")"
@@ -978,7 +880,7 @@ confirm_preview() {  # $1 create | create-remote | open | back
     echo "worktree $(home_disp "$STACK_WT") ${D}(checked out: ${STACK_TOP:-detached})${R}"
     echo "${D}it is checked out nowhere, but that worktree holds it. its window opens.${R}"
     echo "${D}a separate worktree: wtr add --new-worktree $branch${R}"
-    echo; merge_summary "$branch"; upstream_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null
+    echo; branch_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null
     return 0
   fi
   # 맨 위에 무엇이 디스크에 남는지부터 말한다 (이 목록이 뜨는 이유다. 좁은 미리보기에서 줄 끝은 잘린다)
@@ -1003,7 +905,7 @@ confirm_preview() {  # $1 create | create-remote | open | back
   setup=$(kv "$(wtr info --porcelain 2>/dev/null)" settings.setup); setup=${setup%%$'\t'*}   # "값<탭>출처"
   [ -n "$setup" ] && [ "$setup" != - ] && echo "setup    ${D}$setup${R}"
   case $kind in
-    branch|prunable) echo; merge_summary "$branch"; upstream_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
+    branch|prunable) echo; branch_summary "$branch"; echo; git log --oneline --color=always -8 "$branch" 2>/dev/null ;;
     remote) echo; git log --oneline --color=always -8 "$path" 2>/dev/null ;;
   esac
   return 0
@@ -1041,11 +943,6 @@ picker_window() {  # 피커가 창 안의 modal 패널이면 그 창 id, 아니�
   tmux display-message -p -t "$TMUX_PANE" '#{window_id}' 2>/dev/null || true
 }
 real_branch() { case $1 in ""|"(detached "*) return 1 ;; esac; git show-ref -q --verify "refs/heads/$1"; }
-# 커밋 안 된 변경 수 (행의 dirty 마커가 쓴다). git status 가 실패하면 1 = 판정 못 함
-dirty_count() {
-  local out; out=$(git -C "$1" status --porcelain -unormal 2>/dev/null) || return 1
-  if [ -n "$out" ]; then wc -l <<< "$out" | tr -d ' '; else echo 0; fi
-}
 # --- wtr rm 을 부른다 ------------------------------------------------------------------------------
 # 지울 수 있는지(막는 이유), 브랜치를 어떻게 할지, 실제로 지우는 것은 모두 wtr rm 이 한다. 여기서는 대상을 넘기고 줄을 읽는다.
 #   대상: 워크트리 행은 경로, 브랜치 행은 이름. 판정 기준은 피커의 베이스(--base): 행의 마커와 같은 기준을 본다
@@ -1575,7 +1472,7 @@ in_session_dir() { picker_ctx; repo_try || true; }
 arg=""
 while [ $# -gt 0 ]; do
   case "$1" in
-    --base)   BASE=$2; shift 2 ;;
+    --base)   BASE=$2; shift 2 ;;   # lib/worktree-events.sh 의 base() 가 읽는다
     --layout) LAYOUT=$2; shift 2 ;;
     -t)       SESSION=$2; shift 2 ;;
     --on)
