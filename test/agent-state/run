@@ -158,6 +158,32 @@ t_resurrect() {
   local first; first=$(cat "$f"); run_ -- "$SH" "$T/scripts/resurrect" scrub "$f"
   eq "resurrect: 다시 돌려도 같은 글자" "$(cat "$f")" "$first"
   : "$p6"
+  # 플러그인이 쓰는 줄 종류가 아닌 줄은 버린다 (칸이 밀린 줄에서 딸려 온 다른 프로세스의 명령줄)
+  printf 'pane\tdemo\t0\t1\t:*\t0\ttitle\t:/tmp\t1\tsleep\t:sleep 600\n 1234 node server.js --token secret\n4321 /usr/bin/other -x\nwindow\tdemo\t0\t:sleep\t1\t:*\tlayout\t:\nstate\tdemo\t\ngrouped_session\tg\tdemo\t:0\t:0\n' >"$f"
+  run_ -- "$SH" "$T/scripts/resurrect" scrub "$f"
+  out_ "resurrect scrub: 줄 종류가 아닌 줄을 버린다" "$(cat "$f")" "secret" "/usr/bin/other"
+  eq "resurrect scrub: pane · window · state · grouped_session 줄은 남긴다" "$(grep -v '^agent' "$f" | cut -f1 | tr '\n' ' ')" "pane window state grouped_session "
+
+  # save: 제목이 빈 패널이 있어도 저장본의 줄이 밀리지 않는다 (플러그인 tmux-resurrect 가 깔려 있을 때만 본다)
+  local real=${AS_TEST_RESURRECT:-$HOME/.local/share/tmux/plugins/tmux-resurrect}
+  if [ -x "$real/scripts/save.sh" ]; then
+    mkdir -p "$T/home/.local/share/tmux/plugins"; ln -sfn "$real" "$T/home/.local/share/tmux/plugins/tmux-resurrect"
+    start
+    local rd=$T/rsave; mkdir -p "$rd"; tm set -g @resurrect-dir "$rd"
+    local pe; pe=$(tm split-window -d -P -F '#{pane_id}' -t "$P0" -c "$T" 'sleep 600')
+    printf '\033]2;\033\\' >"$(tm display-message -p -t "$pe" '#{pane_tty}')"; sleep 0.3
+    eq "resurrect save: (준비) 제목이 빈 패널" "[$(tm display-message -p -t "$pe" '#{pane_title}')]" "[]"
+    local act; act=$(tm display-message -p -t demo '#{pane_id}')
+    run_ -- "$SH" "$T/scripts/resurrect" save quiet
+    local sf; sf=$(ls "$rd"/tmux_resurrect_*.txt 2>/dev/null | head -1)
+    eq "resurrect save: 빈 제목에 기본 제목(호스트 이름)을 돌려준다" "$(tm display-message -p -t "$pe" '#{pane_title}')" "$(tm display-message -p '#{host}')"
+    eq "resurrect save: 활성 패널은 그대로다" "$(tm display-message -p -t demo '#{pane_id}')" "$act"
+    eq "resurrect save: 패널 줄의 경로 칸이 제자리다 (여덟째 칸이 :경로)" \
+      "$(awk -F '\t' '$1 == "pane" { print ($8 ~ /^:\//) ? "ok" : "shifted: " $0 }' "${sf:-/dev/null}" | sort -u)" "ok"
+    eq "resurrect save: 줄 종류가 아닌 줄이 없다" "$(cut -f1 "${sf:-/dev/null}" | grep -v -x -e pane -e window -e state -e grouped_session -e agent | wc -l | tr -d ' ')" 0
+  else
+    ok "resurrect save: (tmux-resurrect 가 없어 건너뛴다)"
+  fi
 }
 
 t_ls() {
