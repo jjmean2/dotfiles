@@ -526,12 +526,13 @@ open_bg() {
 #   패널의 주인 = 현재 경로(pane_current_path)가 이 저장소의 워크트리 안이면 그 워크트리, 아니면 시작 경로(pane_start_path)의
 #   워크트리. 겹치면 가장 깊은 것 (메인 체크아웃이 그 아래의 워크트리를 삼키지 않게). modal 패널(떠 있는 피커)은 뺀다.
 # tmux-dev 의 prefix W 와 같은 규칙이다 (dotfiles 의 home/dot_config/tmux/plugins/tmux-dev/lib/panes.sh. 이 플러그인은 따로
-# 배포되므로 그 파일을 읽지 않고 같은 규칙을 여기 둔다). 워크트리들의 경로는 wtr ls 에서 받는다. 전에는 윈도우에 붙인 옵션(worktree)으로 찾았는데, 그러면 prefix c 로 연 창은
-# 못 찾고 break-pane·join-pane 으로 패널이 옮겨 가면 엉뚱한 창을 가리켰다.
+# 배포되므로 그 파일을 읽지 않고 같은 규칙을 여기 둔다). 워크트리들의 경로는 git worktree list 에서 받는다 (git 이 아는
+# 사실이라 wtr 를 거치지 않는다). 전에는 윈도우에 붙인 옵션(worktree)으로 찾았는데, 그러면 prefix c 로 연 창은 못 찾고
+# break-pane·join-pane 으로 패널이 옮겨 가면 엉뚱한 창을 가리켰다.
 wt_window() {  # $1 세션 → 그 워크트리($wt)의 윈도우 id (없으면 빈 줄)
   local us roots want win modal start cur owner line
   us=$(printf '\037')
-  roots=$("$wtr" -C "$wt" ls --porcelain 2>/dev/null | cut -f2)   # 2번 칸이 경로다
+  roots=$(git -C "$wt" worktree list --porcelain 2>/dev/null | sed -n 's/^worktree //p')
   want=$(cd -P -- "$wt" 2>/dev/null && pwd) || want=$wt
   owner_of() {  # $1 경로 → owner (그 경로를 담는 가장 깊은 워크트리). 없으면 1
     local w; owner=""
