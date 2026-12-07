@@ -42,7 +42,7 @@
     url = "https://raw.githubusercontent.com/junegunn/fzf-git.sh/57ef995e245923ae05721e876c42100a1896ad6c/fzf-git.sh"
     checksum.sha256 = "a2b1502d169fefca863b51c419bfdc8d45683a8815b2c3fa1885ace0a2e173be"
 
-# tmux-resurrect: tmux 의 세션·윈도우·패널 배치를 파일로 저장하고 다시 만든다 (tmux.conf 의 "resurrect" 절).
+# tmux-resurrect: tmux 의 세션·윈도우·패널 배치를 파일로 저장하고 다시 만든다 (얹는 설정은 ~/.config/tmux/plugins/resurrect, tmux.conf 7번 섹션이 읽는다).
 # TPM 없이 저장소를 그대로 받아 두고 tmux.conf 가 진입 스크립트(resurrect.tmux)를 직접 부른다.
 # 마지막 태그(v4.0.0, 2022-04)가 오래돼 그 뒤의 수정(활성 윈도우 복원, ps 인자 등)이 든 master 의 커밋으로 고정한다.
 # 올리려면 url 의 커밋과 checksum 을 같이 바꾼다:

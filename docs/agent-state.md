@@ -406,7 +406,7 @@ Cursor CLI 는 위처럼 Claude 플러그인을 가져오므로 따로 붙일 �
 | `claude-plugins/agent-state/bin/agent-state` | 훅 입력의 번역 (`hook_claude` · `hook_cursor`), 알림에 쓰는 이름 |
 | tmux 어댑터의 `@agent-state-agent-cmds` | 상태가 없어도 에이전트로 볼 패널 명령 (모아 보기의 "정보 없음", `status` 의 `no-hook`) |
 | `tmux.conf` 의 `@pane_cmd` · `S-Enter` | 탭에 보일 명령 이름, 줄바꿈 키를 넘길 패널 |
-| `scripts/resurrect` | 대화를 이어 가는 명령 (`claude --resume <id>`, `agent --resume="<id>"`) |
+| `plugins/resurrect/bin/resurrect` (tmux) | 대화를 이어 가는 명령 (`claude --resume <id>`, `agent --resume="<id>"`) |
 | `claude-plugins/jw/bin/worktree-handoff` | 새 세션을 띄우는 명령과 옵션 |
 
 ## 검증 방법
@@ -490,7 +490,7 @@ Claude 의 설치 기록(`~/.claude/plugins/installed_plugins.json`)은 문서�
 ### 쓰는 쪽에서 바뀐 것 (플러그인 0.4.0)
 
 - 훅이 패널에 `@agent_session` 을 쓴다. `gc` 가 옛 사본으로 떠 있는 세션의 것을 레코드에서 맞춘다 (위 "tmux 패널 옵션").
-- `scripts/resurrect` 는 레코드 파일과 그 자리를 정하는 규칙을 읽지 않고 패널 옵션만 읽는다 ([`resurrect-restore.md`](resurrect-restore.md)).
+- resurrect(`plugins/resurrect/bin/resurrect`. 그때는 `scripts/resurrect`)는 레코드 파일과 그 자리를 정하는 규칙을 읽지 않고 패널 옵션만 읽는다 ([`resurrect-restore.md`](resurrect-restore.md)).
   macOS 가 사흘 지난 레코드 파일을 지워도 저장본에서 빠지지 않게 됐다.
 
 **적용 순서.** 플러그인을 먼저 올리고(0.4.0), tmux 안에서 에이전트 세션을 하나 새로 띄운 뒤에(그때 `gc` 가 돈다. 위 "tmux 패널 옵션"

@@ -62,3 +62,4 @@
 # tmux 의 단위를 plugins/<이름>/ 으로 모은다 (2026-12-07). 스크립트가 scripts/ 에서 그 단위의 bin/ 으로 옮겨 갔다.
 # apply 뒤 서버가 설정을 다시 읽으므로(.chezmoiscripts 의 reload-tmux) 키와 상태줄은 새 경로를 부른다.
 .config/tmux/scripts/fingers
+.config/tmux/scripts/resurrect

@@ -118,7 +118,7 @@ set -g @my-resurrect-commands "nvim 'npm run dev'"     # 기본은 "nvim" 하나
 
 | 파일 | 바뀌는 것 |
 |---|---|
-| `home/dot_config/tmux/scripts/executable_resurrect` | `scrub`: `agent` 줄 덧붙이기, 목록에 맞는 명령줄 남기기. `restore`: 끝난 뒤 명령 입력. `show`·`list`: 돌아올 것 표시 |
+| `home/dot_config/tmux/plugins/resurrect/bin/executable_resurrect` | `scrub`: `agent` 줄 덧붙이기, 목록에 맞는 명령줄 남기기. `restore`: 끝난 뒤 명령 입력. `show`·`list`: 돌아올 것 표시 |
 | `home/dot_config/tmux/tmux.conf` | resurrect 절의 설명, `@my-resurrect-commands`, `@my-resurrect-run` |
 
 agent-state 와 닿는 곳은 패널 옵션 셋(`@agent_name` · `@agent_session` · `@agent_pid`)뿐이고, 그 명령이나 레코드 자리는 모른다.

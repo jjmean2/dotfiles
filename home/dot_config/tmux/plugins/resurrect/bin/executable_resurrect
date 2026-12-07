@@ -1,6 +1,6 @@
 #!/bin/sh
 # tmux-resurrect 에 얹는 것: 주기적 자동 저장, 저장본을 골라 복원하는 메뉴, 저장본을 들여다보는 명령.
-# tmux.conf 의 "resurrect" 절이 부른다. 왜 이렇게 하는지는 그 절에 있다.
+# 같은 단위의 resurrect.conf 가 부른다 (~/.config/tmux/plugins/resurrect). 왜 이렇게 하는지는 그 파일에 있다.
 #
 # 사용: resurrect save [quiet]        prefix C-s 가 부른다 (run-shell -b, 키 입력을 막지 않는다). 플러그인의 save.sh 를 잠금 안에서
 #                                    돌린다. 이미 저장 중이면 건너뛴다. quiet 는 스피너와 알림을 띄우지 않는다 (자동 저장)
@@ -13,7 +13,7 @@
 #                                    명령줄을 지우고(되살릴 것만 남긴다), 에이전트의 대화 ID 를 덧붙이고, 저장 디렉토리를
 #                                    나만 읽게(700) 한다
 #       resurrect saved               플러그인의 저장 훅(@resurrect-hook-post-save-all)이 부른다. 상태바에 띄울 저장 시각을 적는다
-#       resurrect init                tmux.conf 가 읽힐 때 부른다. 이 서버가 뜨기 전의 마지막 저장본 시각을 적는다
+#       resurrect init                resurrect.conf 가 읽힐 때 부른다. 이 서버가 뜨기 전의 마지막 저장본 시각을 적는다
 #       resurrect list                사람이 부른다. 저장본을 최근 것부터 한 줄씩 보인다 (번호, 시각, 세션·창·패널 수, 파일 이름)
 #       resurrect show [번호|파일]     사람이 부른다. 저장본 하나를 세션 > 창 > 패널 트리로 보인다. 번호는 list 의 번호,
 #                                    생략하면 가장 최근 저장본(last)
@@ -45,7 +45,7 @@
 #       이름이 @resurrect- 로 시작하지 않는 것은 플러그인의 옵션과 섞이지 않게 하려는 것이다.
 
 plugin="$HOME/.local/share/tmux/plugins/tmux-resurrect"
-self="$HOME/.config/tmux/scripts/resurrect"
+self="$HOME/.config/tmux/plugins/resurrect/bin/resurrect"
 dir=$(tmux show-option -gqv @resurrect-dir 2>/dev/null)
 [ -n "$dir" ] || dir="$HOME/.local/state/tmux/resurrect"
 
@@ -78,7 +78,7 @@ before_boot() {
 }
 
 # 되살릴 프로그램 목록(@my-resurrect-commands)을 한 줄에 하나씩.
-# eval 은 따옴표로 묶은 여러 낱말 항목을 가르려는 것이다. 값은 내가 tmux.conf 에 적는 것이다.
+# eval 은 따옴표로 묶은 여러 낱말 항목을 가르려는 것이다. 값은 내가 설정(resurrect.conf, tmux.local.conf)에 적는 것이다.
 commands() {
     list=$(tmux show-option -gqv @my-resurrect-commands 2>/dev/null)
     [ -n "$list" ] || list="nvim"

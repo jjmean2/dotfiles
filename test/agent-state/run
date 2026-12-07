@@ -1,7 +1,7 @@
 #!/bin/bash
 # test/agent-state/run — agent-state 의 tmux 쪽을 격리한 tmux 서버에서 확인한다.
 #   훅이 패널 옵션을 쓰는 것, gc 가 대화 ID 를 맞추는 것 (claude-plugins/agent-state/bin/agent-state)
-#   resurrect 가 패널 옵션만 읽어 agent 줄을 내는 것 (home/dot_config/tmux/scripts/executable_resurrect)
+#   resurrect 가 패널 옵션만 읽어 agent 줄을 내는 것 (home/dot_config/tmux/plugins/resurrect/bin/executable_resurrect)
 #   어댑터의 ls · status · 진입 스크립트 (home/dot_config/tmux/plugins/agent-state)
 #
 #   test/agent-state/run [hook|gc|resurrect|ls|status|entry]…     인자가 없으면 전부
@@ -39,7 +39,7 @@ $s"; return; }; done; ok "$n"; }
 A=$T/adapter; mkdir -p "$A/bin" "$T/home" "$T/scripts"
 /bin/cp "$SRC/plugins/agent-state/executable_agent-state.tmux" "$A/agent-state.tmux"
 for f in "$SRC"/plugins/agent-state/bin/executable_*; do b=${f##*/}; /bin/cp "$f" "$A/bin/${b#executable_}"; done
-/bin/cp "$SRC/scripts/executable_resurrect" "$T/scripts/resurrect"
+/bin/cp "$SRC/plugins/resurrect/bin/executable_resurrect" "$T/scripts/resurrect"
 chmod +x "$A/agent-state.tmux" "$A"/bin/* "$T/scripts/resurrect"
 SH=${AS_TEST_SH:-/bin/sh}
 if [ "$SH" != /bin/sh ]; then
