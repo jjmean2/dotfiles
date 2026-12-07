@@ -60,38 +60,29 @@
 #
 # man 페이지: ~/.jongwan/share/man/man1/git-merged.1. git 은 `git merged --help` 를 명령에 넘기지 않고 man 페이지를 연다.
 # 옵션을 바꾸면 위 사용법과 man 페이지를 같이 고친다 (test/git-merged/run 이 둘 다에 옵션이 모두 있는지 본다).
-#
-# 라이브러리로도 쓴다: source 하면 함수만 정의하고 아무것도 실행하지 않는다 (맨 아래). tmux-dev 의 워크트리 피커
-# (prefix W)가 그렇게 쓴다: 브랜치 수백 개를 프로세스를 새로 띄우지 않고 판정하고, merge_prepare 의 결과를 fork 한
-# 자식들이 상속받는다. source 하는 쪽이 base() 를 먼저 정의해 두면 그것을 쓴다 (없으면 여기 것).
-#   is_merged <브랜치> [<기준 ref> <브랜치 커밋> <기준 커밋>]   → 0/1, MERGED_HOW
-#   judge_ref · merge_prepare <기준 커밋> · in_merged_set <브랜치> · pr_file · pr_refresh · pr_merged <브랜치> <커밋>
-#   merged_how_text <방법> · merged_cache_prune
-# set -u · set -e · pipefail 아래에서도, 없이도 돈다. bash 3.2 에서 돈다.
+# bash 3.2 에서 돈다. 명령으로만 쓴다 (source 해서 함수로 쓰던 길은 쓰는 곳이 없어 없앴다).
 
 GIT_MERGED_CACHE="${GIT_MERGED_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/git-merged}"
 GIT_MERGED_NO_CACHE="${GIT_MERGED_NO_CACHE:-}"   # 1 이면 판정 캐시를 읽지도 쓰지도 않고, patch-id 인덱스도 임시 파일에 새로 만든다
 GIT_MERGED_MAX_COMMITS="${GIT_MERGED_MAX_COMMITS:-5000}"   # patch-id 인덱스가 담는 베이스 커밋 수의 상한 (대략)
 IDX_TIP=""; IDX_LOW=""; CACHED=""; CACHED_X=""; SQUASH_ID=""; SQUASH_MB=""; REBASE_IDS=""
 MERGE_READY=""; MERGED_SET=""; PATCHIDS=""; MERGED_HOW=""; MT_OBJECTS=""; PR_FILE=""; PR_BASE=""; PR_NUM=""
-MERGED_BASE=""   # --base (CLI). source 하는 쪽은 자기 base() 를 쓴다
+MERGED_BASE=""   # --base
 MERGED_SET_KNOWN=""   # 비어 있지 않으면 is_merged 가 in_merged_set 을 건너뛴다 (부른 쪽이 이미 가렸다)
-MERGED_PROGRESS=""   # 1 이면 진행 상황을 stderr 에 쓴다 (CLI 가 켠다. source 하는 쪽은 켜지 않으면 조용하다)
+MERGED_PROGRESS=""   # 1 이면 진행 상황을 stderr 에 쓴다 (stderr 가 터미널이면 켠다. 머리말의 GIT_MERGED_PROGRESS)
 progress() { [ -z "$MERGED_PROGRESS" ] || printf '\r\033[Kgit-merged: %s' "$*" >&2; }
 progress_done() { [ -z "$MERGED_PROGRESS" ] || printf '\r\033[K' >&2; }
 
-# 베이스 브랜치. source 하는 쪽이 이미 정의했으면 그것을 쓴다
-if ! declare -F base >/dev/null; then
-  default_base() {  # origin/HEAD 가 가리키는 브랜치의 로컬 사본 → main → master → HEAD
-    local b
-    if b=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); then
-      b=${b#origin/}; git show-ref -q --verify "refs/heads/$b" && { echo "$b"; return; }
-    fi
-    for b in main master; do git show-ref -q --verify "refs/heads/$b" && { echo "$b"; return; }; done
-    echo HEAD
-  }
-  base() { echo "${MERGED_BASE:-$(default_base)}"; }
-fi
+# 베이스 브랜치
+default_base() {  # origin/HEAD 가 가리키는 브랜치의 로컬 사본 → main → master → HEAD
+  local b
+  if b=$(git symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null); then
+    b=${b#origin/}; git show-ref -q --verify "refs/heads/$b" && { echo "$b"; return; }
+  fi
+  for b in main master; do git show-ref -q --verify "refs/heads/$b" && { echo "$b"; return; }; done
+  echo HEAD
+}
+base() { echo "${MERGED_BASE:-$(default_base)}"; }
 
 # 판정의 기준 ref. 로컬 베이스가 업스트림(origin/main 등)의 조상이면(= 뒤처졌거나 같으면) 업스트림이 둘 다를 담으므로
 # 업스트림으로 판정한다. 그래서 "로컬 main 또는 origin/main 에 들어 있으면 머지됨" 을 계산 한 번으로 얻는다.
@@ -345,9 +336,6 @@ merged_how_text() {  # 방법 → 한 줄 설명 (pr 은 pr_merged 가 둔 PR_NU
     pr)       printf 'pr: GitHub PR%s was merged into %s' "${PR_NUM:+ #$PR_NUM}" "${PR_BASE:-the base}" ;;
   esac
 }
-
-# source 됐으면 여기까지 (함수만 정의한다)
-if [ "${BASH_SOURCE[0]}" != "$0" ]; then return 0; fi
 
 # === CLI ============================================================================
 set -euo pipefail
