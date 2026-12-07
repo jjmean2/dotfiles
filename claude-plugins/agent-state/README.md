@@ -74,7 +74,7 @@ tmux 안에서는 알림 이스케이프를 패스스루로 감싸 보낸다. tm
 ## CLI
 
 `bin/agent-state` 는 Claude 세션 안에서는 PATH 에 있다. 셸에서는 플러그인 경로로 부른다. 이 명령은 상태를 **쓰는** 쪽이다.
-tmux 안에서 상태를 묻는 것(목록, 설치 점검)은 tmux 어댑터가 한다: `~/.config/tmux/plugins/agent-state/agent-state.tmux ls` · `status`
+tmux 안의 화면(표시, `prefix a` 의 모아 보기)과 설치 점검은 tmux 어댑터가 한다: `~/.config/tmux/plugins/agent-state/agent-state.tmux status`
 ([`docs/agent-state.md`](../../docs/agent-state.md) 의 "묻고 다루기").
 
 ```sh

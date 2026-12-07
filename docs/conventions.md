@@ -83,6 +83,6 @@ man 페이지와 `test/git-shelf/run` 이 있다). 다른 도구는 이것을 �
 
 `agent-state` 는 이 꼴이 아니다 (`docs/agent-state.md`). PATH 에 건 명령이 없고, 다른 도구가 기대는 계약은 명령이 아니라 tmux 패널
 옵션(`@agent_*`)이다: 쓰는 쪽은 Claude Code 플러그인(`claude-plugins/agent-state`. 그 `bin/agent-state` 는 훅이 부르고 Claude 세션
-안에서만 PATH 에 있다), 묻는 쪽은 tmux 어댑터의 하위 명령이다 (`~/.config/tmux/plugins/agent-state/agent-state.tmux ls | status`).
+안에서만 PATH 에 있다), 설치 점검은 tmux 어댑터의 하위 명령이다 (`~/.config/tmux/plugins/agent-state/agent-state.tmux status`).
 resurrect 처럼 그 상태가 필요한 도구는 명령을 부르지 않고 패널 옵션을 tmux 에 직접 묻는다. 테스트는 둘이다: 훅의 번역은
 `claude-plugins/agent-state/test/run`, tmux 쪽(패널 옵션 · `gc` · resurrect 의 `agent` 줄 · 어댑터)은 `test/agent-state/run`.

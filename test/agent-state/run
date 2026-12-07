@@ -2,9 +2,9 @@
 # test/agent-state/run — agent-state 의 tmux 쪽을 격리한 tmux 서버에서 확인한다.
 #   훅이 패널 옵션을 쓰는 것, gc 가 대화 ID 를 맞추는 것 (claude-plugins/agent-state/bin/agent-state)
 #   resurrect 가 패널 옵션만 읽어 agent 줄을 내는 것 (home/dot_config/tmux/scripts/executable_resurrect)
-#   어댑터의 ls · status · 진입 스크립트 (home/dot_config/tmux/plugins/agent-state)
+#   어댑터의 status · 진입 스크립트 (home/dot_config/tmux/plugins/agent-state)
 #
-#   test/agent-state/run [hook|gc|resurrect|ls|status|entry]…     인자가 없으면 전부
+#   test/agent-state/run [hook|gc|resurrect|status|entry]…     인자가 없으면 전부
 #
 # tmux 밖에서 레코드만 보는 훅 번역은 claude-plugins/agent-state/test/run 에 있다.
 # 격리: 스크립트는 모두 env -i 로 띄우고 TMUX · TMUX_PANE 을 이 테스트의 서버(tmux -L)로 적어 준다. 물려받게 두면 gc 가
@@ -186,46 +186,6 @@ t_resurrect() {
   fi
 }
 
-t_ls() {
-  start
-  local p1 p2 p3 p4 dead now; dead=$(deadpid); now=$(date +%s)
-  p1=$(newpane); p2=$(newpane); p3=$(newpane); p4=$(newpane)
-  set6() { tm set -p -t "$1" @agent_state "$2" \; set -p -t "$1" @agent_reason "$3" \; set -p -t "$1" @agent_name "$4" \; \
-              set -p -t "$1" @agent_pid "$5" \; set -p -t "$1" @agent_since "$6" \; set -p -t "$1" @agent_session "$7"; }
-  set6 "$P0" running ''         claude "$$"    $((now - 30))   conv-run
-  set6 "$p1" waiting permission claude "$$"    $((now - 400))  conv-wait
-  set6 "$p2" 'done'  ''         cursor "$SRV"  $((now - 7200)) conv-done
-  set6 "$p3" waiting question   claude "$dead" $((now - 9999)) conv-dead
-  local before out; before=$(all_opts)
-  out=$(run_ -- "$A/agent-state.tmux" ls --porcelain)
-  eq "ls: 줄은 급한 것부터, 주인이 죽은 패널은 뺀다" "$(printf '%s\n' "$out" | cut -f1,2 | tr '\t\n' ' ;')" "$p1 waiting;$p2 done;$P0 running;"
-  eq "ls --porcelain: 열 칸, 빈 칸은 -" "$(printf '%s\n' "$out" | sed -n 1p)" \
-    "$(printf '%s\twaiting\tpermission\tclaude\t%s\t%s\tconv-wait\tdemo:1.0\t%s\thook' "$p1" $((now - 400)) "$$" "$(tm display-message -p -t "$p1" '#{pane_current_path}')")"
-  eq "ls --porcelain: 이유가 없으면 -" "$(printf '%s\n' "$out" | sed -n 3p | cut -f3)" "-"
-  eq "ls: 읽기만 한다 (옵션이 그대로다)" "$(all_opts)" "$before"
-  out=$(run_ -- "$A/agent-state.tmux" ls --state waiting --state=done --porcelain | cut -f2 | tr '\n' ' ')
-  eq "ls --state: 고른 상태만" "$out" "waiting done "
-  out=$(run_ -- "$A/agent-state.tmux" ls)
-  in_ "ls: 사람용 표" "$out" "STATE" "waiting  claude   permission  6m" "done     cursor   -           2h" "demo:2.0"
-  out=$(run_ -- "$A/agent-state.tmux" ls --state error 2>&1); eq "ls: 없으면 표 없이 0" "$out|$?" "No agents|0"
-  run_ -- "$A/agent-state.tmux" ls --state bogus >/dev/null 2>&1; eq "ls: 모르는 상태는 2" "$?" 2
-  run_ -- "$A/agent-state.tmux" ls --json >/dev/null 2>&1; eq "ls: 모르는 인자는 2" "$?" 2
-  env -i PATH="$TP:/usr/bin:/bin" HOME="$T/home" TMUX="/nonexistent/sock,1,0" "$A/agent-state.tmux" ls >/dev/null 2>&1
-  eq "ls: 서버에 닿지 못하면 1" "$?" 1
-  # 진행 표시에서 읽은 줄: 어댑터가 켜져 있을 때만, 출처는 progress
-  out=$(run_ -- "$A/agent-state.tmux" ls --porcelain | cut -f1 | tr '\n' ' ')
-  printf '\033]9;4;3\007' >"$(tm display-message -p -t "$p4" '#{pane_tty}')"; sleep 0.3
-  if [ "$(tm display-message -p -t "$p4" '#{pane_pb_state}')" = indeterminate ]; then
-    out_ "ls: 어댑터가 꺼져 있으면 진행 표시 줄은 없다" "$(run_ -- "$A/agent-state.tmux" ls --porcelain)" "$p4"
-    run_ -- /bin/bash "$A/agent-state.tmux"
-    eq "ls: 진행 표시에서 읽은 줄 (출처 progress, 나머지는 -)" "$(run_ -- "$A/agent-state.tmux" ls --porcelain | grep "^$p4" | cut -f2-7,10)" \
-      "$(printf 'running\t-\t-\t-\t-\t-\tprogress')"
-    in_ "ls: 사람용 표에서 진행 표시 줄" "$(run_ -- "$A/agent-state.tmux" ls)" "running  (progress)"
-  else
-    ok "ls: (이 tmux 는 #{pane_pb_state} 가 없다: 진행 표시 줄은 건너뛴다)"
-  fi
-}
-
 # fake_claude <디렉토리> <설치된 판의 모양: new|old|none> <enabled: true|false|none> [minified]
 fake_claude() {
   local c=$1 root=$1/plugins/cache/mk/agent-state/9.9.9
@@ -304,31 +264,43 @@ t_status() {
 
 t_entry() {
   start
+  # 없앤 목록 명령(agent-ls)의 별칭이 떠 있는 서버에 남아 있는 꼴로 시작한다: 진입 스크립트가 거둔다
+  tm set -s 'command-alias[110]' "agent-ls=run-shell '$A/agent-state.tmux ls'"
   run_ -- /bin/bash "$A/agent-state.tmux"
-  in_ "entry: 별칭을 건다 (prefix : agent-ls / agent-status)" "$(tm show-options -s command-alias)" \
-    "agent-ls=run-shell '$A/agent-state.tmux ls'" "agent-status=run-shell '$A/agent-state.tmux status'"
+  in_ "entry: 별칭을 건다 (prefix : agent-status)" "$(tm show-options -s command-alias)" \
+    "agent-status=run-shell '$A/agent-state.tmux status'"
+  out_ "entry: 없앤 agent-ls 의 별칭이 남아 있으면 거둔다" "$(tm show-options -s command-alias)" "agent-ls"
   eq "entry: 에이전트 명령의 정규식을 옵션에 둔다" "$(tm show-options -gqv @agent_cmds | cut -c1-12)" '^([0-9]+[.]['
   # 별칭은 run-shell 이 띄운다: 그 작업이 같은 서버에 닿아야 한다
   tm set -p -t "$P0" @agent_state waiting \; set -p -t "$P0" @agent_name claude \; set -p -t "$P0" @agent_pid "$$" \; set -p -t "$P0" @agent_session conv
-  in_ "entry: 별칭으로 부른 ls 가 이 서버의 패널을 낸다" "$(tm agent-ls 2>&1)" "waiting  claude" "demo:0.0"
   in_ "entry: 별칭으로 부른 status" "$(CLAUDE_CONFIG_DIR=$T/no-such tm agent-status 2>&1 | tr -s ' ')" " ok adapter loaded" " ok agents 1 (1 waiting)"
   run_ -- /bin/bash "$A/agent-state.tmux"
-  eq "entry: 다시 읽어도 별칭이 쌓이지 않는다" "$(tm show-options -s command-alias | grep -c 'agent-')" 2
+  eq "entry: 다시 읽어도 별칭이 쌓이지 않는다" "$(tm show-options -s command-alias | grep -c 'agent-')" 1
   # 묻는 명령과 모르는 인자는 어댑터를 다시 읽지 않는다
   tm set -g @agent_badge SENTINEL
-  run_ -- /bin/bash "$A/agent-state.tmux" ls >/dev/null 2>&1
   run_ -- /bin/bash "$A/agent-state.tmux" status >/dev/null 2>&1
   run_ -- /bin/bash "$A/agent-state.tmux" bogus >/dev/null 2>&1; local rc=$?
   eq "entry: 모르는 인자는 2" "$rc" 2
-  eq "entry: ls · status · 모르는 인자는 옵션을 다시 쓰지 않는다" "$(tm show-options -gqv @agent_badge)" SENTINEL
-  in_ "entry: --help" "$(run_ -- /bin/bash "$A/agent-state.tmux" --help)" "agent-state.tmux ls" "@agent-state-enable"
+  run_ -- /bin/bash "$A/agent-state.tmux" ls >/dev/null 2>&1; rc=$?
+  eq "entry: 없앤 ls 도 모르는 인자다" "$rc" 2
+  eq "entry: status · 모르는 인자는 옵션을 다시 쓰지 않는다" "$(tm show-options -gqv @agent_badge)" SENTINEL
+  in_ "entry: --help" "$(run_ -- /bin/bash "$A/agent-state.tmux" --help)" "agent-state.tmux status" "@agent-state-enable"
+  out_ "entry: --help 에 없앤 ls 가 없다" "$(run_ -- /bin/bash "$A/agent-state.tmux" --help)" "agent-state.tmux ls"
   run_ -- /bin/bash "$A/agent-state.tmux" off
   eq "entry: off 는 별칭과 정규식 옵션을 거둔다" "$(tm show-options -s command-alias | grep -c 'agent-')|$(tm show-options -gqv @agent_cmds)" "0|"
   run_ -- /bin/bash "$A/agent-state.tmux" on
-  eq "entry: on 은 다시 건다" "$(tm show-options -s command-alias | grep -c 'agent-')" 2
+  eq "entry: on 은 다시 건다" "$(tm show-options -s command-alias | grep -c 'agent-')" 1
+  # 진행 표시(OSC 9;4)만 있는 패널: 훅이 쓴 옵션이 없어도 어댑터의 상태 식(@agent_st)이 running 으로 읽는다
+  local pb; pb=$(newpane)
+  printf '\033]9;4;3\007' >"$(tm display-message -p -t "$pb" '#{pane_tty}')"; sleep 0.3
+  if [ "$(tm display-message -p -t "$pb" '#{pane_pb_state}')" = indeterminate ]; then
+    eq "entry: 진행 표시만 있는 패널의 상태 식은 running" "$(tm display-message -p -t "$pb" '#{E:@agent_st}')" running
+  else
+    ok "entry: (이 tmux 는 #{pane_pb_state} 가 없다: 진행 표시는 건너뛴다)"
+  fi
 }
 
-[ $# -gt 0 ] || set -- hook gc resurrect ls status entry
+[ $# -gt 0 ] || set -- hook gc resurrect status entry
 for t in "$@"; do
   case $t in hook|gc|resurrect|ls|status|entry) "t_$t" ;; *) echo "모르는 항목: $t" >&2; exit 2 ;; esac
 done

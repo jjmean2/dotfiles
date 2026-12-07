@@ -20,11 +20,11 @@
 #   prefix M-a          나를 기다리는 다음 패널로 바로 가기 (waiting → error → done, 오래된 것부터)
 #   prefix M-A          지금 패널의 표시 지우기 (Esc 로 거절·중단하면 훅이 오지 않아 남는 표시용)
 #   @agent_cmds         에이전트로 보는 패널 명령의 정규식 (아래 @agent-state-agent-cmds 를 풀어 둔 것. status 가 읽는다)
-#   prefix : agent-ls / agent-status   아래 두 하위 명령의 별칭 (command-alias[110]·[111]. 결과는 패널 위에 뜬다)
+#   prefix : agent-status   아래 하위 명령의 별칭 (command-alias[111]. 결과는 패널 위에 뜬다)
 #
 # 묻는 명령 (읽기만 한다. 셸에서는 이 파일의 경로로, tmux 안에서는 위 별칭으로)
-#   agent-state.tmux ls [--state <상태>]… [--porcelain]   에이전트가 있는 패널의 목록 (bin/agent-state-ls 머리말)
-#   agent-state.tmux status                               설치 점검: 플러그인·훅·어댑터·패스스루·지금 패널 (bin/agent-state-status 머리말)
+#   agent-state.tmux status   설치 점검: 플러그인·훅·어댑터·패스스루·지금 패널 (bin/agent-state-status 머리말)
+#   에이전트가 있는 패널의 목록은 prefix a 가 보여 준다. 스크립트는 패널 옵션(@agent_*)을 tmux 에 직접 묻는다.
 #
 # 켜고 끄기
 #   agent-state.tmux off    조각을 비우고 키·훅을 푼다. 화면은 이 어댑터를 처음부터 읽지 않은 것과 같아진다.
@@ -57,11 +57,10 @@ set -eu
 DIR=$(cd "$(dirname "$0")" && pwd)
 # 묻는 명령은 옵션을 읽거나 쓰기 전에 가른다 (다시 읽기가 돌지 않게). 모르는 인자로는 아무것도 하지 않는다.
 case "${1:-}" in
-  ls)     shift; exec "$DIR/bin/agent-state-ls" "$@" ;;
   status) shift; exec "$DIR/bin/agent-state-status" "$@" ;;
   ''|on|off) ;;
   -h|--help) sed -n '2,/^set -eu$/{/^set -eu$/d;s/^# \{0,1\}//;p;}' "$0"; exit 0 ;;
-  *) echo "usage: agent-state.tmux [on | off | ls [--state <state>]... [--porcelain] | status]" >&2; exit 2 ;;
+  *) echo "usage: agent-state.tmux [on | off | status]" >&2; exit 2 ;;
 esac
 # opt: 설정 안 했으면 기본값, 빈 값으로 설정했으면 빈 값 (키를 끌 때). -v 없이 물으면 설정 안 한 옵션은 아무 줄도 안 나온다.
 opt() { if [ -n "$(tmux show-option -gq "$1")" ]; then tmux show-option -gqv "$1"; else printf '%s' "$2"; fi; }
@@ -222,8 +221,9 @@ if [ -n "$key_tree" ]; then
   open+=" choose-tree -hk -f '$pick' -F '$line'"
   tmux bind-key "$key_tree" if-shell -F '#{pane_modal_flag}' '' "$open"
 fi
-# prefix : agent-ls / agent-status. 번호를 고정해 다시 읽어도 쌓이지 않는다 (100~103 은 tmux.conf 의 resurrect 가 쓴다).
-tmux set-option -s 'command-alias[110]' "agent-ls=run-shell '$DIR/agent-state.tmux ls'"
+# prefix : agent-status. 번호를 고정해 다시 읽어도 쌓이지 않는다 (100~103 은 tmux.conf 의 resurrect 가 쓴다).
+# 110 은 없앤 목록 명령(agent-ls)의 자리였다: 떠 있는 서버에 남은 것을 거둔다.
+tmux set-option -su 'command-alias[110]' 2>/dev/null || true
 tmux set-option -s 'command-alias[111]' "agent-status=run-shell '$DIR/agent-state.tmux status'"
 [ -z "$key_jump" ] || tmux bind-key "$key_jump" run-shell -b "$DIR/bin/agent-state-jump '#{client_name}' '#{pane_id}'"
 [ -z "$key_clear" ] || tmux bind-key "$key_clear" run-shell -b "$DIR/bin/agent-state-ack '#{pane_id}'"

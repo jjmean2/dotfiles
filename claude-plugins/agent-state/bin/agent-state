@@ -5,7 +5,7 @@
 #   agent-state hook claude [이벤트]  훅 입력(JSON, stdin)을 상태로 번역한다 (hooks/hooks.json 이 부른다. Cursor 도 같은 줄을 부른다)
 #   agent-state emit <상태> [옵션]    다른 에이전트·스크립트용 일반 입구. 옵션: --agent A --session S --reason R
 #                                    --pid P (기본: 부모 프로세스) --cwd D
-#   agent-state list [--json]        살아 있는 레코드 목록 (들여다볼 때. tmux 안의 목록은 어댑터의 `agent-state.tmux ls`)
+#   agent-state list [--json]        살아 있는 레코드 목록 (들여다볼 때. tmux 안의 목록은 prefix a 의 모아 보기)
 #   agent-state gc                   주인 프로세스가 죽은 레코드와 tmux 패널 표시를 지우고, 패널의 대화 ID 를 레코드와 맞춘다
 #   agent-state dir                  레코드 디렉터리 경로
 #

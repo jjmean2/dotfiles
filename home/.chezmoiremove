@@ -58,3 +58,6 @@
 # wcd 는 rc.d/wtr.sh 가 정의한다. 남은 rc.d/wtp.sh 는 wtp 가 없어 아무 일도 하지 않지만 낡은 파일이라 지운다.
 .jongwan/bin/wtp
 .config/shell/rc.d/wtp.sh
+
+# agent-state 어댑터의 목록 명령을 없앴다 (2026-12-07. prefix a 의 모아 보기와 겹치고 스크립트용 출력은 읽는 곳이 없었다).
+.config/tmux/plugins/agent-state/bin/agent-state-ls

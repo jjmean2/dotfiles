@@ -5,7 +5,7 @@ agent-state 는 에이전트의 상태를 **훅이 한 번 알리고**, 그것�
 
 - 만드는 쪽: Claude Code 플러그인 [`claude-plugins/agent-state`](../claude-plugins/agent-state/README.md) (훅 + `bin/agent-state`).
   Cursor CLI 도 이 플러그인을 가져와 같은 훅을 돌린다 (아래 "Cursor CLI 훅 대응", 2026-11-24)
-- 받는 쪽: tmux 어댑터 `home/dot_config/tmux/plugins/agent-state` (탭·패널 테두리 표시, 키, 목록과 설치 점검), 터미널 알림.
+- 받는 쪽: tmux 어댑터 `home/dot_config/tmux/plugins/agent-state` (탭·패널 테두리 표시, 키, 모아 보기와 설치 점검), 터미널 알림.
   상태를 묻고 다루는 일은 tmux 패널 옵션을 읽는다 (2026-12-07 에 정한 방향, 아래 "묻고 다루기")
 
 2026-11-19 에 정한 설계다. 근거가 된 실측은 Claude Code 2.1.327, tmux 3.8 기준 (Ghostty 1.4.0 은 문서만 확인).
@@ -36,7 +36,7 @@ agent-state 는 에이전트의 상태를 **훅이 한 번 알리고**, 그것�
  [만드는 쪽]                 [쓰는 곳]                          [받는 쪽]
  Claude Code 훅 ──┐               ┌─ ① 레코드 파일 ─────────── 훅 자신 (앞 상태를 기억하는 자리)
  (다른 에이전트) ─┼→ agent-state ─┼─ ② tmux 패널 옵션 ──────┐
- 스크립트(emit) ──┘   (번역)      └─ ③ 자기 tty 로 OSC 9;4 ──┴─ tmux: 탭 배지·상태바·패널 테두리·모아 보기·목록, resurrect
+ 스크립트(emit) ──┘   (번역)      └─ ③ 자기 tty 로 OSC 9;4 ──┴─ tmux: 탭 배지·상태바·패널 테두리·모아 보기, resurrect
                                        + OSC 9 알림              (③ 은 #{pane_pb_state} 로)
 ```
 
@@ -95,8 +95,8 @@ macOS 는 dirhelper 가 매일 03:35 에 3일 넘은 임시 파일을 지운다(
 
 ### tmux 패널 옵션
 
-tmux 안이면 **그 에이전트가 떠 있는 패널**의 사용자 옵션에 쓴다. 표시(어댑터), 목록(`agent-state.tmux ls`), 저장과 복원(resurrect)이
-모두 이것만 읽는다. 옵션은 뒤에만 는다.
+tmux 안이면 **그 에이전트가 떠 있는 패널**의 사용자 옵션에 쓴다. 표시(어댑터)와 저장 · 복원(resurrect)이 모두 이것만 읽는다.
+옵션은 뒤에만 는다.
 
 | 옵션 | 값 |
 |---|---|
@@ -410,7 +410,7 @@ Cursor CLI 는 위처럼 Claude 플러그인을 가져오므로 따로 붙일 �
   진짜 Claude 를 띄우고 `send-keys` 로 조작했다. 중단 키는 사용자 설정이 Option+q 라 `M-q`, vim 입력 모드에서는 Esc 가 모드 전환에 먹힌다.
 - 번역: `claude-plugins/agent-state/test/run` 이 가짜 훅 입력(Claude, 그리고 Cursor 에서 기록한 입력)을 넣고 레코드를 확인한다.
 - tmux 쪽: `test/agent-state/run` 이 격리 서버에서 훅이 쓴 패널 옵션, `gc` 의 대화 ID 맞추기, resurrect 의 `agent` 줄, 어댑터의
-  `ls` · `status` · 진입 스크립트를 확인한다 (`AS_TEST_SH=/bin/dash` 로 다른 셸에서도).
+  `status` · 진입 스크립트를 확인한다 (`AS_TEST_SH=/bin/dash` 로 다른 셸에서도).
 - Cursor: 기록용 훅을 임시 작업 폴더의 `.cursor/hooks.json`·`.claude/settings.json` 에 걸고, 고친 플러그인은 `agent --plugin-dir <경로>` 로 올린다.
   `AGENT_STATE_DIR` 를 임시 디렉터리로 주면 실제 레코드와 섞이지 않는다. 터미널로 나간 이스케이프는 `tmux pipe-pane` 으로 받아 본다.
   `/quit` 은 입력 칸이 비어 있고 메뉴에 `/quit  Exit` 가 뜬 것을 확인한 뒤 Enter (아니면 프롬프트로 나간다).
@@ -446,28 +446,20 @@ resurrect 뿐이었다. 그래서 (사용자 결정):
 | 상태를 쓴다 | `agent-state hook claude <이벤트>` · `agent-state emit <상태> …` | 플러그인 |
 | 낡은 것을 치운다 | `agent-state gc` (세션이 시작할 때도 돈다) | 플러그인 |
 | 레코드를 들여다본다 | `agent-state list [--json]` · `agent-state dir` | 플러그인 |
-| 목록 | `agent-state.tmux ls [--state <상태>]… [--porcelain]` · `prefix : agent-ls` | 어댑터 |
 | 설치 점검 | `agent-state.tmux status` · `prefix : agent-status` | 어댑터 |
 | 모아 보기 · 다음 것으로 · 봤다 | `prefix a` · `prefix M-a` · `prefix M-A` (들어오면 저절로) | 어댑터 |
 | 켜고 끄기 | `agent-state.tmux on` · `off` | 어댑터 |
 
-어댑터의 명령은 설치된 자리의 경로로 부른다 (`~/.config/tmux/plugins/agent-state/agent-state.tmux ls`). tmux 안에서는 별칭이 있다.
+어댑터의 명령은 설치된 자리의 경로로 부른다 (`~/.config/tmux/plugins/agent-state/agent-state.tmux status`). tmux 안에서는 별칭이 있다.
 플러그인의 `agent-state` 는 Claude 세션 안에서만 PATH 에 있고, 셸에 따로 걸지 않는다 (훅이 부르는 것이 전부이므로).
 
-**`ls`.** 패널 옵션을 tmux 에 한 번 묻는다. 읽기만 하고, 주인 프로세스가 죽은 패널은 건너뛴다. 순서는 `prefix M-a` 와 같다
-(waiting → error → done → running → idle, 같은 상태끼리는 오래된 것부터).
+**목록 명령은 두지 않는다.** `agent-state.tmux ls` 와 `prefix : agent-ls` 를 두었다가 2026-12-07 에 없앴다 (사용자 결정). 사람이 보는
+목록은 `prefix a` 의 모아 보기와 겹쳤고, 스크립트용 출력(`--porcelain`)은 읽는 곳이 없었다. 스크립트가 상태를 알아야 하면 패널 옵션을
+tmux 에 직접 묻는다 (위 "방향" 의 계약 그대로다. resurrect 가 이렇게 한다):
 
+```sh
+tmux list-panes -a -F '#{pane_id} #{@agent_state} #{@agent_name} #{@agent_session}'
 ```
-STATE    AGENT    REASON      AGE   PANE               PATH
-waiting  claude   permission  6m    dotfiles:2.0       ~/dev/jwlee/dotfiles
-done     cursor   -           2h    api:1.1            ~/dev/api
-running  claude   -           30s   dotfiles:0.0       ~/dev/jwlee/dotfiles/.claude/worktrees/x
-```
-
-`--porcelain` 은 탭으로 나눈 열 칸이고 빈 칸은 `-` 다. 칸은 뒤에만 는다: 패널 ID · 상태 · 이유 · 에이전트 · 상태가 바뀐 시각 ·
-주인 pid · 대화 ID · 자리(세션:창.패널) · 패널의 지금 경로 · 출처. 출처는 `hook`(훅이 쓴 패널 옵션)이거나 `progress`(진행 표시에서
-읽은 것: 백그라운드 세션이 붙어 있는 패널. 어댑터가 켜져 있을 때만 나오고, 상태만 있다. 에이전트가 아닌 프로그램의 진행 표시일 수도 있다).
-`--json` 은 두지 않았다 (읽을 곳이 생기면 그때 모양을 정한다).
 
 **`status`.** 훅 → 패널 옵션 → 어댑터 → 터미널로 이어지는 고리를 한 화면에 낸다. 줄마다 `ok` · `missing`(끊겼다) · `warn`(일부가
 빠진다) · `info`(참고, 판정할 수 없음)가 붙고, `missing` · `warn` 이 하나라도 있으면 종료 코드 1 이다.
