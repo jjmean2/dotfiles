@@ -84,9 +84,8 @@ agent-state list            # 레코드를 들여다본다: STATE AGENT REASON A
 agent-state list --json     # 레코드 원문 (한 줄에 하나)
 ```
 
-0.3.0 에서 올린 뒤: 떠 있는 세션은 다시 띄우기 전까지 옛 사본의 훅을 부르고, 그 세션의 PATH 에 있는 `agent-state` 도 옛 사본이다.
-tmux 안에서 에이전트 세션을 하나 새로 띄우면(시작할 때 `gc` 가 돈다) 떠 있던 패널들의 `@agent_session` 이 채워진다.
-손으로 하려면 새 사본을 경로로 부른다: `~/.claude/plugins/cache/justwonder/agent-state/0.4.0/bin/agent-state gc` (tmux 안에서).
+0.3.0 에서 올린 뒤: 떠 있는 세션도 새 사본을 부른다 (2026-12-07 실측). 각 세션은 다음에 상태가 바뀔 때 `@agent_session` 을 쓰고,
+그때까지 가만히 있는 세션의 것은 `gc` 가 레코드에서 채운다 (tmux 안에서 에이전트 세션이 시작할 때마다 돈다. 손으로는 `agent-state gc`).
 
 ## 시험
 
