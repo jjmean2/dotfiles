@@ -3,7 +3,7 @@
 git 워크트리를 찾고, 만들고, 정리하는 명령 하나. 사람(셸), 스크립트(tmux-dev, handoff), 에이전트가 같은 명령을 쓴다.
 브랜치 보관은 따로 떼어 낸 `git-shelf` 가 맡는다 (아래 "git-shelf").
 
-2026-12-06 에 설계했다. 이 문서가 명세다. 구현 상태는 맨 아래 "구현 순서" 에 적는다.
+2026-12-06 에 설계했다. 이 문서가 설계의 명세다 (사용법의 원본은 man 페이지: 아래 "명령"). 구현 상태는 맨 아래 "구현 순서" 에 적는다.
 
 ## 왜 만드나
 
@@ -106,7 +106,32 @@ wtr [-C <디렉토리>] <명령> [옵션] [인자]
 만들기  add
 지우기  rm · gc
 셸      init
+도움말  help [<명령>] · -h · --help
 ```
+
+**사용자 문서의 원본은 man 페이지다** (2026-12-08, `git help` 처럼). 이 문서는 설계에서 정한 것과 그 까닭을 적고,
+옵션의 사용법과 출력의 모양은 man 페이지와 짧은 사용법이 원본이다. 옵션을 바꾸면 인자를 읽는 case 문, 짧은 사용법 두 벌,
+man 페이지 두 판을 같이 고친다. `test/wtr/run` 이 옵션마다 넷 모두에 적혔는지, 두 판의 절이 같은지 본다.
+
+| 부르는 꼴 | 내는 것 |
+|---|---|
+| `wtr -h` | 모든 명령의 짧은 사용법 (git 의 `-h` 처럼 표준 출력, 0) |
+| `wtr <명령> -h` | 그 명령의 사용법과 옵션 목록 |
+| `wtr --help`, `wtr help` | man 페이지 |
+| `wtr <명령> --help`, `wtr help <명령>` | man 페이지를 그 명령의 절(`.SS "wtr <명령>"`)에서 연다 (pager 가 less 일 때) |
+| `wtr` | 짧은 사용법을 표준 오류에, 2 |
+
+- **두 언어**: 영어가 기본이고 `LC_ALL` → `LC_MESSAGES` → `LANG` 가운데 처음 값이 있는 것이 `ko` 로 시작하면 한국어다
+  (POSIX 가 메시지 언어에 정한 순서). 짧은 사용법은 스크립트 안의 `usage_en` · `usage_ko`,
+  man 페이지는 `~/.jongwan/share/man/man1/wtr.1` 과 `~/.jongwan/share/man/ko.UTF-8/man1/wtr.1` 이다.
+  오류·알림과 사람용 출력의 문구는 영어 한 벌이다 (번역은 도움말만, 사용자 결정).
+- `help` 는 언어를 스스로 정해 그 판을 **파일로** `man` 에 넘긴다. macOS 의 `man` 은 `LANG`(없으면 `LC_CTYPE`)으로
+  `ko_KR.UTF-8`, `ko.UTF-8` 디렉토리를 찾으므로 (2026-12-08 실측: `LC_MESSAGES`·`LC_ALL` 은 보지 않는다), `man wtr` 에 맡기면 `-h` 와 다른 언어가 나올 수 있어서다.
+  `man wtr` 을 직접 치는 것도 된다 (man 은 PATH 의 `X/bin` 마다 `X/share/man` 을 찾는다). Linux 의 man-db 가
+  `ko.UTF-8` 디렉토리를 찾는지는 확인하지 않았다 (못 찾으면 영어판이 나온다. `wtr help` 는 상관없다).
+- 표준 출력이 터미널이 아니면(에이전트, 스크립트) 겹쳐 쓴 굵은 글씨를 지운 글자만 낸다. 한글은 여러 바이트라
+  `col -b` 가 깨뜨리므로 perl 로 지운다 (없으면 `col -bx`).
+- man 페이지가 없으면(스크립트만 복사한 곳) 짧은 사용법을 내고 stderr 에 한 줄 알린다. 종료 코드는 0.
 
 ### 공통 규칙
 
@@ -453,6 +478,7 @@ tmux-dev 가 남긴 `-2` 꼴의 보관은 그 이름의 브랜치로 보이고 `
 | 파일 | 자리 |
 |---|---|
 | 명령 | `home/dot_jongwan/bin/executable_wtr` → `~/.jongwan/bin/wtr` |
+| 설명서 | `home/dot_jongwan/share/man/man1/wtr.1` (영어), `home/dot_jongwan/share/man/ko.UTF-8/man1/wtr.1` (한국어) |
 | 셸 연결 | `home/dot_config/shell/rc.d/wtr.sh` (`wcd`) |
 | 테스트 | `test/wtr/run` |
 
