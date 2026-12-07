@@ -8,10 +8,12 @@ set -euo pipefail
 # 팝업이 떴다가 바로 사라진다 (2026-11-05). 순정 대응은 `prefix : source-file ~/.config/tmux/tmux.conf`
 # 이고, 이 스크립트는 그것을 apply 뒤에 자동으로 보내는 것뿐이다.
 #
-# run_onchange_ 스크립트라서 내용이 바뀔 때만 실행된다. 설정 파일과 tmux-dev 진입 스크립트(키를
-# 등록하는 쪽)의 해시를 박아 두어 그 파일들이 바뀌면 함께 다시 실행된다.
-# tmux.conf hash:     {{ include "dot_config/tmux/tmux.conf" | sha256sum }}
-# tmux-dev.tmux hash: {{ include "dot_config/tmux/plugins/tmux-dev/executable_tmux-dev.tmux" | sha256sum }}
+# run_onchange_ 스크립트라서 내용이 바뀔 때만 실행된다. 설정 파일과, 읽힐 때 키·옵션·조각을 등록하는 단위의 파일
+# (진입 스크립트, conf)의 해시를 박아 두어 그 파일들이 바뀌면 함께 다시 실행된다. 단위를 더하면 여기에도 한 줄 더한다.
+# tmux.conf hash:        {{ include "dot_config/tmux/tmux.conf" | sha256sum }}
+# tmux-dev.tmux hash:    {{ include "dot_config/tmux/plugins/tmux-dev/executable_tmux-dev.tmux" | sha256sum }}
+# agent-state.tmux hash: {{ include "dot_config/tmux/plugins/agent-state/executable_agent-state.tmux" | sha256sum }}
+# fingers.conf hash:     {{ include "dot_config/tmux/plugins/fingers/fingers.conf" | sha256sum }}
 
 command -v tmux >/dev/null 2>&1 || exit 0
 # 서버가 없으면 할 일이 없다 (다음에 시작할 때 새 설정을 읽는다). 서버 옵션(default-terminal 등)은

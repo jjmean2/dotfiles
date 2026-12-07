@@ -1,6 +1,6 @@
 #!/bin/sh
 # tmux-fingers 를 한 번에 하나만 돌리는 감싸개와, 키가 fingers 테이블에 갇혔을 때의 비상 탈출.
-# tmux.conf 의 "tmux-fingers" 절이 부른다. 왜 필요한지와 갇히는 원리는 그 절에 있다.
+# 같은 단위의 fingers.conf 가 부른다 (~/.config/tmux/plugins/fingers). 왜 필요한지와 갇히는 원리는 그 파일에 있다.
 #
 # 사용: fingers start <pane_id> [--mode jump]   prefix F / J 가 부른다. 실행 파일의 start 를 돌리고, 끝나면 남은
 #                                               흔적을 고치고(heal) 실행 표시를 지운다
