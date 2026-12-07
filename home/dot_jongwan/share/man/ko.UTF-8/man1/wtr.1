@@ -1,0 +1,447 @@
+.\" wtr(1) 한국어판. 영어판(../../man1/wtr.1)과 절·명령 절·옵션이 같아야 한다 (test/wtr/run 이 본다).
+.\" 디렉토리 이름이 ko.UTF-8 인 까닭: macOS 의 man 은 LANG=ko_KR.UTF-8 일 때 ko_KR.UTF-8, ko.UTF-8 순으로 찾는다.
+.\" `wtr help` 는 디렉토리를 스스로 골라 man 에 파일로 넘기므로 man 의 규칙과 무관하다.
+.TH WTR 1 "2026-12-08" "dotfiles" "사용자 명령"
+.SH 이름
+wtr \- git 워크트리를 찾고, 만들고, 정리한다
+.SH 사용법
+.nf
+\fBwtr\fR [\fB\-C\fR \fI<디렉토리>\fR] \fBls\fR [\fB\-a\fR] [\fB\-\-status\fR] [\fB\-\-base\fR \fI<ref>\fR] [\fB\-\-merged\fR | \fB\-\-dirty\fR | \fB\-\-clean\fR] [\fB\-\-missing\fR] [\fB\-\-managed\fR] [\fI<검색어>\fR...]
+\fBwtr\fR \fBstatus\fR [\fB\-\-base\fR \fI<ref>\fR] [\fI<대상>\fR]
+\fBwtr\fR \fBpath\fR [\fB\-i\fR] [\fI<검색어>\fR...]
+\fBwtr\fR \fBfind\fR [\fB\-\-tip\fR \fI<커밋>\fR] \fI<브랜치>\fR
+\fBwtr\fR \fBowner\fR [\fI<디렉토리>\fR...]
+\fBwtr\fR \fBmain\fR
+\fBwtr\fR \fBinfo\fR
+\fBwtr\fR \fBadd\fR [\fB\-\-base\fR \fI<ref>\fR] [\fB\-\-in\-stack\fR | \fB\-\-new\-worktree\fR] [\fB\-\-no\-setup\fR] [\fB\-n\fR] [\fB\-q\fR] \fI<브랜치>\fR
+\fBwtr\fR \fBrm\fR [\fB\-f\fR] [\fB\-\-keep\-branch\fR | \fB\-\-delete\-branch\fR] [\fB\-\-defer\fR] [\fB\-\-base\fR \fI<ref>\fR] [\fB\-n\fR] (\fI<대상>\fR... | \fB\-\-merged\fR)
+\fBwtr\fR \fBgc\fR [\fB\-n\fR]
+\fBwtr\fR \fBinit\fR (\fBzsh\fR | \fBbash\fR) [\fB\-\-cmd\fR \fI<이름>\fR]
+\fBwtr\fR \fBhelp\fR [\fI<명령>\fR]
+.fi
+.SH 설명
+\fBwtr\fR 는 git 저장소 하나의 워크트리를 나열하고, 어떤 브랜치를 어디서 고칠지 찾고,
+브랜치의 워크트리를 만들고, 워크트리를 그 브랜치와 함께 지운다.
+셸의 사람, 스크립트, 에이전트가 같은 방식으로 쓴다.
+.PP
+읽기는 누가 어디에 만들었든 모든 워크트리에 똑같이 동작한다: 모든 정보가 \fBgit worktree list\fR 에서 온다.
+위치 규칙(\fB설정\fR 참고)은 \fBwtr add\fR 가 새 워크트리를 놓을 자리만 정한다. 이미 있는 워크트리는 옮기지 않는다.
+.PP
+\fBwtr\fR 는 묻지 않는다 (고르라고 시킨 \fBpath \-i\fR 만 예외). 데이터는 표준 출력, 알림은 표준 오류로 나간다.
+브랜치는 언제나 \fBgit\-shelf\fR(1) 로 먼저 보관한 뒤에 지우므로 되살릴 수 있다.
+.PP
+\fBwtr\fR 는 git 만 건드린다. fetch 하지 않고, tmux·편집기·에이전트를 모른다. 그런 도구들이 \fBwtr\fR 를 부른다.
+.SH 공통 옵션
+.TP
+\fB\-C\fR \fI<디렉토리>\fR
+\fI<디렉토리>\fR 에서 실행한 것처럼 동작한다. 명령 앞에 둔다.
+.TP
+\fB\-\-porcelain\fR
+스크립트용 탭 형식으로 낸다 (\fB출력\fR 참고). \fBinit\fR 을 뺀 모든 명령이 받는다.
+.TP
+\fB\-h\fR
+짧은 사용법. 명령 앞에 두면 전체 명령의, 명령 뒤에 두면 그 명령의 사용법을 낸다.
+.TP
+\fB\-\-help\fR
+이 설명서를 연다. 명령 뒤에 두면 그 명령의 절에서 연다 (pager 가 \fBless\fR 일 때).
+.SH 대상과 검색어
+\fI<대상>\fR(\fBstatus\fR, \fBrm\fR)은 \fB.\fR 이거나 \fB/\fR, \fB./\fR, \fB../\fR, \fB~\fR 로 시작하면 경로이고,
+그 경로를 담는 워크트리를 뜻한다. 그 밖에는 브랜치 이름이다.
+.PP
+\fI<검색어>\fR(\fBls\fR, \fBpath\fR)는 브랜치 이름과 워크트리 디렉토리 이름에서 찾는 조각이다.
+모든 검색어가 맞아야 하고 순서는 상관없다. 검색어에 대문자가 있을 때만 대소문자를 가린다.
+.SH 명령
+.SS "wtr ls"
+워크트리 목록. 메인 체크아웃이 맨 앞이고, 나머지 워크트리는 최근 커밋 순이다.
+\fB\-a\fR 를 주면 워크트리가 없는 로컬 브랜치와 원격에만 있는 브랜치가 뒤에 붙는다.
+목록은 오류가 되지 않는다: 비어 있어도 0 으로 끝난다.
+.TP
+\fB\-a\fR, \fB\-\-all\fR
+워크트리가 없는 로컬 브랜치(종류 \fBbranch\fR)와 원격에만 있는 브랜치(종류 \fBremote\fR)도 낸다.
+.TP
+\fB\-\-status\fR
+상태 칸을 채운다: 커밋 안 된 변경, 베이스 대비 상태, 업스트림 대비 상태.
+워크트리마다 \fBgit status\fR 를, 전체에 \fBgit merged\fR 를 한 번 돌리므로 기본으로는 끈다.
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+베이스 브랜치 대신 \fI<ref>\fR 를 기준으로 머지 여부를 판정한다. \fB\-\-status\fR 를 켠다.
+.TP
+\fB\-\-merged\fR, \fB\-\-dirty\fR, \fB\-\-clean\fR
+머지된 것만, 커밋 안 된 변경이 있는 워크트리만, 없는 워크트리만. 모두 \fB\-\-status\fR 를 켠다.
+.TP
+\fB\-\-missing\fR
+디렉토리가 사라진 워크트리만.
+.TP
+\fB\-\-managed\fR
+\fBwtr\fR 의 루트 아래에 있는 워크트리만 (\fB설정\fR 참고).
+.PP
+\fBlist\fR 는 같은 명령이다.
+.PP
+상태 칸(\fB\-\-status\fR)은 다음 가운데 하나다:
+.TP
+\fBmerged\fR
+브랜치가 베이스에 들어갔다. porcelain 형식에는 방법이 붙는다:
+\fBancestor\fR, \fBrebase\fR, \fBsquash\fR, \fBtree\fR, \fBpr\fR (PR 번호와 함께).
+.TP
+\fBnew\fR
+제 커밋이 없고 그 브랜치에서 커밋한 적도 없다 (갓 만든 브랜치). "머지됨" 이 아니므로 \fB\-\-merged\fR 로 지워지지 않는다.
+.TP
+\fB+\fR\fIN\fR
+베이스에 없는 커밋이 \fIN\fR 개.
+.PP
+베이스 브랜치 자신과 detached 워크트리에는 상태가 없다.
+로컬 베이스 브랜치가 업스트림보다 뒤처져 있으면 업스트림(예: \fBorigin/main\fR)을 기준으로 삼는다.
+.PP
+porcelain: 항목마다 한 줄, 칸 14개.
+.RS
+.nf
+ 1 kind          main | linked | branch | remote
+ 2 path          없으면 \-
+ 3 branch        detached 면 \-
+ 4 head          커밋 SHA
+ 5 flags         current, detached, locked, missing (쉼표로) 또는 \-
+ 6 managed       1 | 0
+ 7 commit_time   epoch 초
+ 8 dirty         변경 수, git status 가 실패하면 ?, 계산하지 않았으면 \-
+ 9 state         merged:<방법> | merged:pr:#<번호> | new | +<수> | \-
+10 upstream      = | +<앞섬>\-<뒤처짐> | gone | \-
+11 remote_ref    remote 항목만, 아니면 \-
+12 subject       비면 \-
+13 upstream_ref  업스트림 ref (\-\-status 가 없어도 낸다) 또는 \-
+14 base          9번 칸을 판정한 기준 ref, 또는 \-
+.fi
+.RE
+.SS "wtr status"
+워크트리 하나(기본: 지금 있는 워크트리)를 자세히 보인다: 상태, 커밋 안 된 변경,
+\fBwtr rm\fR 이 지울 수 있는지와 못 지우면 그 이유.
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+\fBls\fR 와 같다. 여기 준 로컬 브랜치도 베이스 브랜치로 친다 (지우지 않는다).
+.PP
+대상이 없으면 1 로 끝난다.
+.PP
+porcelain: \fI키\fR<TAB>\fI값\fR 줄. 값이 없는 키는 내지 않는다.
+.RS
+.nf
+kind path branch head flags managed commit_time dirty state base upstream upstream_ref subject
+change<TAB><코드><TAB><경로>               변경마다, 50줄까지
+changes_truncated<TAB>1                    더 있었을 때
+blocker<TAB><이유><TAB><1|0><TAB><설명>     1 = \-\-force 로 넘을 수 있다
+removable<TAB>1|0
+branch_action<TAB>delete|keep|none
+.fi
+.RE
+.PP
+\fBbranch_action\fR 은 \fBwtr rm\fR 이 브랜치를 어떻게 할지다:
+\fBdelete\fR 머지됐거나 커밋한 적이 없다, \fBkeep\fR 베이스에 없는 커밋이 있다,
+\fBnone\fR 브랜치가 없거나(detached) 베이스 브랜치다.
+.SS "wtr path"
+검색어에 맞는 워크트리의 경로를 낸다. 여럿이 맞으면 한 줄에 하나씩.
+브랜치 이름이 검색어와 똑같은 것이 있으면 그것 하나만 낸다 (\fBwtr path main\fR 은 \fBmain\fR 만 낸다).
+detached 워크트리와 디렉토리가 사라진 워크트리는 뺀다.
+\fB$(...)\fR 로 받는 명령이라 터미널에서도 경로만 낸다.
+맞는 것이 없으면 1 로 끝난다.
+.TP
+\fB\-i\fR, \fB\-\-interactive\fR
+여럿이 맞으면 \fBfzf\fR 로 하나를 고른다 (fzf 가 없거나 \fBWTR_PICKER=select\fR 면 번호 메뉴).
+검색어가 없으면 전체에서 고른다. 고르기를 취소하면 130, 터미널이 없으면 1 로 끝난다.
+.SS "wtr find"
+\fI<브랜치>\fR 를 어디서 고칠지 알려 준다. 읽기만 한다.
+.TP
+\fBself\fR
+그 브랜치가 체크아웃된 워크트리가 있다 (메인 체크아웃일 수도 있다).
+.TP
+\fBstack\fR
+어디에도 체크아웃돼 있지 않지만, 그 브랜치를 조상으로 품은 워크트리가 있다:
+워크트리 하나에서 쌓은 PR 스택의 아래 브랜치다. 거기서 고친다. 그 브랜치로 워크트리를 따로 만들면
+스택 워크트리에서 체크아웃할 수 없게 되고 \fBgit rebase \-\-update\-refs\fR 도 그 브랜치를 옮기지 않는다.
+기본 브랜치가 체크아웃된 워크트리는 치지 않는다. 여럿이면 지금 있는 워크트리를, 아니면 가장 가까운 것을 고른다.
+로컬 브랜치 끝으로 먼저 보고, 없으면 \fB\-\-tip\fR 으로 본다. 이미 베이스 브랜치에 들어 있는 끝은 스택이 아니다
+(베이스에서 가른 워크트리가 모두 품기 때문이다).
+.TP
+\fBnone\fR
+둘 다 아니다. \fBnone\fR 도 답이므로 종료 코드는 0 이다.
+.TP
+\fB\-\-tip\fR \fI<커밋>\fR
+로컬 브랜치가 없을 때 찾을 커밋 (예: PR 의 head).
+.PP
+porcelain: \fI키\fR<TAB>\fI값\fR 줄. 키는
+\fBbranch kind worktree checkout matched candidate missing main here create_path create_exists create_base\fR.
+\fBcheckout\fR 은 그 워크트리에 체크아웃된 브랜치(\fBstack\fR 이면 위 브랜치),
+\fBmatched\fR 는 \fBbranch\fR 또는 \fBtip\fR, \fBcandidate\fR 는 해당하는 워크트리마다 한 줄,
+\fBmissing\fR 은 등록돼 있지만 디렉토리가 사라진 워크트리다.
+\fBcreate_*\fR 는 종류가 \fBself\fR 가 아닐 때 낸다: \fBwtr add\fR 가 만들 자리,
+브랜치가 있는 곳(\fBlocal\fR, \fBremote\fR, \fBno\fR), 새 브랜치를 가를 ref.
+.SS "wtr owner"
+디렉토리마다 그것을 담는 가장 깊은 워크트리를 낸다 (기본: 현재 디렉토리).
+가장 깊은 것이라 메인 체크아웃이 그 안에 든 워크트리를 삼키지 않는다.
+어느 워크트리에도 속하지 않는 디렉토리가 하나라도 있으면 1 로 끝난다.
+.PP
+porcelain: 입력마다 \fI<디렉토리>\fR<TAB>\fI<워크트리>\fR<TAB>\fI<브랜치>\fR.
+터미널에서는 입력이 하나면 워크트리만, 여럿이면 \fI<디렉토리>\fR \(-> \fI<워크트리>\fR.
+.SS "wtr main"
+메인 체크아웃의 경로를 낸다. \fBwcd \-m\fR 이 그리로 간다.
+.SS "wtr info"
+이 저장소에서 \fBwtr\fR 가 쓰는 값과 설정마다 그 출처를 보인다.
+.PP
+porcelain: \fI키\fR<TAB>\fI값\fR[<TAB>\fI출처\fR]. 키는
+\fBmain here name base root\fR(이 저장소의 새 워크트리가 모이는 디렉토리)와
+\fBsettings.root settings.location settings.name settings.setup\fR.
+출처는 \fBrepo\fR, \fBglobal\fR, \fBdefault\fR, \fBenv\fR 가운데 하나다.
+.SS "wtr add"
+\fI<브랜치>\fR 의 워크트리를 확보한다. \fBmkdir \-p\fR 와 같은 뜻이다: 있으면 그것을 내고, 없으면 만든다.
+.PP
+새 워크트리의 자리는 \fI<root>\fR\fB/\fR\fI<name>\fR\fB/\fR\fI<브랜치의 / 를 \- 로>\fR 이다.
+로컬 브랜치는 그대로 쓰고, 원격 하나에만 있는 브랜치는 추적 브랜치를 만들고,
+그 밖에는 베이스에서 새 브랜치를 가른다 (베이스가 원격 ref 면 업스트림을 잡지 않는다).
+등록은 있는데 디렉토리가 사라진 워크트리는 prune 한 뒤 다시 만든다.
+만든 뒤 그 안에서 \fBwtr.setup\fR 을 한 번 돌린다. 실패해도 워크트리는 남고 종료 코드는 0 이다.
+.PP
+막히면 1 로 끝난다:
+\fBstack\fR 브랜치가 스택 워크트리에 들어 있는데 플래그가 없다 (또는 \fB\-\-in\-stack\fR 인데 찾지 못했다),
+\fBmain\-checkout\fR 브랜치(또는 그것을 품은 스택)가 메인 체크아웃에 체크아웃돼 있다,
+\fBpath\-exists\fR 그 자리에 다른 것이 있다, 또는 모음 디렉토리가 이름이 같은 다른 저장소의 것이다
+(\fBwtr.name\fR 을 정한다).
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+새 브랜치를 가를 곳. 기본은 베이스 브랜치.
+.TP
+\fB\-\-in\-stack\fR
+브랜치가 스택 워크트리에 들어 있으면 그 워크트리를 쓴다 (체크아웃은 바꾸지 않는다).
+.TP
+\fB\-\-new\-worktree\fR
+스택에 들어 있어도 새 워크트리를 만든다. 스택을 찾지 않으므로 빠르다.
+.TP
+\fB\-\-no\-setup\fR
+\fBwtr.setup\fR 을 돌리지 않는다.
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+할 일만 낸다.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+경로만 낸다. 막히면 표준 출력은 비고 이유는 표준 오류로 나간다.
+.PP
+porcelain: \fI키\fR<TAB>\fI값\fR 줄. 키는
+\fBbranch worktree created source from stack main setup dry_run blocked detail candidate\fR.
+\fBcreated\fR 와 \fBdry_run\fR 은 1 또는 0,
+\fBsource\fR 는 \fBexisting\fR, \fBstack\fR, \fBlocal\-branch\fR, \fBremote\-branch\fR, \fBnew\-branch\fR,
+\fBsetup\fR 은 \fBok\fR, \fBfailed\fR, \fBskipped\fR, \fBnone\fR 가운데 하나다.
+.SS "wtr rm"
+워크트리와 그 브랜치를 지운다. \fBwtr\fR 가 만들지 않은 워크트리도 지운다.
+대상마다: 검사하고, 워크트리를 지우고(\fBgit worktree remove\fR), 브랜치를 보관한 뒤 지운다(\fBgit shelf add\fR).
+브랜치는 머지됐거나 new 일 때만 지운다. 아니면 남기고 알린다.
+워크트리가 없는 브랜치는 브랜치 단계만 하고, 디렉토리가 사라진 워크트리는 등록만 지운다.
+지우려는 워크트리 안에서 불러도 된다.
+대상 하나가 막혀도 나머지는 계속한다.
+막힌 것이 있으면 1 로 끝난다.
+.TP
+\fB\-\-merged\fR
+대상 대신: 머지됐고 깨끗한 워크트리 전부와, 워크트리가 없는 머지된 브랜치 전부.
+.TP
+\fB\-\-keep\-branch\fR
+워크트리만 지운다.
+.TP
+\fB\-\-delete\-branch\fR
+머지 안 된 브랜치도 지운다. 이것도 먼저 보관한다.
+.TP
+\fB\-f\fR, \fB\-\-force\fR
+\fBdirty\fR, \fBsubmodule\fR, \fBunchecked\fR, \fBlocked\fR, \fBdetached\fR 를 넘어간다.
+.TP
+\fB\-\-defer\fR
+지우는 대신 옆의 \fB.trash/\fR 디렉토리로 옮긴다. 경로는 바로 빈다.
+실제 삭제는 나중에 \fBwtr gc\fR 가 한다. 옮길 수 없으면 바로 지운다.
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+\fBls\fR 와 같다. 여기 준 로컬 브랜치도 베이스 브랜치로 친다.
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+대상마다 될 일과, 막힌다면 그 이유를 낸다.
+.PP
+막는 이유 (\fB\-\-force\fR 는 뒤의 다섯을 넘는다):
+.TP
+\fBmain\fR
+메인 체크아웃.
+.TP
+\fBbase\fR
+베이스 브랜치.
+.TP
+\fBdirty\fR
+커밋 안 된 변경.
+.TP
+\fBsubmodule\fR
+서브모듈에만 있는 것: 변경, 어느 원격에도 없는 커밋, stash.
+.TP
+\fBunchecked\fR
+git 이 실패해 검사하지 못했다.
+.TP
+\fBlocked\fR
+잠긴 워크트리.
+.TP
+\fBdetached\fR
+detached 워크트리의 커밋을 어느 브랜치·태그·보관도 가리키지 않는다. 지우면 그 커밋을 찾을 길이 남지 않는다.
+.PP
+\fBnot\-found\fR(그런 대상이 없다)와 \fBfailed\fR(git 이 거절했다)도 같은 식으로 알린다.
+.PP
+porcelain: 대상마다 한 줄, 하나를 끝낼 때마다 낸다. 칸 9개.
+.RS
+.nf
+1 target            준 그대로
+2 result            removed | kept\-branch | pruned | blocked
+3 branch            또는 \-
+4 worktree          또는 \-
+5 shelf_ref         브랜치를 보관한 자리, 또는 \-
+6 reasons           막은 이유들(쉼표로), 또는 \-
+7 unmerged_commits  베이스에 없는 커밋 수, 또는 \-
+8 branch_kept       unmerged | requested | failed | \-
+9 detail            이유의 설명, 보관하지 못한 까닭, 또는 \-
+.fi
+.RE
+.PP
+\fB\-n\fR 이면 result 는 "이렇게 될 것" 이다.
+\fBbranch_kept\fR 의 \fBfailed\fR 는 보관하지 못해 브랜치를 남겼다는 뜻이다. 워크트리는 지웠고 종료 코드는 0 이다.
+.SS "wtr gc"
+\fBwtr rm \-\-defer\fR 가 휴지통에 남긴 것을 지우고, 디렉토리가 사라진 워크트리의 등록을 prune 한다.
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+지울 것만 낸다.
+.PP
+porcelain: \fBtrash\fR<TAB>\fI<경로>\fR 와 \fBpruned\fR<TAB>\fI<경로>\fR 줄.
+.SS "wtr init"
+워크트리로 옮겨 가는 셸 함수와 브랜치 이름의 Tab 완성을 출력한다.
+\fI~/.zshrc\fR 에 \fBeval "$(wtr init zsh)"\fR 로 넣는다 (\fI~/.bashrc\fR 에는 \fBbash\fR).
+.TP
+\fB\-\-cmd\fR \fI<이름>\fR
+함수 이름. 기본은 \fBwcd\fR.
+.PP
+\fBwcd\fR \fI<검색어>\fR... 는 \fBcd "$(wtr path \-i\fR \fI<검색어>\fR...\fB)"\fR 이다.
+\fBwcd\fR 만 치면 전체에서 고르고, \fBwcd \-m\fR 은 메인 체크아웃으로 간다.
+.SS "wtr help"
+이 설명서를 연다. \fI<명령>\fR 을 주면 그 명령의 절에서 연다. \fB\-\-help\fR 와 같다.
+설명서가 설치돼 있지 않으면 짧은 사용법을 대신 낸다.
+.SH 출력
+\fBinit\fR 을 뺀 모든 명령에 형식이 둘 있다.
+.TP
+사람용
+표준 출력이 터미널일 때. 홈 아래의 경로는 \fB~\fR 로 줄인다.
+\fBNO_COLOR\fR 가 없으면 색을 쓴다. 모양은 바뀔 수 있다.
+.TP
+porcelain
+\fB\-\-porcelain\fR 을 주거나, 표준 출력이 터미널이 아닐 때의 기본.
+칸은 탭으로 나눈다. 값 안의 탭과 줄바꿈은 공백으로 바꾸고, 빈 칸은 \fB\-\fR 로 쓴다:
+\fBIFS=$'\et' read\fR 는 이어진 탭을 하나로 합쳐 뒤 칸을 밀기 때문이다.
+칸과 키는 언제나 뒤에만 늘린다.
+\fBread\fR 로 줄을 읽을 때는 끝에 버리는 변수를 하나 둔다 (마지막 변수가 남은 칸을 모두 받는다).
+.SH 종료 코드
+.TP
+\fB0\fR
+성공.
+.TP
+\fB1\fR
+찾지 못했거나, 막혀서 손대지 않은 것이 있다. 출력은 그래도 모두 낸다.
+.TP
+\fB2\fR
+잘못된 사용이나 실패. 표준 출력은 비고 표준 오류에 \fBwtr: \fR\fI<이유>\fR 한 줄이 나온다.
+.TP
+\fB130\fR
+고르기(\fBpath \-i\fR)를 취소했다.
+.SH 설정
+설정은 저장소별 또는 전역 git 설정이다 (\fBgit config [\-\-global] wtr.\fR\fI<키>\fR).
+\fBwtr info\fR 가 적용되는 값을 보인다. 설정은 \fBwtr add\fR 가 워크트리를 만들 자리를 정한다.
+같은 루트가 \fBls\fR 의 \fBmanaged\fR 칸과 \fBfind\fR 의 \fBcreate_*\fR 키도 정한다. 그 밖의 읽기는 설정과 무관하다.
+.TP
+\fBwtr.root\fR
+워크트리 모음을 두는 곳. 기본은 \fI$XDG_DATA_HOME/wtr/worktrees\fR (\fI~/.local/share/wtr/worktrees\fR).
+절대 경로여야 하고 \fB~\fR 는 펼친다.
+.TP
+\fBwtr.location\fR
+\fBcentral\fR(기본): \fI<root>\fR\fB/\fR\fI<name>\fR\fB/\fR...
+\fBsibling\fR: \fI<메인 체크아웃의 부모>\fR\fB/\fR\fI<name>\fR\fB.worktrees/\fR...
+.TP
+\fBwtr.name\fR
+이 저장소의 모음 이름. 기본은 메인 체크아웃의 디렉토리 이름.
+.TP
+\fBwtr.setup\fR
+새 워크트리마다 그 안에서 한 번 돌릴 셸 명령. \fBWTR_MAIN\fR, \fBWTR_PATH\fR, \fBWTR_BRANCH\fR 가 주어진다.
+예: \fBcp "$WTR_MAIN/.env" .\fR
+.PP
+베이스 브랜치는 \fBorigin/HEAD\fR 가 가리키는 이름의 로컬 브랜치, 없으면 \fBmain\fR, 그다음 \fBmaster\fR 다.
+.PP
+\fBwtr.location\fR 이 잘못됐거나 \fBwtr.root\fR 가 상대 경로면 \fBadd\fR 와 \fBinfo\fR 는 실패하고,
+읽기 명령은 알린 뒤 \fBmanaged\fR 와 만들 자리 없이 답한다.
+.SH 환경 변수
+.TP
+\fBWTR_ROOT\fR
+\fBwtr.root\fR 를 덮는다.
+.TP
+\fBWTR_PICKER\fR
+\fBselect\fR 면 \fBpath \-i\fR 가 \fBfzf\fR 대신 번호 메뉴를 쓴다.
+.TP
+\fBNO_COLOR\fR
+사람용 형식에서 색을 쓰지 않는다.
+.TP
+\fBLC_ALL\fR, \fBLC_MESSAGES\fR, \fBLANG\fR
+이 순서로 처음 값이 있는 것이 \fB\-h\fR 와 \fBwtr help\fR 의 언어를 정한다: \fBko\fR 로 시작하면 한국어, 아니면 영어.
+.SH 예
+워크트리 목록을 상태와 함께 본다:
+.PP
+.RS
+.nf
+$ wtr ls \-a \-\-status
+   BRANCH      STATE   DIRTY  AGE  PATH
+>* main                       1s   ~/src/app
+   feat/login  +2          1  1s   ~/.local/share/wtr/worktrees/app/feat\-login
+   fix/typo    merged         1s   ~/.local/share/wtr/worktrees/app/fix\-typo
+   old/spike   new            1s   (branch)
+base: main
+.fi
+.RE
+.PP
+\fB>\fR 는 지금 있는 워크트리, \fB*\fR 는 메인 체크아웃이다.
+.PP
+브랜치의 워크트리를 만들고 그리로 간다:
+.PP
+.RS
+.nf
+$ cd "$(wtr add \-q feat/new)"
+$ wcd login                  # eval "$(wtr init zsh)" 를 해 두었을 때
+.fi
+.RE
+.PP
+워크트리를 지울 수 있는지 본다:
+.PP
+.RS
+.nf
+$ wtr status feat/login
+feat/login  ~/.local/share/wtr/worktrees/app/feat\-login
+  state     +2 commit(s) not in main
+  changes   1 uncommitted
+              ?? notes.md
+  remove    blocked \(bu dirty: 1 uncommitted change(s) (\-\-force)
+.fi
+.RE
+.PP
+머지된 것을 모두 치운다. 먼저 무엇이 지워질지 본다:
+.PP
+.RS
+.nf
+$ wtr rm \-\-merged \-n
+removed  fix/typo  worktree + branch
+1 target(s): 1 removed, 0 branch kept, 0 pruned, 0 blocked
+(dry run: nothing was changed)
+$ wtr rm \-\-merged
+removed  fix/typo  worktree + branch \(bu shelved \(-> refs/archive/2026\-12\-08/fix/typo
+$ git shelf restore fix/typo     # 마음이 바뀌었을 때
+.fi
+.RE
+.PP
+스크립트에서 목록을 읽는다:
+.PP
+.RS
+.nf
+wtr ls \-\-porcelain | while IFS=$'\et' read \-r kind path branch _; do
+    printf '%s %s\en' "$branch" "$path"
+done
+.fi
+.RE
+.SH 함께 볼 것
+\fBgit\-worktree\fR(1), \fBgit\-shelf\fR(1), \fBgit\-merged\fR(1)

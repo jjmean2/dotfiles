@@ -1,35 +1,12 @@
 #!/usr/bin/env bash
-# wtr: git 워크트리를 찾고, 만들고, 정리한다. 명세는 저장소의 docs/wtr.md (이 파일은 그 문서를 따른다).
+# wtr: git 워크트리를 찾고, 만들고, 정리한다. 설계는 저장소의 docs/wtr.md.
 #
-#   wtr ls [-a] [--status] [검색어…]                워크트리 목록 (-a: 워크트리 없는 브랜치·원격 브랜치도)
-#          --status                                 커밋 안 된 변경 수 · 베이스 대비 상태(merged | new | +N) · 업스트림 대비
-#          --merged | --dirty | --clean             상태로 거르기 (--status 를 켠다).  --missing | --managed 도 거르기
-#          --base <ref>                             상태를 판정할 베이스 (기본: 베이스 브랜치. --status 를 켠다)
-#   wtr status [--base <ref>] [<브랜치|경로>]       하나를 자세히: 변경 목록, 지울 수 있는지와 막는 이유 (기본: 지금 워크트리)
-#   wtr path [-i] [검색어…]                         검색어에 맞는 워크트리의 경로 (-i: 여럿이면 하나를 고른다)
-#   wtr find [--tip <커밋>] <브랜치>                이 브랜치를 고칠 곳: self | stack | none
-#   wtr owner [<디렉토리>…]                         그 디렉토리를 담는 가장 깊은 워크트리
-#   wtr add [--base <ref>] <브랜치>                 그 브랜치의 워크트리를 확보한다 (있으면 그대로, 없으면 만든다)
-#          --in-stack | --new-worktree              스택 워크트리에 든 브랜치일 때: 그 워크트리를 쓴다 | 그래도 새로 만든다 (스택을 찾지 않는다)
-#          --no-setup · -n, --dry-run · -q          wtr.setup 을 안 돌린다 · 할 일만 낸다 · 경로 한 줄만 낸다
-#   wtr rm [옵션] (<브랜치|경로>… | --merged)       워크트리와 그 브랜치를 정리한다 (wtr 가 만들지 않은 것도)
-#          --merged                                 대상 대신, 머지됐고 깨끗한 것 전부
-#          --keep-branch | --delete-branch          브랜치를 둔다 | 머지 안 된 브랜치도 지운다 (지우기 전에 늘 git shelf 로 보관)
-#          -f, --force                              dirty · submodule · unchecked · locked · detached 를 넘어간다
-#          --defer · -n, --dry-run                  휴지통으로 옮기기까지만 (실제 삭제는 wtr gc) · 될 일만 낸다
-#          --base <ref>                             머지됐는지 판정할 베이스 (기본: 베이스 브랜치)
-#   wtr gc [-n]                                     휴지통을 비우고 디렉토리가 사라진 등록을 치운다
-#   wtr main                                        메인 체크아웃의 경로
-#   wtr info                                        이 저장소에서 쓰는 값과 그 출처
-#   wtr init <zsh|bash> [--cmd <이름>]              cd 까지 하는 셸 함수(wcd)와 Tab 완성의 정의를 출력한다
-#   모든 명령 앞에: -C <디렉토리>.   읽기 명령에: --porcelain
+# 사용자 문서의 원본은 man 페이지다: ../share/man/man1/wtr.1 (영어), ../share/man/ko.UTF-8/man1/wtr.1 (한국어).
+# `wtr -h`·`wtr <명령> -h` 의 짧은 사용법은 아래 usage_en · usage_ko, `wtr help`·`--help` 는 그 man 페이지를 연다.
+# 옵션을 바꾸면 인자를 읽는 case 문, 짧은 사용법 두 벌, man 페이지 두 벌을 같이 고친다 (test/wtr/run 이 맞는지 본다).
 #
-# 출력: 터미널이면 사람용, --porcelain 이거나 터미널이 아니면 탭으로 나눈 줄.
 # porcelain 의 빈 칸은 - 로 쓴다: 탭은 셸의 공백 구분자라 `IFS=$'\t' read` 가 이어진 탭을 하나로 합쳐 뒤 칸이 밀린다.
-# 종료 코드: 0 성공 · 1 없음 · 2 잘못된 사용이나 실패 · 130 고르기 취소. 데이터는 stdout, 알림은 stderr.
-#
 # 읽기는 어디에 있는 워크트리든 같게 동작한다. 자료는 `git worktree list --porcelain -z` 에서 온다 (메인이 늘 맨 앞).
-# 위치 규칙(wtr.root, wtr.location, wtr.name)은 wtr 가 만들 때의 자리만 정한다. 설정은 git config [--global] wtr.<키>.
 # 상태(--status, status, rm)의 머지 판정은 git-merged 를, 브랜치를 지우기 전의 보관은 git-shelf 를 명령으로 부른다
 # (git merged --porcelain <이름…>, git shelf add --porcelain <브랜치>. 둘 다 PATH 에 있어야 한다. 없으면 그것이 필요한 호출만 2).
 # tmux 와 에이전트는 모른다. bash 3.2 에서 돈다 (macOS 의 /bin/bash): 연관 배열·mapfile·${x,,} 를 쓰지 않는다.
@@ -44,7 +21,308 @@ shopt -u patsub_replacement 2>/dev/null || true
 
 die() { printf '%s: %s\n' "$PROG" "$1" >&2; exit "${2:-2}"; }
 note() { printf '%s: %s\n' "$PROG" "$1" >&2; }
-usage() { sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; }
+
+# --- 도움말 ------------------------------------------------------------------------
+# 언어 → HL (en | ko): LC_ALL → LC_MESSAGES → LANG 가운데 처음 값이 있는 것이 ko 로 시작하면 한국어.
+# POSIX 가 메시지 언어에 정한 순서다. `man wtr` 를 직접 치면 man 이 제 규칙으로 고른다 (macOS 는 LANG, 없으면 LC_CTYPE 을 본다).
+HL=en
+help_lang() {
+  case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in ko|ko_*|ko.*) HL=ko ;; *) HL=en ;; esac
+}
+# 명령 이름 → HC (별칭은 본 이름으로). 모르는 이름이면 1
+HC=""
+help_cmd() {
+  case $1 in
+    ls|list) HC="ls" ;;
+    rm|remove) HC="rm" ;;
+    status|path|find|owner|main|info|add|gc|init) HC=$1 ;;
+    *) return 1 ;;
+  esac
+}
+# 짧은 사용법 (-h). $1 명령, 비면 전체. git 의 -h 처럼 표준 출력에 낸다
+usage() {
+  help_lang
+  if [ "$HL" = ko ]; then usage_ko "${1:-}"; else usage_en "${1:-}"; fi
+}
+usage_en() {
+  case $1 in
+    "") cat <<'EOF'
+usage: wtr [-C <dir>] <command> [<options>] [<args>]
+
+Find, create and clean up git worktrees.
+
+read
+   ls [-a] [--status] [<term>...]   list worktrees (-a: and branches without one)
+   status [<target>]                one worktree in detail, and whether it can be removed
+   path [-i] [<term>...]            path of the worktree matching the terms
+   find [--tip <commit>] <branch>   where to work on a branch: self, stack or none
+   owner [<dir>...]                 the worktree a directory belongs to
+   main                             path of the main checkout
+   info                             settings in effect and where they come from
+create
+   add [--base <ref>] <branch>      make sure a branch has a worktree
+remove
+   rm (<target>... | --merged)      remove worktrees and their branches (shelved first)
+   gc [-n]                          empty the trash, prune stale worktrees
+shell
+   init <zsh|bash> [--cmd <name>]   print a cd function (wcd) with completion
+
+'wtr <command> -h' lists a command's options; 'wtr help [<command>]' opens the manual.
+EOF
+    ;;
+    ls) cat <<'EOF'
+usage: wtr ls [<options>] [<term>...]
+
+    -a, --all             also branches without a worktree, and remote-only branches
+    --status              fill in uncommitted changes and the state against the base
+    --base <ref>          judge "merged" against <ref> (implies --status)
+    --merged              only merged ones (implies --status)
+    --dirty               only worktrees with uncommitted changes (implies --status)
+    --clean               only worktrees without (implies --status)
+    --missing             only worktrees whose directory is gone
+    --managed             only worktrees under wtr's root
+    --porcelain           tab-separated output for scripts
+EOF
+    ;;
+    status) cat <<'EOF'
+usage: wtr status [<options>] [<target>]
+
+    --base <ref>          judge "merged" against <ref>
+    --porcelain           tab-separated output for scripts
+
+<target> is a branch or a path; default: the current worktree.
+EOF
+    ;;
+    path) cat <<'EOF'
+usage: wtr path [<options>] [<term>...]
+
+    -i, --interactive     pick one when several match (fzf, or a menu)
+    --porcelain           accepted; the output is a plain path either way
+EOF
+    ;;
+    find) cat <<'EOF'
+usage: wtr find [<options>] <branch>
+
+    --tip <commit>        commit to look for when there is no local branch
+    --porcelain           tab-separated output for scripts
+
+Answers self (checked out), stack (inside a stack worktree) or none.
+EOF
+    ;;
+    owner) cat <<'EOF'
+usage: wtr owner [<options>] [<dir>...]
+
+    --porcelain           tab-separated output for scripts
+EOF
+    ;;
+    main) cat <<'EOF'
+usage: wtr main
+
+    --porcelain           accepted; the output is a plain path either way
+EOF
+    ;;
+    info) cat <<'EOF'
+usage: wtr info [<options>]
+
+    --porcelain           tab-separated output for scripts
+EOF
+    ;;
+    add) cat <<'EOF'
+usage: wtr add [<options>] <branch>
+
+    --base <ref>          where a new branch starts (default: the base branch)
+    --in-stack            if the branch is in a stack worktree, use that worktree
+    --new-worktree        create a new worktree even if the branch is in a stack
+    --no-setup            do not run wtr.setup
+    -n, --dry-run         only print what would be done
+    -q, --quiet           print only the path
+    --porcelain           tab-separated output for scripts
+EOF
+    ;;
+    rm) cat <<'EOF'
+usage: wtr rm [<options>] (<target>... | --merged)
+
+    --merged              instead of targets: everything merged and clean
+    --keep-branch         remove the worktree only
+    --delete-branch       delete unmerged branches too (shelved first)
+    -f, --force           go past dirty, submodule, unchecked, locked, detached
+    --defer               move into .trash/ only; 'wtr gc' deletes it
+    --base <ref>          judge "merged" against <ref>
+    -n, --dry-run         show what would happen and why
+    --porcelain           tab-separated output for scripts
+EOF
+    ;;
+    gc) cat <<'EOF'
+usage: wtr gc [<options>]
+
+    -n, --dry-run         only print what would be deleted
+    --porcelain           tab-separated output for scripts
+EOF
+    ;;
+    init) cat <<'EOF'
+usage: wtr init (zsh | bash) [<options>]
+
+    --cmd <name>          name of the function (default: wcd)
+
+Use it as: eval "$(wtr init zsh)"
+EOF
+    ;;
+  esac
+}
+usage_ko() {
+  case $1 in
+    "") cat <<'EOF'
+사용법: wtr [-C <디렉토리>] <명령> [<옵션>] [<인자>]
+
+git 워크트리를 찾고, 만들고, 정리한다.
+
+읽기
+   ls [-a] [--status] [<검색어>...]   워크트리 목록 (-a: 워크트리 없는 브랜치도)
+   status [<대상>]                    워크트리 하나를 자세히, 그리고 지울 수 있는지
+   path [-i] [<검색어>...]            검색어에 맞는 워크트리의 경로
+   find [--tip <커밋>] <브랜치>       브랜치를 고칠 곳: self, stack, none
+   owner [<디렉토리>...]              디렉토리가 속한 워크트리
+   main                               메인 체크아웃의 경로
+   info                               적용되는 설정과 그 출처
+만들기
+   add [--base <ref>] <브랜치>        브랜치의 워크트리를 확보한다
+지우기
+   rm (<대상>... | --merged)          워크트리와 그 브랜치를 지운다 (브랜치는 먼저 보관)
+   gc [-n]                            휴지통을 비우고 사라진 워크트리의 등록을 치운다
+셸
+   init <zsh|bash> [--cmd <이름>]     cd 함수(wcd)와 완성을 출력한다
+
+'wtr <명령> -h' 는 그 명령의 옵션을, 'wtr help [<명령>]' 은 설명서를 보인다.
+EOF
+    ;;
+    ls) cat <<'EOF'
+사용법: wtr ls [<옵션>] [<검색어>...]
+
+    -a, --all             워크트리 없는 브랜치와 원격에만 있는 브랜치도
+    --status              커밋 안 된 변경과 베이스 대비 상태를 채운다
+    --base <ref>          <ref> 를 기준으로 머지 여부를 본다 (--status 를 켠다)
+    --merged              머지된 것만 (--status 를 켠다)
+    --dirty               커밋 안 된 변경이 있는 워크트리만 (--status 를 켠다)
+    --clean               변경이 없는 워크트리만 (--status 를 켠다)
+    --missing             디렉토리가 사라진 워크트리만
+    --managed             wtr 의 루트 아래에 있는 워크트리만
+    --porcelain           스크립트용 탭 형식
+EOF
+    ;;
+    status) cat <<'EOF'
+사용법: wtr status [<옵션>] [<대상>]
+
+    --base <ref>          <ref> 를 기준으로 머지 여부를 본다
+    --porcelain           스크립트용 탭 형식
+
+<대상> 은 브랜치나 경로다. 기본은 지금 있는 워크트리.
+EOF
+    ;;
+    path) cat <<'EOF'
+사용법: wtr path [<옵션>] [<검색어>...]
+
+    -i, --interactive     여럿이 맞으면 하나를 고른다 (fzf, 없으면 메뉴)
+    --porcelain           받기는 한다. 출력은 어느 쪽이든 경로뿐이다
+EOF
+    ;;
+    find) cat <<'EOF'
+사용법: wtr find [<옵션>] <브랜치>
+
+    --tip <커밋>          로컬 브랜치가 없을 때 찾을 커밋
+    --porcelain           스크립트용 탭 형식
+
+답은 self (체크아웃돼 있다), stack (스택 워크트리 안에 있다), none 가운데 하나다.
+EOF
+    ;;
+    owner) cat <<'EOF'
+사용법: wtr owner [<옵션>] [<디렉토리>...]
+
+    --porcelain           스크립트용 탭 형식
+EOF
+    ;;
+    main) cat <<'EOF'
+사용법: wtr main
+
+    --porcelain           받기는 한다. 출력은 어느 쪽이든 경로뿐이다
+EOF
+    ;;
+    info) cat <<'EOF'
+사용법: wtr info [<옵션>]
+
+    --porcelain           스크립트용 탭 형식
+EOF
+    ;;
+    add) cat <<'EOF'
+사용법: wtr add [<옵션>] <브랜치>
+
+    --base <ref>          새 브랜치를 가를 곳 (기본: 베이스 브랜치)
+    --in-stack            브랜치가 스택 워크트리에 있으면 그 워크트리를 쓴다
+    --new-worktree        스택에 있어도 새 워크트리를 만든다
+    --no-setup            wtr.setup 을 돌리지 않는다
+    -n, --dry-run         할 일만 낸다
+    -q, --quiet           경로만 낸다
+    --porcelain           스크립트용 탭 형식
+EOF
+    ;;
+    rm) cat <<'EOF'
+사용법: wtr rm [<옵션>] (<대상>... | --merged)
+
+    --merged              대상 대신: 머지됐고 깨끗한 것 전부
+    --keep-branch         워크트리만 지운다
+    --delete-branch       머지 안 된 브랜치도 지운다 (먼저 보관)
+    -f, --force           dirty, submodule, unchecked, locked, detached 를 넘어간다
+    --defer               .trash/ 로 옮기기까지만. 실제 삭제는 'wtr gc'
+    --base <ref>          <ref> 를 기준으로 머지 여부를 본다
+    -n, --dry-run         될 일과 그 이유만 낸다
+    --porcelain           스크립트용 탭 형식
+EOF
+    ;;
+    gc) cat <<'EOF'
+사용법: wtr gc [<옵션>]
+
+    -n, --dry-run         지울 것만 낸다
+    --porcelain           스크립트용 탭 형식
+EOF
+    ;;
+    init) cat <<'EOF'
+사용법: wtr init (zsh | bash) [<옵션>]
+
+    --cmd <이름>          함수 이름 (기본: wcd)
+
+쓰는 법: eval "$(wtr init zsh)"
+EOF
+    ;;
+  esac
+}
+# 설명서 (--help, help). $1 명령이면 그 명령의 절(".SS wtr <명령>")에서 연다 (pager 가 less 일 때).
+# 페이지는 이 스크립트 옆의 ../share/man 에서 로캘에 맞는 것을 골라 파일로 넘긴다: -h 와 같은 언어가 나오게.
+# 없으면(스크립트만 복사한 곳) man 의 검색에 맡기고, 그것도 없으면 짧은 사용법을 낸다.
+manual() {
+  local cmd=${1:-} self=$0 dir page="" t
+  help_lang
+  # ~/.jongwan/bin/wtr 가 다른 곳을 가리키는 링크여도 그 원본 옆을 본다
+  if [ -L "$self" ]; then
+    t=$(readlink "$self"); case $t in /*) self=$t ;; *) self=${self%/*}/$t ;; esac
+  fi
+  dir=${self%/*}/../share/man
+  if [ "$HL" = ko ] && [ -f "$dir/ko.UTF-8/man1/wtr.1" ]; then page=$dir/ko.UTF-8/man1/wtr.1
+  elif [ -f "$dir/man1/wtr.1" ]; then page=$dir/man1/wtr.1
+  elif command -v man >/dev/null 2>&1 && man -w wtr >/dev/null 2>&1; then page=wtr
+  fi
+  if [ -z "$page" ] || ! command -v man >/dev/null 2>&1; then
+    note "the manual is not installed; showing the short usage"
+    usage "$cmd"; return 0
+  fi
+  if [ -t 1 ]; then
+    if [ -n "$cmd" ]; then LESS="${LESS:-} +/^[[:space:]]{1,4}wtr.$cmd$" man "$page"; else man "$page"; fi
+  elif command -v perl >/dev/null 2>&1; then
+    # 파이프로 받을 때(에이전트·스크립트) 굵은 글씨·밑줄의 겹쳐 쓰기(글자 \b 글자)를 지운다. 한글은 여러 바이트라
+    # 앞 글자를 UTF-8 한 글자로 본다 (col -b 는 넓은 글자를 깨뜨리고, sed 의 . 은 로캘에 따라 한 바이트다)
+    man "$page" | perl -pe 's/(?:[\x00-\x7f]|[\xc0-\xff][\x80-\xbf]+)\x08//g'
+  else
+    man "$page" | col -bx
+  fi
+}
 
 # --- 출력 형식 ---------------------------------------------------------------------
 FMT=""   # human | porcelain. 명령이 인자를 읽은 뒤 fmt_resolve 로 정한다
@@ -413,7 +691,8 @@ cmd_ls() {
       --missing) only_missing=1 ;;
       --managed) only_managed=1 ;;
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage ls; exit 0 ;;
+      --help) manual ls; exit 0 ;;
       --) shift; terms+=("$@"); break ;;
       -*) die "ls: unknown option: $1" ;;
       *) terms+=("$1") ;;
@@ -610,7 +889,8 @@ cmd_add() {
       -n|--dry-run) dry=1 ;;
       -q|--quiet) quiet=1 ;;
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage add; exit 0 ;;
+      --help) manual add; exit 0 ;;
       --) shift; [ $# -le 1 ] || die "add: one branch only"; branch=${1:-}; break ;;
       -*) die "add: unknown option: $1" ;;
       *) [ -z "$branch" ] || die "add: one branch only: $branch, $1"; branch=$1 ;;
@@ -745,7 +1025,8 @@ cmd_rm() {
       --base) [ $# -ge 2 ] || die "rm: --base needs a ref"; BASE_WANT=$2; shift ;;
       -n|--dry-run) dry=1 ;;
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage rm; exit 0 ;;
+      --help) manual rm; exit 0 ;;
       --) shift; targets+=("$@"); break ;;
       -*) die "rm: unknown option: $1" ;;
       *) targets+=("$1") ;;
@@ -901,7 +1182,8 @@ cmd_gc() {
     case $1 in
       -n|--dry-run) dry=1 ;;
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage gc; exit 0 ;;
+      --help) manual gc; exit 0 ;;
       *) die "gc: unexpected argument: $1" ;;
     esac
     shift
@@ -945,7 +1227,8 @@ cmd_status() {
     case $1 in
       --porcelain) FMT=porcelain ;;
       --base) [ $# -ge 2 ] || die "status: --base needs a ref"; BASE_WANT=$2; shift ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage status; exit 0 ;;
+      --help) manual status; exit 0 ;;
       --) shift; [ $# -le 1 ] || die "status: one target only"; target=${1:-}; break ;;
       -*) die "status: unknown option: $1" ;;
       *) [ -z "$target" ] || die "status: one target only: $target, $1"; target=$1 ;;
@@ -1066,7 +1349,8 @@ cmd_path() {
     case $1 in
       -i|--interactive) interactive=1 ;;
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage path; exit 0 ;;
+      --help) manual path; exit 0 ;;
       --) shift; terms+=("$@"); break ;;
       -*) die "path: unknown option: $1" ;;
       *) terms+=("$1") ;;
@@ -1189,7 +1473,8 @@ cmd_find() {
     case $1 in
       --tip) [ $# -ge 2 ] || die "find: --tip needs a commit"; extra=$2; shift ;;
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage find; exit 0 ;;
+      --help) manual find; exit 0 ;;
       --) shift; [ $# -le 1 ] || die "find: one branch only"; branch=${1:-}; break ;;
       -*) die "find: unknown option: $1" ;;
       *) [ -z "$branch" ] || die "find: one branch only: $branch, $1"; branch=$1 ;;
@@ -1241,7 +1526,8 @@ cmd_owner() {
   while [ $# -gt 0 ]; do
     case $1 in
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage owner; exit 0 ;;
+      --help) manual owner; exit 0 ;;
       --) shift; dirs+=("$@"); break ;;
       -*) die "owner: unknown option: $1" ;;
       *) dirs+=("$1") ;;
@@ -1281,7 +1567,8 @@ cmd_main() {
   while [ $# -gt 0 ]; do
     case $1 in
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage main; exit 0 ;;
+      --help) manual main; exit 0 ;;
       *) die "main: unexpected argument: $1" ;;
     esac
     shift
@@ -1293,7 +1580,8 @@ cmd_info() {
   while [ $# -gt 0 ]; do
     case $1 in
       --porcelain) FMT=porcelain ;;
-      -h|--help) usage; exit 0 ;;
+      -h) usage info; exit 0 ;;
+      --help) manual info; exit 0 ;;
       *) die "info: unexpected argument: $1" ;;
     esac
     shift
@@ -1378,10 +1666,13 @@ EOF
 }
 cmd_init() {
   local shell=${1:-} cmd=wcd out
+  case $shell in -h) usage init; exit 0 ;; --help) manual init; exit 0 ;; esac
   [ -n "$shell" ] || die "init needs a shell: zsh or bash"
   shift
   while [ $# -gt 0 ]; do
     case $1 in
+      -h) usage init; exit 0 ;;
+      --help) manual init; exit 0 ;;
       --cmd) [ $# -ge 2 ] || die "init: --cmd needs a name"; cmd=$2; shift ;;
       *) die "init: unknown option: $1" ;;
     esac
@@ -1417,7 +1708,14 @@ case $cmd in
   main) cmd_main "$@" ;;
   info) cmd_info "$@" ;;
   init) cmd_init "$@" ;;
-  help|-h|--help) usage ;;
+  -h) usage ;;
+  --help) manual ;;
+  help)
+    case ${1:-} in
+      ""|-h|--help) manual ;;
+      *) help_cmd "$1" || die "help: unknown command: $1 (ls, status, path, find, owner, main, info, add, rm, gc, init)"
+         manual "$HC" ;;
+    esac ;;
   "") usage >&2; exit 2 ;;
   *) die "unknown command: $cmd (ls, path, find, owner, status, add, rm, gc, main, info, init)" ;;
 esac

@@ -1,0 +1,452 @@
+.\" wtr(1). 명령은 ~/.jongwan/bin/wtr, 이 파일은 ~/.jongwan/share/man/man1/ 에 놓인다.
+.\" 한국어판은 ../ko.UTF-8/man1/wtr.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/wtr/run 이 본다).
+.\" `wtr help`·`--help` 는 로캘에 맞는 판을 골라 man 에 넘긴다. `man wtr` 은 man 이 고른다 (macOS: LANG, 없으면 LC_CTYPE).
+.\" 옵션을 바꾸면 명령의 짧은 사용법(usage_text)과 두 판을 같이 고친다.
+.\" 명령 절의 제목은 ".SS wtr <명령>" 꼴이다: `wtr help <명령>` 이 less 에서 이 줄로 건너뛴다.
+.TH WTR 1 "2026-12-08" "dotfiles" "User Commands"
+.SH NAME
+wtr \- find, create and clean up git worktrees
+.SH SYNOPSIS
+.nf
+\fBwtr\fR [\fB\-C\fR \fI<dir>\fR] \fBls\fR [\fB\-a\fR] [\fB\-\-status\fR] [\fB\-\-base\fR \fI<ref>\fR] [\fB\-\-merged\fR | \fB\-\-dirty\fR | \fB\-\-clean\fR] [\fB\-\-missing\fR] [\fB\-\-managed\fR] [\fI<term>\fR...]
+\fBwtr\fR \fBstatus\fR [\fB\-\-base\fR \fI<ref>\fR] [\fI<target>\fR]
+\fBwtr\fR \fBpath\fR [\fB\-i\fR] [\fI<term>\fR...]
+\fBwtr\fR \fBfind\fR [\fB\-\-tip\fR \fI<commit>\fR] \fI<branch>\fR
+\fBwtr\fR \fBowner\fR [\fI<dir>\fR...]
+\fBwtr\fR \fBmain\fR
+\fBwtr\fR \fBinfo\fR
+\fBwtr\fR \fBadd\fR [\fB\-\-base\fR \fI<ref>\fR] [\fB\-\-in\-stack\fR | \fB\-\-new\-worktree\fR] [\fB\-\-no\-setup\fR] [\fB\-n\fR] [\fB\-q\fR] \fI<branch>\fR
+\fBwtr\fR \fBrm\fR [\fB\-f\fR] [\fB\-\-keep\-branch\fR | \fB\-\-delete\-branch\fR] [\fB\-\-defer\fR] [\fB\-\-base\fR \fI<ref>\fR] [\fB\-n\fR] (\fI<target>\fR... | \fB\-\-merged\fR)
+\fBwtr\fR \fBgc\fR [\fB\-n\fR]
+\fBwtr\fR \fBinit\fR (\fBzsh\fR | \fBbash\fR) [\fB\-\-cmd\fR \fI<name>\fR]
+\fBwtr\fR \fBhelp\fR [\fI<command>\fR]
+.fi
+.SH DESCRIPTION
+\fBwtr\fR lists the worktrees of one git repository, finds where to work on a branch,
+creates a worktree for a branch, and removes worktrees together with their branches.
+It is meant to be used the same way by people at a shell, by scripts, and by agents.
+.PP
+Reading works on every worktree, wherever it is and whoever made it: everything comes from
+\fBgit worktree list\fR. The location rules (see \fBCONFIGURATION\fR) only decide where \fBwtr add\fR
+puts a new worktree; existing worktrees are never moved.
+.PP
+\fBwtr\fR never asks a question (except \fBpath \-i\fR, which is asked to). Data goes to standard output,
+notices go to standard error. Branches are never deleted without being shelved first with
+\fBgit\-shelf\fR(1), so they can be restored.
+.PP
+\fBwtr\fR only touches git. It does not fetch, and it knows nothing about tmux, editors or agents;
+tools that do call \fBwtr\fR.
+.SH GLOBAL OPTIONS
+.TP
+\fB\-C\fR \fI<dir>\fR
+Run as if \fBwtr\fR was started in \fI<dir>\fR. Goes before the command.
+.TP
+\fB\-\-porcelain\fR
+Print the tab\-separated format for scripts (see \fBOUTPUT\fR). Accepted by every command except \fBinit\fR.
+.TP
+\fB\-h\fR
+Print a short usage: of all commands before a command, of that command after it.
+.TP
+\fB\-\-help\fR
+Open this manual. After a command, at that command's section (when the pager is \fBless\fR).
+.SH TARGETS AND SEARCH TERMS
+A \fI<target>\fR (\fBstatus\fR, \fBrm\fR) is a path when it is \fB.\fR or starts with \fB/\fR, \fB./\fR, \fB../\fR or \fB~\fR,
+and means the worktree containing that path. Anything else is a branch name.
+.PP
+A \fI<term>\fR (\fBls\fR, \fBpath\fR) is a fragment matched against the branch name and the worktree's directory name.
+All terms must match, in any order. Matching ignores case unless a term has an upper\-case letter.
+.SH COMMANDS
+.SS "wtr ls"
+List worktrees: the main checkout first, then the other worktrees by latest commit.
+With \fB\-a\fR, local branches without a worktree and branches that exist only on a remote follow.
+The list is never an error: an empty result exits 0.
+.TP
+\fB\-a\fR, \fB\-\-all\fR
+Also list local branches without a worktree (kind \fBbranch\fR) and remote\-only branches (kind \fBremote\fR).
+.TP
+\fB\-\-status\fR
+Fill in the state columns: uncommitted changes, the state against the base, and the state against the upstream.
+This runs \fBgit status\fR in every worktree and \fBgit merged\fR once, so it is off by default.
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+Judge "merged" against \fI<ref>\fR instead of the base branch. Turns on \fB\-\-status\fR.
+.TP
+\fB\-\-merged\fR, \fB\-\-dirty\fR, \fB\-\-clean\fR
+Only merged items, only worktrees with uncommitted changes, only worktrees without. Each turns on \fB\-\-status\fR.
+.TP
+\fB\-\-missing\fR
+Only worktrees whose directory is gone.
+.TP
+\fB\-\-managed\fR
+Only worktrees under \fBwtr\fR's root (see \fBCONFIGURATION\fR).
+.PP
+\fBlist\fR is an alias.
+.PP
+The state column (with \fB\-\-status\fR) is one of:
+.TP
+\fBmerged\fR
+The branch is in the base. The method follows in the porcelain format:
+\fBancestor\fR, \fBrebase\fR, \fBsquash\fR, \fBtree\fR or \fBpr\fR (with the pull request number).
+.TP
+\fBnew\fR
+No commits of its own and none was ever made on it (a branch just created). Not "merged", so it is not removed by \fB\-\-merged\fR.
+.TP
+\fB+\fR\fIN\fR
+\fIN\fR commits not in the base.
+.PP
+The base branch and detached worktrees have no state.
+When the local base branch is behind its upstream, the upstream (for example \fBorigin/main\fR) is used instead.
+.PP
+Porcelain: one line per item, 14 fields.
+.RS
+.nf
+ 1 kind          main | linked | branch | remote
+ 2 path          \- if none
+ 3 branch        \- if detached
+ 4 head          commit SHA
+ 5 flags         current, detached, locked, missing (comma\-separated) or \-
+ 6 managed       1 | 0
+ 7 commit_time   seconds since the epoch
+ 8 dirty         count, ? if git status failed, \- if not computed
+ 9 state         merged:<method> | merged:pr:#<n> | new | +<n> | \-
+10 upstream      = | +<ahead>\-<behind> | gone | \-
+11 remote_ref    remote items only, else \-
+12 subject       \- if empty
+13 upstream_ref  upstream ref (also without \-\-status) or \-
+14 base          the ref field 9 was judged against, or \-
+.fi
+.RE
+.SS "wtr status"
+Show one worktree (default: the current one) in detail: its state, its uncommitted changes,
+and whether \fBwtr rm\fR would remove it, with the reasons if not.
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+As for \fBls\fR. A local branch given here also counts as a base branch (it is never removed).
+.PP
+Exits 1 if the target is not found.
+.PP
+Porcelain: \fIkey\fR<TAB>\fIvalue\fR lines; keys without a value are left out.
+.RS
+.nf
+kind path branch head flags managed commit_time dirty state base upstream upstream_ref subject
+change<TAB><code><TAB><path>               one per change, up to 50
+changes_truncated<TAB>1                    when there were more
+blocker<TAB><reason><TAB><1|0><TAB><text>  1 = \-\-force goes past it
+removable<TAB>1|0
+branch_action<TAB>delete|keep|none
+.fi
+.RE
+.PP
+\fBbranch_action\fR is what \fBwtr rm\fR would do to the branch:
+\fBdelete\fR merged or never committed to, \fBkeep\fR has commits not in the base,
+\fBnone\fR no branch (detached) or the base branch.
+.SS "wtr path"
+Print the path of the worktree matching the terms, one per line if several match.
+If a branch name equals the terms exactly, only that one is printed (so \fBwtr path main\fR prints only \fBmain\fR).
+Detached worktrees and worktrees whose directory is gone are skipped.
+The output is a plain path even on a terminal, for \fB$(...)\fR.
+Exits 1 if nothing matches.
+.TP
+\fB\-i\fR, \fB\-\-interactive\fR
+If several match, pick one with \fBfzf\fR (or a numbered menu when fzf is missing or \fBWTR_PICKER=select\fR).
+Without terms, pick from all. Exits 130 if the pick is cancelled, and 1 without a terminal.
+.SS "wtr find"
+Tell where to work on \fI<branch>\fR. Reads only.
+.TP
+\fBself\fR
+The branch is checked out in a worktree (possibly the main checkout).
+.TP
+\fBstack\fR
+It is not checked out anywhere, but a worktree contains it as an ancestor: the lower branch of a stack of
+pull requests built in one worktree. Work there; a separate worktree for that branch would make it impossible
+to check out in the stack worktree, and \fBgit rebase \-\-update\-refs\fR would not move it.
+Worktrees with the default branch checked out do not count. If several qualify, the current worktree wins,
+then the closest one. The local branch tip is checked first, then \fB\-\-tip\fR. A tip already in the base
+branch is not a stack (every worktree branched from the base contains it).
+.TP
+\fBnone\fR
+Neither. \fBnone\fR is an answer too: the exit status is 0.
+.TP
+\fB\-\-tip\fR \fI<commit>\fR
+The commit to look for when there is no local branch (for example a pull request's head).
+.PP
+Porcelain: \fIkey\fR<TAB>\fIvalue\fR lines with the keys
+\fBbranch kind worktree checkout matched candidate missing main here create_path create_exists create_base\fR.
+\fBcheckout\fR is the branch checked out in that worktree (the top branch for \fBstack\fR),
+\fBmatched\fR is \fBbranch\fR or \fBtip\fR, \fBcandidate\fR repeats for every qualifying worktree,
+\fBmissing\fR is a registered worktree whose directory is gone.
+The \fBcreate_*\fR keys appear unless the kind is \fBself\fR: where \fBwtr add\fR would put it,
+where the branch exists (\fBlocal\fR, \fBremote\fR or \fBno\fR), and the ref a new branch would start from.
+.SS "wtr owner"
+Print the deepest worktree containing each directory (default: the current directory).
+The deepest, so the main checkout does not swallow worktrees nested inside it.
+Exits 1 if any directory belongs to no worktree.
+.PP
+Porcelain: \fI<dir>\fR<TAB>\fI<worktree>\fR<TAB>\fI<branch>\fR per input.
+On a terminal: only the worktree for one input, \fI<dir>\fR \(-> \fI<worktree>\fR for several.
+.SS "wtr main"
+Print the path of the main checkout. \fBwcd \-m\fR goes there.
+.SS "wtr info"
+Show the values \fBwtr\fR uses in this repository and where each setting comes from.
+.PP
+Porcelain: \fIkey\fR<TAB>\fIvalue\fR[<TAB>\fIsource\fR] with the keys
+\fBmain here name base root\fR (the directory new worktrees of this repository go to)
+and \fBsettings.root settings.location settings.name settings.setup\fR.
+The source is \fBrepo\fR, \fBglobal\fR, \fBdefault\fR or \fBenv\fR.
+.SS "wtr add"
+Make sure \fI<branch>\fR has a worktree, like \fBmkdir \-p\fR: if it has one, print it; otherwise create one.
+.PP
+The new worktree goes to \fI<root>\fR\fB/\fR\fI<name>\fR\fB/\fR\fI<branch with / as \->\fR.
+A local branch is used as is; a branch on exactly one remote gets a tracking branch;
+otherwise a new branch starts from the base (without an upstream when the base is a remote ref).
+A registered worktree whose directory is gone is pruned and made again.
+After creating, \fBwtr.setup\fR runs once inside it; if it fails the worktree stays and the exit status is 0.
+.PP
+Exits 1 when blocked:
+\fBstack\fR the branch is in a stack worktree and neither flag was given (or \fB\-\-in\-stack\fR found none),
+\fBmain\-checkout\fR the branch (or the stack containing it) is checked out in the main checkout,
+\fBpath\-exists\fR something else is at that path, or the collection directory belongs to another repository
+with the same name (set \fBwtr.name\fR).
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+Where a new branch starts. Default: the base branch.
+.TP
+\fB\-\-in\-stack\fR
+If the branch is in a stack worktree, use that worktree (its checkout is not changed).
+.TP
+\fB\-\-new\-worktree\fR
+Create a new worktree even if the branch is in a stack. Faster, as no stack is looked for.
+.TP
+\fB\-\-no\-setup\fR
+Do not run \fBwtr.setup\fR.
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+Only print what would be done.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print only the path. When blocked, standard output stays empty and the reason goes to standard error.
+.PP
+Porcelain: \fIkey\fR<TAB>\fIvalue\fR lines with the keys
+\fBbranch worktree created source from stack main setup dry_run blocked detail candidate\fR.
+\fBcreated\fR and \fBdry_run\fR are 1 or 0;
+\fBsource\fR is \fBexisting\fR, \fBstack\fR, \fBlocal\-branch\fR, \fBremote\-branch\fR or \fBnew\-branch\fR;
+\fBsetup\fR is \fBok\fR, \fBfailed\fR, \fBskipped\fR or \fBnone\fR.
+.SS "wtr rm"
+Remove worktrees and their branches, including worktrees \fBwtr\fR did not create.
+For each target: check, remove the worktree (\fBgit worktree remove\fR), then shelve and delete the branch
+(\fBgit shelf add\fR). A branch is deleted only when it is merged or new; otherwise it is kept and reported.
+A branch without a worktree goes through the branch step only; a worktree whose directory is gone is only unregistered.
+It may be run from inside the worktree being removed.
+If one target is blocked, the others still go ahead.
+Exits 1 if anything was blocked.
+.TP
+\fB\-\-merged\fR
+Instead of targets: every merged, clean worktree, and every merged branch without a worktree.
+.TP
+\fB\-\-keep\-branch\fR
+Remove the worktree only.
+.TP
+\fB\-\-delete\-branch\fR
+Delete unmerged branches too. They are shelved first like the others.
+.TP
+\fB\-f\fR, \fB\-\-force\fR
+Go past \fBdirty\fR, \fBsubmodule\fR, \fBunchecked\fR, \fBlocked\fR and \fBdetached\fR.
+.TP
+\fB\-\-defer\fR
+Move the worktree into a \fB.trash/\fR directory next to it instead of deleting it; the path is free at once.
+\fBwtr gc\fR deletes it later. Falls back to deleting when it cannot be moved.
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+As for \fBls\fR. A local branch given here also counts as a base branch.
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+Print what would happen to each target, and why it would be blocked.
+.PP
+Reasons a target is blocked (\fB\-\-force\fR goes past the last five):
+.TP
+\fBmain\fR
+The main checkout.
+.TP
+\fBbase\fR
+The base branch.
+.TP
+\fBdirty\fR
+Uncommitted changes.
+.TP
+\fBsubmodule\fR
+Something that exists only in a submodule: changes, commits not on any remote, or stashes.
+.TP
+\fBunchecked\fR
+git failed, so the worktree could not be checked.
+.TP
+\fBlocked\fR
+A locked worktree.
+.TP
+\fBdetached\fR
+A detached worktree whose commit no branch, tag or shelf points to; nothing would be left to find it.
+.PP
+\fBnot\-found\fR (no such target) and \fBfailed\fR (git refused) are reported the same way.
+.PP
+Porcelain: one line per target, printed as each one finishes, 9 fields.
+.RS
+.nf
+1 target            as given
+2 result            removed | kept\-branch | pruned | blocked
+3 branch            or \-
+4 worktree          or \-
+5 shelf_ref         where the branch was shelved, or \-
+6 reasons           blocking reasons, comma\-separated, or \-
+7 unmerged_commits  commits not in the base, or \-
+8 branch_kept       unmerged | requested | failed | \-
+9 detail            explanation of the reasons, or why shelving failed, or \-
+.fi
+.RE
+.PP
+With \fB\-n\fR the result is what would happen.
+\fBbranch_kept\fR \fBfailed\fR means the branch could not be shelved, so it was kept; the worktree was removed and the exit status is 0.
+.SS "wtr gc"
+Delete what \fBwtr rm \-\-defer\fR left in the trash, and prune registered worktrees whose directory is gone.
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+Only print what would be deleted.
+.PP
+Porcelain: \fBtrash\fR<TAB>\fI<path>\fR and \fBpruned\fR<TAB>\fI<path>\fR lines.
+.SS "wtr init"
+Print a shell function that changes to a worktree, with Tab completion of branch names, for
+\fBeval "$(wtr init zsh)"\fR in \fI~/.zshrc\fR (or \fBbash\fR in \fI~/.bashrc\fR).
+.TP
+\fB\-\-cmd\fR \fI<name>\fR
+Name of the function. Default: \fBwcd\fR.
+.PP
+\fBwcd\fR \fI<term>\fR... runs \fBcd "$(wtr path \-i\fR \fI<term>\fR...\fB)"\fR;
+\fBwcd\fR alone picks from all worktrees; \fBwcd \-m\fR goes to the main checkout.
+.SS "wtr help"
+Open this manual, at \fI<command>\fR's section if given. Same as \fB\-\-help\fR.
+If the manual is not installed, print the short usage instead.
+.SH OUTPUT
+Every command but \fBinit\fR has two formats.
+.TP
+human
+When standard output is a terminal. Paths under the home directory are shortened to \fB~\fR.
+Colors are used unless \fBNO_COLOR\fR is set. The layout may change.
+.TP
+porcelain
+With \fB\-\-porcelain\fR, and by default when standard output is not a terminal.
+Fields are separated by a tab. Tabs and newlines inside values become spaces, and an empty field is written as
+\fB\-\fR, because \fBIFS=$'\et' read\fR would merge adjacent tabs and shift the following fields.
+New fields and keys are only ever added at the end.
+When reading lines with \fBread\fR, add one spare variable at the end, as the last one takes all remaining fields.
+.SH EXIT STATUS
+.TP
+\fB0\fR
+Success.
+.TP
+\fB1\fR
+Nothing found, or something was blocked and left alone. The output is still complete.
+.TP
+\fB2\fR
+Wrong usage or failure. Standard output is empty and standard error has one line, \fBwtr: \fR\fI<reason>\fR.
+.TP
+\fB130\fR
+The pick (\fBpath \-i\fR) was cancelled.
+.SH CONFIGURATION
+Settings are git configuration, per repository or global (\fBgit config [\-\-global] wtr.\fR\fI<key>\fR).
+\fBwtr info\fR shows the values in effect. They decide where \fBwtr add\fR creates worktrees;
+the same root decides \fBls\fR's \fBmanaged\fR field and \fBfind\fR's \fBcreate_*\fR keys. Reading is otherwise unaffected.
+.TP
+\fBwtr.root\fR
+Where worktree collections are kept. Default: \fI$XDG_DATA_HOME/wtr/worktrees\fR (\fI~/.local/share/wtr/worktrees\fR).
+Must be absolute; \fB~\fR is expanded.
+.TP
+\fBwtr.location\fR
+\fBcentral\fR (default): \fI<root>\fR\fB/\fR\fI<name>\fR\fB/\fR...
+\fBsibling\fR: \fI<parent of the main checkout>\fR\fB/\fR\fI<name>\fR\fB.worktrees/\fR...
+.TP
+\fBwtr.name\fR
+The name of this repository's collection. Default: the main checkout's directory name.
+.TP
+\fBwtr.setup\fR
+A shell command run once inside every new worktree, with \fBWTR_MAIN\fR, \fBWTR_PATH\fR and \fBWTR_BRANCH\fR set.
+For example \fBcp "$WTR_MAIN/.env" .\fR.
+.PP
+The base branch is the local branch named by \fBorigin/HEAD\fR, else \fBmain\fR, else \fBmaster\fR.
+.PP
+With a bad \fBwtr.location\fR or a relative \fBwtr.root\fR, \fBadd\fR and \fBinfo\fR fail;
+reading commands warn and go on, without \fBmanaged\fR and without a place to create.
+.SH ENVIRONMENT
+.TP
+\fBWTR_ROOT\fR
+Overrides \fBwtr.root\fR.
+.TP
+\fBWTR_PICKER\fR
+\fBselect\fR makes \fBpath \-i\fR use a numbered menu instead of \fBfzf\fR.
+.TP
+\fBNO_COLOR\fR
+No colors in the human format.
+.TP
+\fBLC_ALL\fR, \fBLC_MESSAGES\fR, \fBLANG\fR
+The first one set decides the language of \fB\-h\fR and \fBwtr help\fR: Korean if it starts with \fBko\fR, otherwise English.
+.SH EXAMPLES
+List worktrees, with their state:
+.PP
+.RS
+.nf
+$ wtr ls \-a \-\-status
+   BRANCH      STATE   DIRTY  AGE  PATH
+>* main                       1s   ~/src/app
+   feat/login  +2          1  1s   ~/.local/share/wtr/worktrees/app/feat\-login
+   fix/typo    merged         1s   ~/.local/share/wtr/worktrees/app/fix\-typo
+   old/spike   new            1s   (branch)
+base: main
+.fi
+.RE
+.PP
+\fB>\fR marks the current worktree, \fB*\fR the main checkout.
+.PP
+Create a worktree for a branch and go there:
+.PP
+.RS
+.nf
+$ cd "$(wtr add \-q feat/new)"
+$ wcd login                  # with eval "$(wtr init zsh)"
+.fi
+.RE
+.PP
+Check whether a worktree can be removed:
+.PP
+.RS
+.nf
+$ wtr status feat/login
+feat/login  ~/.local/share/wtr/worktrees/app/feat\-login
+  state     +2 commit(s) not in main
+  changes   1 uncommitted
+              ?? notes.md
+  remove    blocked \(bu dirty: 1 uncommitted change(s) (\-\-force)
+.fi
+.RE
+.PP
+Clean up everything that is merged, looking first:
+.PP
+.RS
+.nf
+$ wtr rm \-\-merged \-n
+removed  fix/typo  worktree + branch
+1 target(s): 1 removed, 0 branch kept, 0 pruned, 0 blocked
+(dry run: nothing was changed)
+$ wtr rm \-\-merged
+removed  fix/typo  worktree + branch \(bu shelved \(-> refs/archive/2026\-12\-08/fix/typo
+$ git shelf restore fix/typo     # changed your mind
+.fi
+.RE
+.PP
+Read the list in a script:
+.PP
+.RS
+.nf
+wtr ls \-\-porcelain | while IFS=$'\et' read \-r kind path branch _; do
+    printf '%s %s\en' "$branch" "$path"
+done
+.fi
+.RE
+.SH SEE ALSO
+\fBgit\-worktree\fR(1), \fBgit\-shelf\fR(1), \fBgit\-merged\fR(1)

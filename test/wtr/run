@@ -745,9 +745,83 @@ suite() {
   hasnt "ls: 휴지통(.trash/)의 워크트리는 내지 않는다" "$OUT" '.trash'
 }
 
-SH=/bin/bash; suite sys
+# --- 도움말: -h (짧은 사용법, 두 언어), --help · help (man 페이지, 두 판) -------------------------------
+MAN_EN=$ROOT/home/dot_jongwan/share/man/man1/wtr.1
+MAN_KO=$ROOT/home/dot_jongwan/share/man/ko.UTF-8/man1/wtr.1
+# 명령 함수의 case 문에서 옵션을 뽑는다 (-h · --help · -- · -* 는 뺀다)
+opts_of() {
+  awk -v f="cmd_$1() {" '$0 == f { on = 1; next } on && /^}/ { exit } on' "$WTR" |
+    grep -oE '^ +(-[A-Za-z-]+\|?)+\)' | tr -d ' )' | tr '|' '\n' | grep -v -e '^--$' -e '^-h$' -e '^--help$' | sort -u
+}
+# man 페이지에서 ".SS wtr <명령>" 절만 (옵션의 \- 를 - 로)
+man_section() { awk -v h=".SS \"wtr $2\"" '$0 == h { on = 1; next } on && /^\.S[SH] / { exit } on' "$1" | sed 's/\\-/-/g'; }
+help_cases() {
+  local c o miss_u miss_m n sec_en sec_ko
+  # 옵션이 짧은 사용법 두 벌과 man 페이지 두 판의 그 명령 절에 모두 있다 (--porcelain 은 공통 옵션 절에 있으므로 사용법만 본다)
+  for c in ls status path find owner main info add rm gc init; do
+    miss_u=""; miss_m=""; n=0
+    for o in $(opts_of "$c"); do
+      n=$((n + 1))
+      for lang in C ko_KR.UTF-8; do
+        LC_ALL=$lang w "$c" -h
+        case $OUT in *"$o"*) ;; *) miss_u+="$o($lang) " ;; esac
+      done
+      [ "$o" = --porcelain ] && continue
+      man_section "$MAN_EN" "$c" | grep -qF -- "$o" || miss_m+="$o(en) "
+      man_section "$MAN_KO" "$c" | grep -qF -- "$o" || miss_m+="$o(ko) "
+    done
+    [ -z "$miss_u$miss_m" ] && ok "help: $c 의 옵션 $n 개가 -h 두 벌과 man 두 판에 있다" ||
+      no "help: $c 의 옵션이 도움말에 모두 있다" "usage: $miss_u / man: $miss_m"
+  done
+  # 두 판은 절의 수와 명령 절이 같다
+  sec_en=$(grep -c '^\.SH ' "$MAN_EN"); sec_ko=$(grep -c '^\.SH ' "$MAN_KO")
+  eq "help: 두 판의 절 수가 같다" "$sec_ko" "$sec_en"
+  eq "help: 두 판의 명령 절이 같다" "$(grep '^\.SS ' "$MAN_KO")" "$(grep '^\.SS ' "$MAN_EN")"
+  if command -v mandoc >/dev/null 2>&1; then
+    eq "help: man 페이지 두 판이 mandoc 경고 없이 읽힌다" "$(mandoc -T lint -W warning "$MAN_EN" "$MAN_KO" 2>&1)" ""
+  fi
+  # -h 의 언어: LC_ALL → LC_MESSAGES → LANG 가운데 처음 값이 있는 것
+  LC_ALL=C LC_MESSAGES= LANG=ko_KR.UTF-8 w -h; rc "help: -h 는 0" 0
+  has "help: LC_ALL=C 면 영어 (LANG 이 ko 여도)" "$OUT" 'usage: wtr [-C <dir>]'
+  LC_ALL= LC_MESSAGES= LANG=ko_KR.UTF-8 w rm -h
+  has "help: LANG=ko_KR.UTF-8 이면 한국어" "$OUT" '사용법: wtr rm'
+  LC_ALL= LC_MESSAGES=ko_KR.UTF-8 LANG=en_US.UTF-8 w add -h
+  has "help: LC_MESSAGES 가 LANG 보다 앞선다" "$OUT" '사용법: wtr add'
+  LC_ALL= LC_MESSAGES= LANG= w init -h; rc "help: init -h 는 0" 0
+  has "help: init -h 는 init 의 사용법" "$OUT" 'usage: wtr init'
+  # 명령 없이 부르면 사용법을 stderr 에 내고 2
+  LC_ALL=C w; rc "help: 명령이 없으면 2" 2
+  has "help: 명령이 없으면 사용법이 stderr 로" "$ERR" 'usage: wtr'
+  # --help · help <명령> 은 로캘에 맞는 판을 man 에 파일로 넘긴다 (가짜 man 이 받은 인자를 낸다)
+  mkdir -p "$T/manbin"
+  printf '#!/bin/sh\n[ "$1" = -w ] && exit 1\nprintf "MAN %%s\\n" "$*"\n' > "$T/manbin/man"; chmod +x "$T/manbin/man"
+  PATH=$T/manbin:$PATH LC_ALL=C w help rm; rc "help rm: 0" 0
+  has "help rm: 영어판을 연다" "$OUT" "MAN $ROOT/home/dot_jongwan/bin/../share/man/man1/wtr.1"
+  PATH=$T/manbin:$PATH LC_ALL=ko_KR.UTF-8 w ls --help
+  has "ls --help: 한국어판을 연다" "$OUT" "/share/man/ko.UTF-8/man1/wtr.1"
+  PATH=$T/manbin:$PATH LC_ALL=C w help list
+  has "help list: 별칭도 받는다" "$OUT" 'MAN '
+  PATH=$T/manbin:$PATH LC_ALL=C w --help
+  has "--help: 설명서를 연다" "$OUT" 'MAN '
+  w help nosuch; rc "help: 모르는 명령은 2" 2
+  # 스크립트만 복사한 곳: man 페이지가 없으면 짧은 사용법과 알림
+  mkdir -p "$T/lone"; cp "$WTR" "$T/lone/wtr"
+  OUT=$(cd "$R/repo" && PATH=$T/manbin:$PATH LC_ALL=C "$SH" "$T/lone/wtr" help rm 2>"$T/err"); RC=$?; ERR=$(cat "$T/err")
+  rc "help: man 페이지가 없어도 0" 0
+  has "help: man 페이지가 없으면 짧은 사용법" "$OUT" 'usage: wtr rm'
+  has "help: man 페이지가 없다고 알린다" "$ERR" 'manual is not installed'
+  # 실제 man 으로: 파이프로 받으면 겹쳐 쓰기(\b)가 없다
+  # 한국어 로캘이 깔린 곳에서만 (컨테이너·Linux 에는 없을 수 있다)
+  if command -v man >/dev/null 2>&1 && command -v perl >/dev/null 2>&1 && locale -a 2>/dev/null | grep -qiE '^ko_KR\.utf-?8$'; then
+    LC_ALL=ko_KR.UTF-8 w help rm
+    hasnt "help: 파이프로 받은 설명서에 겹쳐 쓰기가 없다" "$OUT" $'\b'
+    has "help: 한국어 설명서가 읽힌다" "$OUT" '워크트리와 그 브랜치를 지운다'
+  fi
+}
+
+SH=/bin/bash; suite sys; help_cases
 ALT=$(command -v bash)
-if [ -n "$ALT" ] && [ "$("$ALT" -c 'echo $BASH_VERSION')" != "$(/bin/bash -c 'echo $BASH_VERSION')" ]; then SH=$ALT; suite alt; fi
+if [ -n "$ALT" ] && [ "$("$ALT" -c 'echo $BASH_VERSION')" != "$(/bin/bash -c 'echo $BASH_VERSION')" ]; then SH=$ALT; suite alt; help_cases; fi
 
 printf '\n%d passed, %d failed\n' "$pass" "$fail"
 [ "$fail" = 0 ]
