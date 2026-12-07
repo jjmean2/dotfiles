@@ -59,6 +59,7 @@ footer_now() {  # 지금 모드의 푸터 (검색어에 따라)
 on_change() {  # 디렉토리 모드의 경로 모양 검색어는 접두 일치로
   local out=""
   st_get select_merged; [ "$ST" = 1 ] && { printf 'rebind(result)'; return 0; }   # ctrl-t 가 검색어를 지운 것: result 를 기다린다
+  st_get after_cleanup; [ "$ST" = 1 ] && { st_del after_cleanup; printf 'first'; return 0; }   # 정리가 검색어를 지운 것: 결과 푸터를 둔다
   cur_mode
   # 이전 검색어로 돌던 푸터 판정(result 의 bg-transform)을 버린다. 그것은 디렉토리 모드에서만 돈다. bg-cancel 은 돌고 있는
   # bg-transform 을 모두 끊어서 피커가 뜰 때 띄운 백그라운드 fetch 도 죽이므로, worktree 모드에서는 보내지 않는다

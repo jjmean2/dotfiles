@@ -105,6 +105,27 @@ expect "change [worktree]: create hint shows the query" "create branch"
 expect "change [worktree]: base comes from the state"   "from trunk"
 run "$st" '' 3 --on change
 expect "change [worktree]: empty query shows the key hint" "alt-enter new"
+# 정리가 끝난 틱: 검색어로 찾은 하나를 지웠으면 검색어도 지운다 (남기면 빈 목록으로 돌아온다)
+US=$(printf '\037')
+fin() {  # fin <job 의 둘째 칸: 빈 값 | keep> <fail: 빈 값 | 1> → 끝난 정리의 상태를 새로 만든다
+  st=$(mkstate worktree); : > "$st/finished"; printf 'cleaned up done\n' > "$st/result"
+  printf 'one%s%s%s@1\n' "$US" "$1" "$US" > "$st/job"; [ -z "$2" ] || printf '1\n' > "$st/fail"
+}
+fin '' ''; run "$st" 'done' 1 --cleanup-tick
+expect "cleanup-tick: clears the query when the only match was cleaned up" 'clear-query+'
+expect "cleanup-tick: still reloads and shows the result"                   'reload('
+if [ -f "$st/after_cleanup" ]; then ok "cleanup-tick: marks the query change as its own"; else no "cleanup-tick: marks the query change as its own"; fi
+run "$st" '' 5 --on change
+if [ "$OUT" = first ] && [ ! -f "$st/after_cleanup" ]; then ok "change after clean-up: keeps the result footer (once)"; else no "change after clean-up: keeps the result footer (once)" "$OUT"; fi
+run "$st" '' 5 --on change
+expect "change after that: back to the key hint" "alt-enter new"
+nocq() { if has "$OUT" 'clear-query'; then no "$1" "$OUT"; else ok "$1"; fi; }
+fin '' '';     run "$st" 'feat' 3 --cleanup-tick; nocq "cleanup-tick: keeps the query when other rows still match"
+fin keep '';   run "$st" 'done' 1 --cleanup-tick; nocq "cleanup-tick: keeps the query when the branch is kept (its row stays)"
+fin '' 1;      run "$st" 'done' 1 --cleanup-tick; nocq "cleanup-tick: keeps the query when the clean-up failed"
+fin '' '';     run "$st" ''     7 --cleanup-tick; nocq "cleanup-tick: nothing to clear without a query"
+alive "cleanup-tick"
+
 st=$(mkstate subdirectory)
 run "$st" '~/proj' 1 --on change
 expect "change [subdirectory]: a path query searches by prefix" 'search:^~/proj'

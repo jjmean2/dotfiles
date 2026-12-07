@@ -1179,11 +1179,18 @@ start_job() {  # $1 one(상태 target) | many(상태 bulk) [$2 keep]
   printf '%s+rebind(%s)' "$(act change-footer "${SPIN[0]} ${B}cleaning up${R}")" "$EVERY"
 }
 cleanup_tick() {  # every 이벤트: 끝났으면 결과, 아니면 스피너와 진행
-  local n msg f
+  local n msg f j jk cq=""
   if [ -f "$TMUX_DEV_STATE/finished" ]; then
-    st_get result; msg=$ST; st_get fail; f=$ST; st_get notice; n=$ST
+    st_get result; msg=$ST; st_get fail; f=$ST; st_get notice; n=$ST; st_get job; j=$ST
     st_del busy finished result fail progress tick job notice
-    printf 'unbind(%s)+%sdeselect-all+rebind(load)+reload(%s --list worktree)+%s' "$EVERY" "${f:+bell+}" "$SELF" "$(act change-footer "$msg")"
+    # 검색어로 찾은 하나를 정리해 그 행이 사라지면 검색어도 지운다. 남겨 두면 아무것도 없는 목록으로 돌아온다.
+    # 조건: 실패가 없고, 검색어가 있고, 그 검색어에 맞던 것이 하나뿐이고, 브랜치를 남기는 정리가 아니다 (브랜치를 남기면
+    # 그 이름의 브랜치 행이 남아 검색어에 그대로 맞는다). after_cleanup 은 on_change 가 결과 푸터를 덮지 않게 하는 표시다
+    IFS=$US read -r _ jk _ <<< "$j" || true
+    if [ -z "$f" ] && [ -n "${FZF_QUERY:-}" ] && [ "${FZF_MATCH_COUNT:-0}" -le 1 ] && [ "$jk" != keep ]; then
+      st_set after_cleanup 1; cq="clear-query+"
+    fi
+    printf 'unbind(%s)+%s%sdeselect-all+rebind(load)+reload(%s --list worktree)+%s' "$EVERY" "${f:+bell+}" "$cq" "$SELF" "$(act change-footer "$msg")"
     # 요청과 다르게 끝났으면 결과 시트 (lib/picker.sh). 거기서 enter 로 워크트리를 고르면 피커도 끝나고 그 창이 열린다
     if [ -n "$n" ] && [ -d "$n" ]; then
       st_set notices "$n"
