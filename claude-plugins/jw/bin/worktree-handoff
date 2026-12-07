@@ -571,7 +571,9 @@ open_tmux() {
     pane=$(tmux new-window -d -P -F '#{pane_id}' -t "$sess:" -c "$wt_esc" -n "$(fmt_esc "$branch")") || return 1
   fi
   # -l: 글자 그대로 입력 (키 이름으로 해석하지 않게). Enter 는 따로
-  tmux send-keys -l -t "$pane" "sh $(sq "$pf.sh")" || return 1
+  # 앞에 공백을 둔다: 앞이 공백인 줄을 히스토리에 적지 않는 셸(zsh 의 hist_ignore_space, bash 의 HISTCONTROL=ignorespace)에서
+  # 임시 런처의 경로가 히스토리에 남지 않는다. 그런 설정이 없는 셸에서는 그대로 실행되고 히스토리에 적힌다.
+  tmux send-keys -l -t "$pane" " sh $(sq "$pf.sh")" || return 1
   tmux send-keys -t "$pane" Enter || return 1
   where="tmux $(tmux display -p -t "$pane" '#S:#I (#W)')"
 }

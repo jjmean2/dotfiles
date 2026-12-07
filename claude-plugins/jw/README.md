@@ -415,6 +415,7 @@ ln -s "$(pwd)"/claude-plugins/jw/bin/{worktree-handoff,pr-review-fetch,pr-review
 
 ## 바뀐 것
 
+- **0.14.1**: `--open tmux` 가 런처 줄을 앞에 공백을 두고 입력한다. 앞이 공백인 줄을 히스토리에 적지 않는 셸에서 임시 런처의 경로가 히스토리에 남지 않는다.
 - **0.14.0**: 워크트리를 찾고 만드는 일을 dotfiles 의 워크트리 도구 `wtr` 에 맡긴다. `bin/branch-worktree` 는 없어졌다 (`find` → `wtr find`, `ensure` → `wtr add`). 그래서 **`wtr` 가 PATH 에 있어야 한다**: 없으면 `plan` 이 그렇다고 알리고 `move` · `fork` · `fresh` 는 멈춘다 (git 으로 직접 만들지 않는다. `here` 는 된다). 설정의 `root` · `create` 는 읽지 않는다: 만들 자리와 셋업 명령은 `git config wtr.root` · `wtr.setup` 이다. 기본 자리가 `~/.local/share/worktree-handoff/worktrees` 에서 `~/.local/share/wtr/worktrees` 로 바뀌었다 (이미 있는 워크트리는 어디에 있든 그대로 찾는다). 디렉토리가 사라진 워크트리는 prune 하라며 멈추지 않고 다시 만든다. 이미 베이스에 들어 있는 브랜치는 스택으로 치지 않는다. 막힌 이유는 `wtr` 의 말 그대로(영어) 나온다.
 - **0.13.0**: handoff 를 다시 짰다. 방식이 `move`(지금 세션을 워크트리로 옮기기) · `fork` · `fresh` · `here`(지금 워크트리에서 대화만 비우고 다시 시작) 넷이 됐다. `worktree-handoff plan` 이 방식마다 되는지와 안 되면 대신 쓸 방식을 판정하고, 스킬은 그것으로 확인 블록을 만든다 (Cursor 는 `move`·`fork` 가 안 되어 `fresh` 로 대신한다). 지시서의 기계적인 머리말은 스크립트가 붙이고 모델은 본문만 쓴다. `fresh`·`here` 는 `--start plan` 으로 새 대화를 설계부터 시작시킨다. 지금 세션의 도구(`--from`)와 여는 도구(`--agent`)를 따로 받는다. `--prompt-file` 은 `--brief`(fresh·here) 와 `--note`(fork) 로 바뀌었다. `branch-worktree find` 는 만들 경로(`would-create`)를 낸다.
 - **0.12.1**: handoff 가 tmux 에서 그 워크트리의 윈도우가 이미 있어도 찾지 못하고 매번 새 윈도우를 열던 것을 고쳤다. tmux 는 `-F` 출력의 칸 구분자(US)를 `\037` 네 글자로 바꿔 내보낸다 (tmux-dev 에서 고친 것과 같은 문제). `test/run` 은 tmux 패널을 로그인 셸로 띄우지 않고 (셸 프로필이 PATH 를 바꿔 진짜 `claude` 가 뜨지 않게), en_US.UTF-8 이 없으면 C.UTF-8 로 돈다.
