@@ -7,8 +7,8 @@
 #   git shelf drop [-n] (<이름>... | --older-than <일>)  보관을 지운다 (커밋이 다른 데서 닿지 않으면 이때 잃는다).
 #                                                  -n, --dry-run 이면 지울 것만 내고 지우지 않는다
 #     -N, --namespace <이름>   보관 자리 refs/<이름>/. 기본: git config shelf.namespace, 없으면 archive
-#     --porcelain              스크립트용 탭 형식 (터미널이 아니면 기본). --json 은 객체 하나
-#     (이 셋은 명령 앞에 둬도 된다: git shelf -N attic ls)
+#     --porcelain              스크립트용 탭 형식 (터미널이 아니면 기본)
+#     (이 둘은 명령 앞에 둬도 된다: git shelf -N attic ls)
 #     -h                       이 도움말. git shelf --help 는 man 페이지를 연다
 #   종료 코드: 0 성공 · 1 없음, 또는 막혀서 하지 않은 것이 있다 · 2 잘못된 사용이나 실패
 #
@@ -42,11 +42,6 @@
 #   ls       <ref>  <브랜치>  <날짜>  <커밋>  <커밋 시각>  <제목>
 #   restore  <ref>  <브랜치>  <커밋>  <이유 | ->  <설명 | ->
 #   drop     <ref | ->  <준 이름>  <이유 | ->  <설명 | ->
-# --json (객체 하나. 키는 뒤에만 늘린다. blocked 는 막히지 않았으면 null, 막혔으면 {reason, detail})
-#   add      {namespace, results: [{branch, ref | null, deleted, blocked}]}
-#   ls       {namespace, entries: [{ref, branch, date, head, commit_time, subject}]}
-#   restore  {ref | null, branch | null, head | null, blocked}
-#   drop     {namespace, dropped: [<ref>], not_dropped: [{name, blocked}], dry_run}   (dry_run 이면 dropped 는 지울 것이다)
 # 여러 개를 줬을 때 하나가 막혀도 나머지는 한다. 막힌 것은 아무것도 바꾸지 않는다 (보관만 되고 브랜치가 남는 일이 없다).
 # bash 3.2 에서 돈다.
 #
@@ -55,7 +50,7 @@
 set -euo pipefail
 
 readonly TAB=$'\t' NL=$'\n' US=$'\037'
-# bash 5.2 부터 ${x//a/b} 의 b 에서 & 와 \ 가 특별해졌다. 끄면 예전처럼 글자 그대로다 (json_str 이 \ 를 바꿔 넣는다)
+# bash 5.2 부터 ${x//a/b} 의 b 에서 & 와 \ 가 특별해졌다. 끄면 예전처럼 글자 그대로다
 shopt -u patsub_replacement 2>/dev/null || true
 
 die() { printf 'git-shelf: %s\n' "$1" >&2; exit "${2:-2}"; }
@@ -63,28 +58,17 @@ note() { printf 'git-shelf: %s\n' "$1" >&2; }
 usage() { sed -n '2,/^# 보관한 ref 는/{/^# 보관한 ref 는/d;p;}' "$0" | sed 's/^# \{0,1\}//'; }
 
 # --- 출력 --------------------------------------------------------------------------
-FMT=""   # human | porcelain | json
+FMT=""   # human | porcelain
 C_D="" C_G="" C_Y="" C_R=""
 fmt_resolve() {
   [ -n "$FMT" ] || { if [ -t 1 ]; then FMT=human; else FMT=porcelain; fi; }
   [ "$FMT" = human ] && [ -z "${NO_COLOR:-}" ] || return 0
   C_D=$'\033[2m'; C_G=$'\033[32m'; C_Y=$'\033[33m'; C_R=$'\033[0m'
 }
-json_str() {  # 값 → JS (JSON 문자열). jq 없이 쓴다
-  local s=$1 bs='\' dq='"'
-  s=${s//"$bs"/$bs$bs}; s=${s//"$dq"/$bs$dq}
-  s=${s//"$TAB"/${bs}t}; s=${s//"$NL"/${bs}n}; s=${s//$'\r'/${bs}r}
-  s=${s//[[:cntrl:]]/}
-  JS="\"$s\""
-}
-json_opt() { if [ -n "$1" ]; then json_str "$1"; else JS=null; fi; }
 prow() {  # 칸들을 탭으로 이어 한 줄로. 탭·줄바꿈은 공백으로, 빈 값은 - 로
   local out="" sep="" a
   for a in "$@"; do a=${a//"$TAB"/ }; a=${a//"$NL"/ }; out+="$sep${a:--}"; sep=$TAB; done
   printf '%s\n' "$out"
-}
-blocked_json() {  # $1 이유 $2 설명 → BJ (없으면 null)
-  if [ -z "$1" ]; then BJ=null; else json_str "$2"; BJ="{\"reason\":\"$1\",\"detail\":$JS}"; fi
 }
 
 # --- 네임스페이스 --------------------------------------------------------------------
@@ -176,7 +160,6 @@ cmd_add() {
       -N|--namespace) [ $# -ge 2 ] || die "add: $1 needs a name"; ns=$2; shift ;;
       --namespace=*) ns=${1#--namespace=} ;;
       --porcelain) FMT=porcelain ;;
-      --json) FMT=json ;;
       -h|--help) usage; exit 0 ;;
       --) shift; names+=("$@"); break ;;
       -*) die "add: unknown option '$1' (see git shelf -h)" ;;
@@ -186,7 +169,7 @@ cmd_add() {
   done
   [ ${#names[@]} -gt 0 ] || die "add: name a branch"
   fmt_resolve; ns_resolve "$ns"
-  local base wt rc=0 sep="" out="" ref deleted reason detail sha err
+  local base wt rc=0 ref deleted reason detail sha err
   base=$(default_base)
   for b in "${names[@]}"; do
     ref=""; deleted=0; reason=""; detail=""
@@ -217,10 +200,6 @@ cmd_add() {
     fi
     [ -z "$reason" ] || rc=1
     case $FMT in
-      json)
-        json_str "$b"; out+="$sep{\"branch\":$JS"; json_opt "$ref"; out+=",\"ref\":$JS"
-        if [ "$deleted" = 1 ]; then out+=',"deleted":true'; else out+=',"deleted":false'; fi
-        blocked_json "$reason" "$detail"; out+=",\"blocked\":$BJ}"; sep=, ;;
       porcelain) prow "$b" "$ref" "$deleted" "$reason" "$detail" ;;
       human)
         if [ -n "$reason" ]; then printf '%sblocked%s  %s  %s%s: %s%s\n' "$C_Y" "$C_R" "$b" "$C_D" "$reason" "$detail" "$C_R"
@@ -228,7 +207,6 @@ cmd_add() {
         else printf '%sshelved%s  %s → %s  %s(branch kept)%s\n' "$C_G" "$C_R" "$b" "$ref" "$C_D" "$C_R"; fi ;;
     esac
   done
-  if [ "$FMT" = json ]; then json_str "$NS"; printf '{"namespace":%s,"results":[%s]}\n' "$JS" "$out"; fi
   return $rc
 }
 
@@ -241,7 +219,6 @@ cmd_ls() {
       -N|--namespace) [ $# -ge 2 ] || die "ls: $1 needs a name"; ns=$2; shift ;;
       --namespace=*) ns=${1#--namespace=} ;;
       --porcelain) FMT=porcelain ;;
-      --json) FMT=json ;;
       -h|--help) usage; exit 0 ;;
       --) shift; terms+=("$@"); break ;;
       -*) die "ls: unknown option '$1' (see git shelf -h)" ;;
@@ -262,14 +239,6 @@ cmd_ls() {
   done
   shopt -u nocasematch
   case $FMT in
-    json)
-      local sep="" out=""
-      for i in ${show[@]+"${show[@]}"}; do
-        json_str "${S_REF[$i]}"; out+="$sep{\"ref\":$JS"; json_str "${S_BRANCH[$i]}"; out+=",\"branch\":$JS"
-        json_str "${S_DATE[$i]}"; out+=",\"date\":$JS"; json_str "${S_HEAD[$i]}"; out+=",\"head\":$JS"
-        out+=",\"commit_time\":${S_TIME[$i]}"; json_str "${S_SUBJ[$i]}"; out+=",\"subject\":$JS}"; sep=,
-      done
-      json_str "$NS"; printf '{"namespace":%s,"entries":[%s]}\n' "$JS" "$out" ;;
     porcelain)
       for i in ${show[@]+"${show[@]}"}; do prow "${S_REF[$i]}" "${S_BRANCH[$i]}" "${S_DATE[$i]}" "${S_HEAD[$i]}" "${S_TIME[$i]}" "${S_SUBJ[$i]}"; done ;;
     human)
@@ -302,7 +271,6 @@ cmd_restore() {
       -N|--namespace) [ $# -ge 2 ] || die "restore: $1 needs a name"; ns=$2; shift ;;
       --namespace=*) ns=${1#--namespace=} ;;
       --porcelain) FMT=porcelain ;;
-      --json) FMT=json ;;
       -h|--help) usage; exit 0 ;;
       --) shift; [ $# -le 1 ] || die "restore: one name only"; name=${1:-}; break ;;
       -*) die "restore: unknown option '$1' (see git shelf -h)" ;;
@@ -325,10 +293,6 @@ cmd_restore() {
     fi
   fi
   case $FMT in
-    json)
-      local o
-      json_opt "$ref"; o="{\"ref\":$JS"; json_opt "$branch"; o+=",\"branch\":$JS"; json_opt "$head"; o+=",\"head\":$JS"
-      blocked_json "$reason" "$detail"; printf '%s,"blocked":%s}\n' "$o" "$BJ" ;;
     porcelain) prow "$ref" "$branch" "$head" "$reason" "$detail" ;;
     human)
       if [ -n "$reason" ]; then printf '%sblocked%s  %s  %s%s: %s%s\n' "$C_Y" "$C_R" "$name" "$C_D" "$reason" "$detail" "$C_R"
@@ -349,7 +313,6 @@ cmd_drop() {
       -N|--namespace) [ $# -ge 2 ] || die "drop: $1 needs a name"; ns=$2; shift ;;
       --namespace=*) ns=${1#--namespace=} ;;
       --porcelain) FMT=porcelain ;;
-      --json) FMT=json ;;
       -h|--help) usage; exit 0 ;;
       --) shift; names+=("$@"); break ;;
       -*) die "drop: unknown option '$1' (see git shelf -h)" ;;
@@ -382,7 +345,7 @@ cmd_drop() {
       else todo+=("${M_IDX[0]}$US$name$US$US"); fi
     done
   fi
-  local rc=0 e given reason detail ref sep="" out="" bout="" bsep=""
+  local rc=0 e given reason detail ref
   for e in ${todo[@]+"${todo[@]}"}; do
     IFS=$US read -r i given reason detail <<< "$e"
     ref=""
@@ -393,9 +356,6 @@ cmd_drop() {
     fi
     [ -z "$reason" ] || rc=1
     case $FMT in
-      json)
-        if [ -n "$ref" ]; then json_str "$ref"; out+="$sep$JS"; sep=,
-        else json_str "$given"; bout+="$bsep{\"name\":$JS"; blocked_json "$reason" "$detail"; bout+=",\"blocked\":$BJ}"; bsep=,; fi ;;
       porcelain) prow "$ref" "$given" "$reason" "$detail" ;;
       human)
         if [ -n "$ref" ] && [ "$dry" = 1 ]; then printf '%swould drop%s  %s\n' "$C_G" "$C_R" "$ref"
@@ -403,10 +363,6 @@ cmd_drop() {
         else printf '%sblocked%s  %s  %s%s: %s%s\n' "$C_Y" "$C_R" "$given" "$C_D" "$reason" "$detail" "$C_R"; fi ;;
     esac
   done
-  if [ "$FMT" = json ]; then
-    local dj=false; [ "$dry" = 0 ] || dj=true
-    json_str "$NS"; printf '{"namespace":%s,"dropped":[%s],"not_dropped":[%s],"dry_run":%s}\n' "$JS" "$out" "$bout" "$dj"
-  fi
   [ "$FMT" != human ] || [ ${#todo[@]} -gt 0 ] || note "nothing to drop"
   [ "$FMT" != human ] || [ "$dry" = 0 ] || [ ${#todo[@]} -eq 0 ] || printf '%s(dry run: nothing was changed)%s\n' "$C_D" "$C_R"
   return $rc
@@ -420,7 +376,6 @@ while [ $# -gt 0 ]; do
     -N|--namespace) [ $# -ge 2 ] || die "$1 needs a name"; G_NS=$2; shift 2 ;;
     --namespace=*) G_NS=${1#--namespace=}; shift ;;
     --porcelain) FMT=porcelain; shift ;;
-    --json) FMT=json; shift ;;
     *) break ;;
   esac
 done

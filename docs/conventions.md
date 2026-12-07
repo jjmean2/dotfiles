@@ -75,11 +75,11 @@ man 페이지는 `home/dot_jongwan/share/man/man1/` → `~/.jongwan/share/man/ma
 man 페이지와 `test/git-shelf/run` 이 있다). 다른 도구는 이것을 이름으로 부르고 `--porcelain` 출력만 읽는다.
 
 `git-merged` 도 이름으로 불린다: `wtr` 가 `git merged --porcelain <이름…>` 을, tmux-dev 의 워크트리 피커가 `git merged --fetch` 를
-부른다. source 해서 함수로 쓰는 꼴(파일 머리말)은 남아 있지만 쓰는 곳은 없다 (2026-12-07 까지 tmux-dev 의 피커가 그렇게 썼다).
+부른다. source 해서 함수로 쓰는 꼴은 쓰는 곳이 없어 없앴다 (2026-12-07 까지 tmux-dev 의 피커가 그렇게 썼다).
 테스트는 `test/git-merged/run`.
 
 `wtr` 는 워크트리 도구다 (`docs/wtr.md`. `test/wtr/run`). tmux-dev 의 워크트리 피커와 jw 플러그인의 handoff 가 이름으로 부르고
-`--porcelain` · `--json` 출력만 읽는다. 없으면 대신 하지 않고 멈춘다.
+`--porcelain` 출력만 읽는다 (JSON 출력은 읽는 곳이 없어 없앴다). 없으면 대신 하지 않고 멈춘다.
 
 `agent-state` 는 이 꼴이 아니다 (`docs/agent-state.md`). PATH 에 건 명령이 없고, 다른 도구가 기대는 계약은 명령이 아니라 tmux 패널
 옵션(`@agent_*`)이다: 쓰는 쪽은 Claude Code 플러그인(`claude-plugins/agent-state`. 그 `bin/agent-state` 는 훅이 부르고 Claude 세션

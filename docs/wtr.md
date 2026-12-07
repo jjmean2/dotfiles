@@ -75,39 +75,18 @@ git 워크트리를 찾고, 만들고, 정리하는 명령 하나. 사람(셸), 
 한 줄이 하나의 항목이다. 기본은 워크트리이고, `ls -a` 는 워크트리가 없는 로컬 브랜치와 원격에만 있는 브랜치도 낸다
 (피커가 "워크트리로 만들 수 있는 것" 을 한 목록에 보여 주기 때문이다).
 
-```ts
-type Entry = {
-  kind: "main" | "linked" | "branch" | "remote"
-  branch: string | null      // detached 면 null. remote 는 만들어질 로컬 이름
-  path: string | null        // branch · remote 는 null
-  remote_ref: string | null  // remote 일 때 "origin/feat"
-  head: string               // 커밋 SHA
-  commit_time: number        // epoch 초
-  subject: string
-  current: boolean           // 지금 있는 워크트리
-  managed: boolean           // wtr 의 루트 아래에 있다
-  detached: boolean
-  locked: boolean
-  missing: boolean           // 등록은 있는데 디렉토리가 없다
-  status: Status | null      // --status 일 때만
-}
-type Status = {
-  dirty: number | null       // 커밋 안 된 변경 수 (수정 + 추적 안 하는 새 파일). 워크트리만
-  unchecked: boolean         // git status 가 실패해 판정하지 못했다. 이때 dirty 는 null
-  state: State | null        // 베이스 브랜치 자신과 detached 는 null
-  base: string               // 판정 기준 (예: "origin/main")
-  upstream: { ref: string; ahead: number; behind: number; gone: boolean } | null
-}
-type State =
-  | { kind: "merged"; how: "ancestor" | "rebase" | "squash" | "tree" | "pr"; pr: number | null }
-  | { kind: "new" }                       // 고유 커밋이 없고 그 브랜치에서 커밋한 적도 없다
-  | { kind: "ahead"; commits: number }    // 기준에 없는 커밋 수
-type Blocker = {
-  reason: "main" | "base" | "dirty" | "submodule" | "unchecked" | "locked" | "detached" | "not-found" | "failed"
-  detail: string
-  forceable: boolean
-}
-```
+- **종류**: `main` 메인 체크아웃 · `linked` 그 밖의 워크트리 · `branch` 워크트리가 없는 로컬 브랜치 · `remote` 원격에만 있는 브랜치.
+- **싼 값**: 경로, 브랜치(detached 면 없다), 커밋, 커밋 시각, 제목, 표지(`current` 지금 있는 워크트리 · `detached` · `locked` ·
+  `missing` 등록은 있는데 디렉토리가 없다), `managed`(`wtr` 의 루트 아래에 있다).
+- **상태** (`--status` 일 때만):
+  - 변경 수: 커밋 안 된 변경(수정 + 추적 안 하는 새 파일). 워크트리만. `git status` 가 실패하면 "판정 못 함" 이다 (깨끗함이 아니다).
+  - 베이스 대비: `merged`(방법은 `ancestor` `rebase` `squash` `tree` `pr`. `pr` 이면 번호까지) · `new`(고유 커밋이 없고 그
+    브랜치에서 커밋한 적도 없다) · `+N`(기준에 없는 커밋 수). 베이스 브랜치 자신과 detached 는 없다.
+  - 판정 기준 ref (예: `origin/main`), 업스트림 ref 와 그 대비(앞·뒤·사라짐).
+- **막는 이유** (`status`, `rm`): `main` `base` `dirty` `submodule` `unchecked` `locked` `detached` `not-found` `failed`.
+  이유마다 설명과 `--force` 로 넘을 수 있는지가 붙는다 (아래 `wtr rm` 의 표).
+
+칸의 자리는 명령마다 아래에 적는다 (`ls` 는 표, 나머지는 `키<탭>값` 줄).
 
 - 싼 칸과 비싼 칸을 가른다. `status` 는 워크트리마다 `git status` 한 번, 그리고 `git merged --porcelain <이름…>` 한 번이 든다.
   요청할 때(`--status`, 또는 상태로 거르는 옵션)만 채운다.
@@ -134,15 +113,15 @@ wtr [-C <디렉토리>] <명령> [옵션] [인자]
 - `-C <디렉토리>`: 그 디렉토리에서 실행한 것처럼 동작한다.
 - **대상 인자**: `/`, `./`, `../`, `~` 로 시작하거나 `.` 이면 경로(그 경로를 담는 워크트리), 아니면 브랜치 이름이다.
   조각으로 찾는 검색어는 `ls` 와 `path` 만 받는다.
-- **출력은 세 가지**
+- **출력은 두 가지**
   - 사람용: stdout 이 터미널일 때. 홈은 `~` 로 줄이고 색은 터미널에서만 쓴다 (`NO_COLOR` 를 따른다).
   - `--porcelain`: 탭으로 나눈 줄. stdout 이 터미널이 아니고 옵션이 없을 때도 이 형식이다 (`git-merged` 와 같은 규칙).
     bash 호출자(피커, handoff)가 쓴다. 값 안의 탭과 줄바꿈은 공백으로 바꾸고, **빈 칸은 `-` 로 쓴다**.
     탭은 셸의 공백 구분자라 `IFS=$'\t' read` 가 이어진 탭을 하나로 합쳐 뒤 칸이 밀리기 때문이다
     (`cut`·`awk` 로는 드러나지 않는다). `키<탭>값` 줄을 내는 명령은 값이 없는 키를 내지 않는다.
     칸과 키는 뒤에만 더해진다. `read` 로 읽을 때는 끝에 버리는 변수를 하나 둔다 (마지막 변수가 남은 칸을 모두 받는다).
-  - `--json`: 객체 하나. 에이전트가 쓴다. 키는 snake_case, 계산하지 않은 값은 키를 빼지 않고 `null`.
-    경로는 절대 경로, 시각은 epoch 초.
+  - JSON 출력은 두지 않는다. 읽는 코드가 하나도 없어 2026-12-07 에 걷어 냈다 (형식 하나를 더 지키는 값을 하지 못했다).
+    부르는 쪽이 생기면 그때 그 명령에만 더한다.
 - **종료 코드**: 0 성공 · 1 없음, 또는 막혀서 아무것도 안 함 · 2 잘못된 사용이나 실패 · 130 고르기 취소.
   1 일 때도 응답은 모두 낸다. 2 일 때는 stdout 이 비고 stderr 에 `wtr: <이유>` 한 줄이 나온다.
 - 묻지 않는다. 데이터는 stdout, 알림은 stderr.
@@ -168,10 +147,6 @@ wtr [-C <디렉토리>] <명령> [옵션] [인자]
 - 상태로 거르는 옵션(`--merged`, `--dirty`, `--clean`)과 `--base` 는 `--status` 를 스스로 켠다.
 - 순서: 메인 → 워크트리(최근 커밋 순) → 브랜치(최근 커밋 순) → 원격. 최근 사용 순 같은 정렬은 부르는 쪽의 일이다.
 - 종료 코드: 목록이 비어도 0.
-
-```ts
-{ main: string; base: string | null; entries: Entry[] }   // base 는 --status 일 때 판정 기준
-```
 
 porcelain: 항목마다 한 줄, 칸 14개 (13 · 14 는 나중에 뒤에 더했다).
 
@@ -218,10 +193,6 @@ dirty·missing·판정 못 함(`?`)은 노랑, merged 인 행은 흐리게.
 - detached 와 디렉토리가 사라진 워크트리는 뺀다.
 - 종료 코드: 0 찾음 · 1 없음 · 130 고르기 취소.
 
-```ts
-{ query: string[]; matches: { branch: string; path: string }[] }
-```
-
 ### `wtr find [--tip <커밋>] <브랜치>`
 
 이 브랜치를 고칠 곳. 읽기만 한다.
@@ -237,23 +208,11 @@ dirty·missing·판정 못 함(`?`)은 노랑, merged 인 행은 흐리게.
 - `none`: 둘 다 없다.
 - 종료 코드: 답했으면 0 (`none` 도 답이다).
 
-```ts
-{
-  branch: string
-  kind: "self" | "stack" | "none"
-  worktree: string | null
-  checkout: string | null          // 거기 체크아웃된 브랜치 (stack 이면 위 브랜치)
-  matched: "branch" | "tip" | null // stack 일 때 무엇으로 찾았나
-  candidates: string[]             // stack 일 때 그 커밋을 품은 워크트리 전부
-  missing: string | null           // 등록돼 있지만 디렉토리가 사라진 워크트리
-  main: string
-  here: string | null
-  create: { path: string; exists: "local" | "remote" | "no"; base: string | null } | null   // self 가 아닐 때
-}
-```
-
 porcelain: `키<탭>값` 줄. 키는 `branch` `kind` `worktree` `checkout` `matched` `candidate`(후보마다 한 줄) `missing` `main`
 `here` `create_path` `create_exists` `create_base`. 값이 없는 키는 내지 않는다.
+`checkout` 은 그 워크트리에 체크아웃된 브랜치(stack 이면 위 브랜치), `matched` 는 stack 일 때 무엇으로 찾았나(`branch` | `tip`),
+`missing` 은 등록돼 있지만 디렉토리가 사라진 워크트리다. `create_*` 는 self 가 아닐 때만 낸다: 만들 자리, 그 브랜치가 어디에
+있나(`local` | `remote` | `no`), 새로 가른다면 그 베이스.
 
 사람용:
 
@@ -272,10 +231,6 @@ feat/low  in a stack worktree
 
 - 종료 코드: 주인이 없는 디렉토리가 하나라도 있으면 1.
 
-```ts
-{ results: { dir: string; worktree: string | null; branch: string | null }[] }
-```
-
 porcelain: 입력마다 `dir<탭>worktree<탭>branch`. 사람용: 인자가 하나면 워크트리 경로만, 여럿이면 `디렉토리 → 워크트리`.
 
 ### `wtr status [--base <ref>] [<대상>]`
@@ -286,18 +241,9 @@ porcelain: 입력마다 `dir<탭>worktree<탭>branch`. 사람용: 인자가 하�
 - `--base <ref>`: 상태를 판정할 베이스 (`ls --base` 와 같다). 로컬 브랜치를 주면 그 브랜치도 베이스로 친다 (지우지 않는다).
 - 종료 코드: 0 · 대상이 없으면 1.
 
-```ts
-Entry & {
-  status: Status
-  changes: { code: string; path: string }[]   // git status 의 두 글자 코드. 50개까지
-  changes_truncated: boolean
-  removal: { removable: boolean; blockers: Blocker[]; branch_action: "delete" | "keep" | "none" }
-}
-```
-
 porcelain: `키<탭>값` 줄 (`kind` `path` `branch` `head` `flags` `managed` `commit_time` `dirty` `state` `base` `upstream`
 `upstream_ref` `subject`. 값이 없는 키는 내지 않는다) 뒤에 `change<탭>코드<탭>경로`, `blocker<탭>이유<탭>forceable(1/0)<탭>설명`,
-`removable<탭>1/0`, `branch_action<탭>값`. `base` 는 판정 기준, `upstream` 은 `ls` 의 10번 칸과 같은 꼴, `upstream_ref` 는 그 ref 다.
+`removable<탭>1/0`, `branch_action<탭>값`. 변경 목록은 50줄까지이고, 잘렸으면 `changes_truncated<탭>1` 이 붙는다. `base` 는 판정 기준, `upstream` 은 `ls` 의 10번 칸과 같은 꼴, `upstream_ref` 는 그 ref 다.
 
 `branch_action` 은 지울 때 브랜치가 어떻게 되는지다: `delete` 머지됐거나(`merged`) 커밋한 적이 없다(`new`. 잃을 커밋이 없다) ·
 `keep` 베이스에 없는 커밋이 있다(`+N`) · `none` 브랜치가 없거나(detached) 베이스 브랜치다.
@@ -317,21 +263,15 @@ feat/wtr  ~/.local/share/wtr/worktrees/dotfiles/feat-wtr
 
 ### `wtr main`
 
-메인 체크아웃의 경로 한 줄. `--json` 이면 `{ main: string }`.
+메인 체크아웃의 경로 한 줄. `wcd -m` 이 쓴다.
 
 ### `wtr info`
 
 이 저장소에서 `wtr` 가 쓰는 값과 그 출처.
 
-```ts
-type Setting = { value: string | null; source: "repo" | "global" | "default" | "env" }   // env 는 WTR_ROOT
-{
-  main: string; here: string | null; name: string; base: string; root: string   // root 는 이 저장소의 워크트리가 모이는 디렉토리
-  settings: { root: Setting; location: Setting; name: Setting; setup: Setting }
-}
-```
-
-porcelain: `키<탭>값<탭>출처` (출처는 settings 의 키에만). 사람용은 같은 것을 칸 맞춰 보인다.
+porcelain: `키<탭>값<탭>출처`. 키는 `main` `here` `name` `base` `root`(이 저장소의 워크트리가 모이는 디렉토리)와
+`settings.root` `settings.location` `settings.name` `settings.setup`. 출처는 settings 의 키에만 붙고 `repo` `global` `default`
+`env`(`WTR_ROOT`) 가운데 하나다. 사람용은 같은 것을 칸 맞춰 보인다.
 
 ### `wtr add [옵션] <브랜치>`
 
@@ -354,26 +294,14 @@ porcelain: `키<탭>값<탭>출처` (출처는 settings 의 키에만). 사람�
 - bare 저장소는 지원하지 않는다 (2).
 - 종료 코드: 0 확보함 · 1 막힘.
 
-```ts
-{
-  branch: string
-  worktree: string | null          // 막혔으면 null
-  created: boolean
-  source: "existing" | "stack" | "local-branch" | "remote-branch" | "new-branch" | null
-  from: string | null              // 새 브랜치를 가른 ref, 또는 추적한 원격 ref
-  stack: string | null             // 스택 워크트리를 쓸 때 위 브랜치
-  main: string
-  setup: "ok" | "failed" | "skipped" | "none"
-  blocked: { reason: "stack" | "main-checkout" | "path-exists"; detail: string; candidates: string[] } | null
-  dry_run: boolean
-}
-```
-
 막는 이유: `stack` 스택에 들어 있는데 플래그가 없다, 또는 `--in-stack` 인데 품은 워크트리가 없다 · `main-checkout` 브랜치(또는
 그것을 품은 스택)가 메인에 체크아웃돼 있다 · `path-exists` 만들 자리에 다른 것이 있다, 또는 모음 디렉토리가 이름이 같은 다른
 저장소의 것이다. `-q` 일 때 막히면 stdout 은 비고 이유가 stderr 에 나온다.
 
-porcelain: `키<탭>값` 줄 (`branch` `worktree` `created` `source` `from` `stack` `main` `setup` `blocked` `detail` `candidate`).
+porcelain: `키<탭>값` 줄 (`branch` `worktree` `created` `source` `from` `stack` `main` `setup` `dry_run` `blocked` `detail`
+`candidate`). `worktree` 는 막혔으면 없다. `created` 와 `dry_run` 은 `1`/`0`. `source` 는 `existing` `stack` `local-branch`
+`remote-branch` `new-branch`, `from` 은 새 브랜치를 가른 ref 나 추적한 원격 ref, `stack` 은 스택 워크트리를 쓸 때 위 브랜치,
+`setup` 은 `ok` `failed` `skipped` `none`, `blocked` 는 아래의 막는 이유다.
 
 사람용:
 
@@ -426,35 +354,18 @@ blocked  feat/low is in the stack worktree ~/…/feat-top (--in-stack or --new-w
 - 대상이 여럿이면 하나가 막혀도 나머지는 계속한다.
 - 종료 코드: 0 모두 됨 · 1 막힌 것이 있다.
 
-```ts
-{
-  dry_run: boolean
-  results: {
-    target: string
-    branch: string | null
-    worktree: string | null
-    result: "removed" | "kept-branch" | "pruned" | "blocked"   // dry-run 이면 "이렇게 될 것"
-    blockers: Blocker[]
-    branch_kept: "unmerged" | "requested" | "failed" | null   // failed: 보관하지 못해 지우지 않았다 (워크트리는 지웠다)
-    unmerged_commits: number | null
-    shelf_ref: string | null
-  }[]
-  summary: { removed: number; kept_branch: number; pruned: number; blocked: number }
-}
-```
-
 porcelain: 대상마다 한 줄, 칸 9개. 대상을 하나 끝낼 때마다 그 줄을 낸다 (여럿을 주고 진행을 보일 수 있다).
 
 | # | 칸 | 값 |
 |---|---|---|
 | 1 | target | 준 그대로 |
-| 2 | result | `removed` `kept-branch` `pruned` `blocked` |
+| 2 | result | `removed` `kept-branch` `pruned` `blocked`. `-n` 이면 "이렇게 될 것" |
 | 3 | branch | 없으면 `-` |
 | 4 | worktree | 없으면 `-` |
 | 5 | shelf_ref | 보관한 ref. 없으면 `-` |
 | 6 | reasons | 막은 이유들을 쉼표로. 없으면 `-` |
 | 7 | unmerged_commits | 베이스에 없는 커밋 수. 모르거나 없으면 `-` |
-| 8 | branch_kept | `unmerged` `requested` `failed`. 브랜치를 지웠거나 없으면 `-` |
+| 8 | branch_kept | `unmerged` `requested` `failed`(보관하지 못해 지우지 않았다. 워크트리는 지웠다). 브랜치를 지웠거나 없으면 `-` |
 | 9 | detail | 막은 이유의 설명(`이유: 설명` 을 `; ` 로 이은 것), 또는 보관하지 못한 까닭. 없으면 `-` |
 
 사람용:
@@ -469,10 +380,6 @@ blocked  exp/ui     dirty: 2 uncommitted changes · --force
 ### `wtr gc [-n]`
 
 휴지통(`.trash/`)에 남은 워크트리를 지우고, 디렉토리가 사라진 등록을 prune 한다.
-
-```ts
-{ dry_run: boolean; trash: string[]; pruned: string[] }
-```
 
 porcelain: `trash<탭>경로` 와 `pruned<탭>경로` 줄. `wtr` 는 캐시를 두지 않는다.
 
@@ -489,14 +396,14 @@ porcelain: `trash<탭>경로` 와 `pruned<탭>경로` 줄. `wtr` 는 캐시를 �
 목록에는 나오지 않지만 git 이 커밋을 지우지 않고 남긴다.
 
 `git-merged` 와 같은 꼴이다: `~/.jongwan/bin/git-shelf`, man 페이지(`git shelf --help` 가 man 페이지를 연다), `test/git-shelf/run`.
-사용법과 JSON 의 모양은 그 명령의 머리말(`git shelf -h`)과 man 페이지가 원본이다. 여기는 설계에서 정한 것만 적는다.
+사용법과 출력의 모양은 그 명령의 머리말(`git shelf -h`)과 man 페이지가 원본이다. 여기는 설계에서 정한 것만 적는다.
 
 ```
 git shelf add [--keep] <브랜치>…                    보관하고 브랜치를 지운다. --keep 이면 보관만
 git shelf ls [검색어…]                               보관 목록 (최근에 보관한 것부터)
 git shelf restore [--keep] [--as <이름>] <이름>      브랜치로 되살리고 그 보관을 지운다. --keep 이면 보관도 남긴다
 git shelf drop [-n] (<이름>… | --older-than <일>)    보관을 지운다. -n, --dry-run 이면 지울 것만 낸다
-모든 명령에 (명령 앞에 둬도 된다): -N, --namespace <이름> · --porcelain · --json
+모든 명령에 (명령 앞에 둬도 된다): -N, --namespace <이름> · --porcelain
 ```
 
 **이름.** 보관 하나의 이름은 `<날짜>/<브랜치>` 다. 같은 날 같은 브랜치를 또 보관하면 날짜에 번호를 붙인다
@@ -514,16 +421,6 @@ tmux-dev 가 남긴 `-2` 꼴의 보관은 그 이름의 브랜치로 보이고 `
   `prefetch` `namespaces` (git 2.x 매뉴얼의 git-worktree, git-notes, git-stash, git-bisect, git-replace, git-rebase,
   git-filter-branch, git-fetch, gitnamespaces 에 나오는 것). `team/attic` 처럼 여러 단계여도 되고, 첫 단계만 본다.
 - `ls`, `restore`, `drop` 은 정해진 네임스페이스 하나만 본다. 다른 곳을 보려면 `--namespace`.
-
-```ts
-type ShelfEntry = { ref: string; branch: string; date: string; head: string; commit_time: number; subject: string }
-type ShelfBlocker = { reason: "checked-out" | "base" | "not-found" | "ambiguous" | "exists" | "failed"; detail: string }
-
-add:     { namespace: string; results: { branch: string; ref: string | null; deleted: boolean; blocked: ShelfBlocker | null }[] }
-ls:      { namespace: string; entries: ShelfEntry[] }
-restore: { ref: string | null; branch: string | null; head: string | null; blocked: ShelfBlocker | null }
-drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; blocked: ShelfBlocker }[]; dry_run: boolean }
-```
 
 막는 이유: `checked-out` 워크트리에 체크아웃됐거나 거기서 rebase·bisect 중인 브랜치(`wtr rm` 을 쓴다) · `base` 베이스 브랜치 ·
 `not-found` 그런 브랜치나 보관이 없다 · `ambiguous` `drop` 에 준 브랜치 이름의 보관이 여럿이다 · `exists` 되살릴 이름의 브랜치가
@@ -592,7 +489,7 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 
 | 조각 | 내용 | 상태 |
 |---|---|---|
-| 1 | 싼 읽기: `ls` `path` `find` `owner` `main` `info` `init`, 세 출력 형식 | 됨 |
+| 1 | 싼 읽기: `ls` `path` `find` `owner` `main` `info` `init`, 출력 형식 | 됨 |
 | 2 | `--status`, `wtr status` (`git merged --porcelain <이름…>` 을 부른다. 아래 "상태 칸의 비용") | 됨 |
 | 3 | `wtp` 를 걷어 낸다 (`rc.d/wtp.sh` → `rc.d/wtr.sh`, `.chezmoiremove`) | 됨 |
 | 4 | `git-shelf` | 됨 (스택의 맨 아래 층) |
@@ -661,4 +558,3 @@ drop:    { namespace: string; dropped: string[]; not_dropped: { name: string; bl
 - 옮겨 오는 것: `claude-plugins/jw/test/run` 의 스택 사례(아래 브랜치를 품은 워크트리, 로컬 끝이 앞서 `--tip` 으로 찾는 경우,
   지금 체크아웃이 후보일 때), `wtp` 의 검색 규칙.
 - 같은 저장소에서 `wtr path` 와 `wtp`, `wtr find` 와 `branch-worktree find` 의 답을 맞대어 본다 (걷어 내기 전까지).
-- `--json` 출력은 모두 `jq -e .` 를 통과해야 한다. 제목에 따옴표·역슬래시·탭·한글이 든 커밋으로 본다 (bash 가 jq 없이 JSON 을 쓴다).
