@@ -1,0 +1,1334 @@
+#!/usr/bin/env python3
+# chatlog: Claude Code · Cursor 의 대화 기록을 SQLite 파일 하나에 모아 두고, 찾고, 에이전트 CLI 처럼 그려 본다.
+# 설계는 저장소의 docs/chatlog.md.
+#
+# 사용자 문서의 원본은 man 페이지다: ../share/man/man1/chatlog.1 (영어), ../share/man/ko.UTF-8/man1/chatlog.1 (한국어).
+# `-h` 의 짧은 사용법은 아래 USAGE_EN · USAGE_KO, `--help` 는 그 man 페이지를 연다.
+# 옵션을 바꾸면 build_parser, 짧은 사용법 두 벌, man 페이지 두 벌을 같이 고친다 (test/chatlog/run 이 맞는지 본다).
+#
+# 표준 라이브러리만 쓴다. macOS 의 /usr/bin/python3 (3.9) 에서 돈다: match 문, `X | Y` 꼴 타입, 3.10 이후 API 를 쓰지 않는다.
+# DB 는 저널 모드 DELETE 로 쓴다 (-wal 파일이 남지 않아 파일 하나만 복사하면 다른 컴퓨터로 옮겨진다).
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import glob
+import json
+import os
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import urllib.parse
+
+PROG = "chatlog"
+SCHEMA_VERSION = 1
+
+# --- 경로 -------------------------------------------------------------------------------
+
+
+def default_db() -> str:
+    env = os.environ.get("CHATLOG_DB")
+    if env:
+        return os.path.expanduser(env)
+    base = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    return os.path.join(base, "chatlog", "chatlog.db")
+
+
+def default_claude_dir() -> str:
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    return os.path.join(cfg, "projects")
+
+
+def default_cursor_dir() -> str:
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Cursor/User")
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "Cursor", "User")
+
+
+# --- 출력 도우미 -----------------------------------------------------------------------
+
+
+def note(msg: str) -> None:
+    sys.stderr.write("%s: %s\n" % (PROG, msg))
+
+
+def die(msg: str, code: int = 2) -> None:
+    note(msg)
+    sys.exit(code)
+
+
+class Style:
+    def __init__(self, on: bool):
+        self.on = on
+
+    def _w(self, code: str, s: str) -> str:
+        return "\x1b[%sm%s\x1b[0m" % (code, s) if self.on and s else s
+
+    def bold(self, s): return self._w("1", s)
+    def dim(self, s): return self._w("2", s)
+    def red(self, s): return self._w("31", s)
+    def green(self, s): return self._w("32", s)
+    def yellow(self, s): return self._w("33", s)
+    def blue(self, s): return self._w("34", s)
+    def magenta(self, s): return self._w("35", s)
+    def cyan(self, s): return self._w("36", s)
+    def hl(self, s): return self._w("1;31", s)
+
+
+def want_color(opt: str, stream) -> bool:
+    if opt == "always":
+        return True
+    if opt == "never":
+        return False
+    if os.environ.get("NO_COLOR"):
+        return False
+    return stream.isatty()
+
+
+# --- 시간 -------------------------------------------------------------------------------
+
+
+def to_iso(v) -> str | None:
+    """ISO 문자열 · 밀리초 · 초 를 UTC ISO8601 (…Z, 밀리초까지) 로 바꾼다. 모르면 None."""
+    if v is None or v == "":
+        return None
+    try:
+        if isinstance(v, (int, float)):
+            x = float(v)
+            if x > 1e11:  # 밀리초
+                x /= 1000.0
+            t = dt.datetime.fromtimestamp(x, tz=dt.timezone.utc)
+        else:
+            s = str(v).strip()
+            if re.fullmatch(r"\d{10,13}", s):
+                return to_iso(int(s))
+            if s.endswith("Z"):
+                s = s[:-1] + "+00:00"
+            # 3.9 의 fromisoformat 은 소수 자릿수가 3·6 이 아니면 못 읽는다
+            m = re.match(r"^(.*T\d\d:\d\d:\d\d)(\.\d+)?(.*)$", s)
+            if m and m.group(2):
+                frac = (m.group(2)[1:] + "000000")[:6]
+                s = "%s.%s%s" % (m.group(1), frac, m.group(3))
+            t = dt.datetime.fromisoformat(s)
+            if t.tzinfo is None:
+                t = t.replace(tzinfo=dt.timezone.utc)
+            t = t.astimezone(dt.timezone.utc)
+        return t.strftime("%Y-%m-%dT%H:%M:%S.") + "%03dZ" % (t.microsecond // 1000)
+    except (ValueError, OverflowError, OSError):
+        return None
+
+
+def local_time(iso: str | None, fmt: str = "%Y-%m-%d %H:%M") -> str:
+    if not iso:
+        return "?"
+    try:
+        t = dt.datetime.fromisoformat(iso.replace("Z", "+00:00"))
+        return t.astimezone().strftime(fmt)
+    except ValueError:
+        return iso
+
+
+def day_bound(s: str, end: bool) -> str:
+    """--since / --until 의 YYYY-MM-DD (현지 시간) 를 UTC ISO 로. 시간까지 준 ISO 도 받는다."""
+    try:
+        if re.fullmatch(r"\d{4}-\d{2}-\d{2}", s):
+            d = dt.datetime.strptime(s, "%Y-%m-%d")
+            if end:
+                d = d + dt.timedelta(days=1)
+            return d.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    except ValueError:
+        pass
+    v = to_iso(s)
+    if not v:
+        die("not a date: '%s' (use YYYY-MM-DD)" % s)
+    return v
+
+
+# --- DB ---------------------------------------------------------------------------------
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT);
+CREATE TABLE IF NOT EXISTS sessions(
+  id            INTEGER PRIMARY KEY,
+  agent         TEXT NOT NULL,
+  session_key   TEXT NOT NULL,
+  host          TEXT,
+  project_path  TEXT,
+  title         TEXT,
+  started_at    TEXT,
+  ended_at      TEXT,
+  git_branch    TEXT,
+  model         TEXT,
+  message_count INTEGER NOT NULL DEFAULT 0,
+  source_path   TEXT,
+  source_sig    TEXT,
+  imported_at   TEXT,
+  UNIQUE(agent, session_key)
+);
+CREATE TABLE IF NOT EXISTS messages(
+  id         INTEGER PRIMARY KEY,
+  session_id INTEGER NOT NULL REFERENCES sessions(id),
+  seq        INTEGER NOT NULL,
+  ts         TEXT,
+  role       TEXT NOT NULL,
+  kind       TEXT NOT NULL,
+  tool_name  TEXT,
+  text       TEXT,
+  is_error   INTEGER NOT NULL DEFAULT 0,
+  sidechain  INTEGER NOT NULL DEFAULT 0,
+  raw        TEXT
+);
+CREATE INDEX IF NOT EXISTS messages_session ON messages(session_id, seq);
+CREATE INDEX IF NOT EXISTS sessions_started ON sessions(started_at);
+"""
+
+FTS_TRIGGERS = """
+CREATE TRIGGER IF NOT EXISTS messages_ai AFTER INSERT ON messages BEGIN
+  INSERT INTO messages_fts(rowid, text) VALUES (new.id, new.text);
+END;
+CREATE TRIGGER IF NOT EXISTS messages_ad AFTER DELETE ON messages BEGIN
+  INSERT INTO messages_fts(messages_fts, rowid, text) VALUES ('delete', old.id, old.text);
+END;
+"""
+
+
+class DB:
+    def __init__(self, path: str, create: bool):
+        self.path = path
+        if not create and not os.path.exists(path):
+            die("no database at %s (run '%s import' first, or give --db)" % (path, PROG))
+        if create:
+            os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        self.con = sqlite3.connect(path)
+        self.con.row_factory = sqlite3.Row
+        try:
+            self.con.execute("PRAGMA journal_mode=DELETE")
+        except sqlite3.DatabaseError as e:
+            die("%s is not a chatlog database (%s)" % (path, e), 1)
+        self.tokenizer = None
+        if create:
+            self._init()
+        else:
+            self._check()
+            self.tokenizer = self.meta("tokenizer")
+
+    def meta(self, key: str):
+        try:
+            r = self.con.execute("SELECT value FROM meta WHERE key=?", (key,)).fetchone()
+        except sqlite3.DatabaseError:
+            return None
+        return r[0] if r else None
+
+    def _check(self):
+        try:
+            v = self.meta("schema_version")
+        except sqlite3.DatabaseError as e:
+            die("%s is not a chatlog database (%s)" % (self.path, e))
+        if v is None:
+            die("%s is not a chatlog database" % self.path)
+        if int(v) > SCHEMA_VERSION:
+            die("%s was written by a newer chatlog (schema %s, this one knows %d)" % (self.path, v, SCHEMA_VERSION))
+
+    def _init(self):
+        c = self.con
+        with c:
+            c.executescript(SCHEMA)
+            v = self.meta("schema_version")
+            if v is not None and int(v) > SCHEMA_VERSION:
+                die("%s was written by a newer chatlog (schema %s)" % (self.path, v))
+            c.execute("INSERT OR REPLACE INTO meta VALUES('schema_version', ?)", (str(SCHEMA_VERSION),))
+            tok = self.meta("tokenizer")
+            if tok is None:
+                # 한국어는 공백 단위 토큰으로는 조사 때문에 잘 안 맞는다. trigram 이면 부분 문자열로 찾는다 (SQLite 3.34+)
+                for cand in ("trigram", "unicode61"):
+                    try:
+                        c.execute(
+                            "CREATE VIRTUAL TABLE messages_fts USING fts5(text, content='messages', "
+                            "content_rowid='id', tokenize='%s')" % cand
+                        )
+                        tok = cand
+                        break
+                    except sqlite3.OperationalError:
+                        continue
+                if tok is None:
+                    tok = "none"  # FTS5 가 없는 sqlite: LIKE 로만 찾는다
+                c.execute("INSERT INTO meta VALUES('tokenizer', ?)", (tok,))
+                c.execute("INSERT OR IGNORE INTO meta VALUES('created_at', ?)", (to_iso(dt.datetime.now().timestamp()),))
+            if tok != "none":
+                c.executescript(FTS_TRIGGERS)
+        self.tokenizer = tok
+
+    def close(self):
+        self.con.close()
+
+
+# --- 정규화된 세션 ----------------------------------------------------------------------
+
+
+class Session:
+    def __init__(self, agent: str, key: str):
+        self.agent = agent
+        self.key = key
+        self.project_path = None
+        self.title = None
+        self.git_branch = None
+        self.model = None
+        self.source_path = None
+        self.source_sig = None
+        self.started_at = None
+        self.ended_at = None
+        self.msgs = []  # dict(ts, role, kind, tool_name, text, is_error, sidechain, raw)
+
+    def add(self, role, kind, text, ts=None, tool_name=None, is_error=False, sidechain=False, raw=None):
+        if text is None:
+            text = ""
+        if not text and kind not in ("tool_use", "tool_result"):
+            return
+        self.msgs.append(dict(ts=ts, role=role, kind=kind, tool_name=tool_name, text=text,
+                              is_error=1 if is_error else 0, sidechain=1 if sidechain else 0, raw=raw))
+
+    def finish(self):
+        tss = [m["ts"] for m in self.msgs if m["ts"]]
+        if tss:
+            self.started_at = self.started_at or min(tss)
+            self.ended_at = max(tss + ([self.ended_at] if self.ended_at else []))
+        if not self.title:
+            for m in self.msgs:
+                if m["role"] == "user" and m["kind"] == "text":
+                    self.title = one_line(m["text"], 80)
+                    break
+
+
+def one_line(s: str, n: int) -> str:
+    s = re.sub(r"\s+", " ", s or "").strip()
+    return s if len(s) <= n else s[: n - 1] + "…"
+
+
+def jdump(v) -> str:
+    return json.dumps(v, ensure_ascii=False, separators=(",", ":"))
+
+
+def store_session(db: DB, s: Session, host: str, keep_raw: bool) -> int:
+    c = db.con
+    now = to_iso(dt.datetime.now().timestamp())
+    with c:
+        row = c.execute("SELECT id FROM sessions WHERE agent=? AND session_key=?", (s.agent, s.key)).fetchone()
+        vals = (host, s.project_path, s.title, s.started_at, s.ended_at, s.git_branch, s.model,
+                len(s.msgs), s.source_path, s.source_sig, now)
+        if row:
+            sid = row[0]
+            c.execute("DELETE FROM messages WHERE session_id=?", (sid,))
+            c.execute("UPDATE sessions SET host=?, project_path=?, title=?, started_at=?, ended_at=?, git_branch=?, "
+                      "model=?, message_count=?, source_path=?, source_sig=?, imported_at=? WHERE id=?", vals + (sid,))
+        else:
+            cur = c.execute("INSERT INTO sessions(agent, session_key, host, project_path, title, started_at, ended_at, "
+                            "git_branch, model, message_count, source_path, source_sig, imported_at) "
+                            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", (s.agent, s.key) + vals)
+            sid = cur.lastrowid
+        c.executemany(
+            "INSERT INTO messages(session_id, seq, ts, role, kind, tool_name, text, is_error, sidechain, raw) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?)",
+            [(sid, i, m["ts"], m["role"], m["kind"], m["tool_name"], m["text"], m["is_error"], m["sidechain"],
+              m["raw"] if keep_raw else None) for i, m in enumerate(s.msgs)])
+    return sid
+
+
+def known_sig(db: DB, agent: str, key: str):
+    r = db.con.execute("SELECT source_sig FROM sessions WHERE agent=? AND session_key=?", (agent, key)).fetchone()
+    return r[0] if r else None
+
+
+# --- Claude Code ------------------------------------------------------------------------
+# ~/.claude/projects/<cwd 의 / 를 - 로 바꾼 이름>/<세션 UUID>.jsonl. 한 줄이 레코드 하나다.
+# user · assistant 레코드의 message.content 가 대화이고, ai-title · custom-title · summary 가 제목이다.
+# 그 밖의 레코드(attachment, system, queue-operation …)는 대화가 아니라 건너뛴다.
+# 서브에이전트의 기록(<세션>/subagents/*.jsonl)은 읽지 않는다. 옛 판처럼 한 파일 안에 섞인 isSidechain 줄은 sidechain=1 로 둔다.
+
+
+def claude_files(path: str):
+    path = os.path.expanduser(path)
+    if os.path.isfile(path):
+        return [path]
+    if not os.path.isdir(path):
+        return []
+    direct = sorted(glob.glob(os.path.join(glob.escape(path), "*.jsonl")))
+    if direct:
+        return direct
+    return sorted(glob.glob(os.path.join(glob.escape(path), "*", "*.jsonl")))
+
+
+def block_text(content) -> str:
+    if content is None:
+        return ""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for b in content:
+            if isinstance(b, str):
+                parts.append(b)
+            elif isinstance(b, dict):
+                t = b.get("type")
+                if t == "text":
+                    parts.append(b.get("text") or "")
+                elif t == "image":
+                    parts.append("[image]")
+                elif t == "document":
+                    parts.append("[document]")
+                elif "text" in b:
+                    parts.append(str(b.get("text") or ""))
+        return "\n".join(p for p in parts if p)
+    if isinstance(content, dict):
+        return block_text([content])
+    return str(content)
+
+
+def parse_claude(path: str) -> Session:
+    key = os.path.splitext(os.path.basename(path))[0]
+    s = Session("claude", key)
+    s.source_path = os.path.abspath(path)
+    titles = {}
+    seen = set()
+    with open(path, "r", encoding="utf-8", errors="replace") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                d = json.loads(line)
+            except ValueError:
+                continue
+            if not isinstance(d, dict):
+                continue
+            t = d.get("type")
+            if t == "ai-title" and d.get("aiTitle"):
+                titles["ai"] = d["aiTitle"]
+            elif t == "custom-title" and d.get("customTitle"):
+                titles["custom"] = d["customTitle"]
+            elif t == "summary" and d.get("summary"):
+                titles["summary"] = d["summary"]
+            if t not in ("user", "assistant"):
+                continue
+            raw = line  # 한 줄에서 메시지가 여럿 나오면 같은 줄을 나눠 갖는다 (show --raw 가 한 번만 낸다)
+            if d.get("cwd") and not s.project_path:
+                s.project_path = d["cwd"]
+            if d.get("gitBranch") and d["gitBranch"] != "HEAD":
+                s.git_branch = d["gitBranch"]
+            ts = to_iso(d.get("timestamp"))
+            side = bool(d.get("isSidechain"))
+            msg = d.get("message") or {}
+            content = msg.get("content")
+            if t == "assistant":
+                model = msg.get("model")
+                if model and model != "<synthetic>" and not s.model:
+                    s.model = model
+                blocks = content if isinstance(content, list) else [{"type": "text", "text": block_text(content)}]
+                for b in blocks:
+                    if not isinstance(b, dict):
+                        continue
+                    sig = (msg.get("id"), b.get("type"), b.get("id") or b.get("text") or b.get("thinking"))
+                    if msg.get("id") and sig in seen:
+                        continue  # 같은 메시지를 여러 줄에 거듭 쓴 판
+                    seen.add(sig)
+                    bt = b.get("type")
+                    if bt == "text":
+                        s.add("assistant", "text", b.get("text"), ts, sidechain=side, raw=raw)
+                    elif bt == "thinking":
+                        s.add("assistant", "thinking", b.get("thinking"), ts, sidechain=side, raw=raw)
+                    elif bt == "redacted_thinking":
+                        s.add("assistant", "thinking", "[redacted thinking]", ts, sidechain=side, raw=raw)
+                    elif bt in ("tool_use", "server_tool_use"):
+                        s.add("assistant", "tool_use", jdump(b.get("input") or {}), ts, tool_name=b.get("name"),
+                              sidechain=side, raw=raw)
+                    elif bt and bt.endswith("_tool_result"):
+                        s.add("tool", "tool_result", block_text(b.get("content")), ts, tool_name=bt,
+                              sidechain=side, raw=raw)
+            else:
+                meta = bool(d.get("isMeta")) or bool(d.get("isCompactSummary"))
+                if isinstance(content, list):
+                    for b in content:
+                        if not isinstance(b, dict):
+                            continue
+                        if b.get("type") == "tool_result":
+                            s.add("tool", "tool_result", block_text(b.get("content")), ts,
+                                  is_error=bool(b.get("is_error")), sidechain=side, raw=raw)
+                        else:
+                            s.add("user", "meta" if meta else "text", block_text([b]), ts, sidechain=side, raw=raw)
+                else:
+                    s.add("user", "meta" if meta else "text", block_text(content), ts, sidechain=side, raw=raw)
+    s.title = titles.get("custom") or titles.get("ai") or titles.get("summary")
+    # 사용자가 입력한 것이 아닌 줄(슬래시 명령의 출력, 끼워 넣은 안내)은 제목으로 쓰지 않는다
+    if not s.title:
+        for m in s.msgs:
+            if m["role"] == "user" and m["kind"] == "text" and not m["text"].lstrip().startswith("<"):
+                s.title = one_line(m["text"], 80)
+                break
+    s.finish()
+    return s
+
+
+def import_claude(db: DB, path: str, host: str, keep_raw: bool, force: bool, quiet: bool) -> tuple:
+    files = claude_files(path)
+    if not files:
+        note("no Claude Code transcripts under %s" % path)
+    new = upd = same = empty = 0
+    for f in files:
+        try:
+            st = os.stat(f)
+        except OSError:
+            continue
+        key = os.path.splitext(os.path.basename(f))[0]
+        sig = "%d:%d" % (st.st_size, st.st_mtime_ns)
+        old = known_sig(db, "claude", key)
+        if old == sig and not force:
+            same += 1
+            continue
+        s = parse_claude(f)
+        if not s.msgs:
+            empty += 1
+            continue
+        s.source_sig = sig
+        store_session(db, s, host, keep_raw)
+        if old is None:
+            new += 1
+        else:
+            upd += 1
+        if not quiet:
+            note("claude %s %s" % ("+" if old is None else "~", one_line(s.title or key, 70)))
+    return new, upd, same, empty
+
+
+# --- Cursor -----------------------------------------------------------------------------
+# <Cursor>/User/globalStorage/state.vscdb 의 cursorDiskKV 표: composerData:<id> 가 대화 하나 (제목, 만든 때,
+# fullConversationHeadersOnly 의 말풍선 순서), bubbleId:<id>:<말풍선 id> 가 말풍선 하나 (type 1 사용자, 2 어시스턴트).
+# 옛 판은 말풍선을 composerData 의 conversation 에 바로 넣었다.
+# 대화가 어느 프로젝트의 것인지는 workspaceStorage/<해시>/ 에 있다: workspace.json 의 folder 와, 그 state.vscdb 의
+# ItemTable 'composer.composerData' 의 allComposers[].composerId.
+# 더 옛 판의 채팅(ItemTable 'workbench.panel.aichat.view.aichat.chatdata')도 읽는다.
+# Cursor 가 켜져 있으면 DB 가 잠겨 있거나 -wal 에 쓰는 중일 수 있어서, sqlite 백업으로 임시 파일에 복사한 뒤 읽는다.
+# 공식 형식이 아니다: 모르는 필드는 건너뛰고, 원본 JSON 은 raw 에 남긴다.
+
+
+def snapshot(src: str, tmpdir: str):
+    """src 를 sqlite 백업 API 로 tmpdir 에 복사해 연결을 돌려준다. 실패하면 None."""
+    dst = os.path.join(tmpdir, "%d.vscdb" % len(os.listdir(tmpdir)))
+    try:
+        s = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(os.path.abspath(src)), uri=True, timeout=10)
+        d = sqlite3.connect(dst)
+        with d:
+            s.backup(d)
+        s.close()
+        d.row_factory = sqlite3.Row
+        return d
+    except sqlite3.Error as e:
+        note("cannot read %s (%s)" % (src, e))
+        return None
+
+
+def kv_get(con, table: str, key: str):
+    try:
+        r = con.execute("SELECT value FROM %s WHERE key=?" % table, (key,)).fetchone()
+    except sqlite3.Error:
+        return None
+    if not r or r[0] is None:
+        return None
+    v = r[0]
+    if isinstance(v, bytes):
+        v = v.decode("utf-8", "replace")
+    try:
+        return json.loads(v)
+    except ValueError:
+        return None
+
+
+def uri_to_path(u: str) -> str:
+    if u.startswith("file://"):
+        return urllib.parse.unquote(urllib.parse.urlparse(u).path)
+    if "://" in u:  # vscode-remote:// 등은 그대로 둔다
+        return urllib.parse.unquote(u)
+    return u
+
+
+def cursor_workspaces(user_dir: str, tmpdir: str):
+    """composerId → 프로젝트 경로, 그리고 옛 채팅·옛 composer 목록 [(프로젝트, ItemTable 값)]."""
+    owner = {}
+    legacy = []
+    for wdir in sorted(glob.glob(os.path.join(glob.escape(user_dir), "workspaceStorage", "*"))):
+        folder = None
+        try:
+            with open(os.path.join(wdir, "workspace.json"), encoding="utf-8") as f:
+                w = json.load(f)
+            folder = w.get("folder") or w.get("workspace") or w.get("configuration")
+            if isinstance(folder, dict):
+                folder = folder.get("path") or folder.get("fsPath")
+            folder = uri_to_path(folder) if isinstance(folder, str) else None
+        except (OSError, ValueError):
+            pass
+        db = os.path.join(wdir, "state.vscdb")
+        if not os.path.exists(db):
+            continue
+        con = snapshot(db, tmpdir)
+        if con is None:
+            continue
+        cd = kv_get(con, "ItemTable", "composer.composerData") or {}
+        for c in cd.get("allComposers") or []:
+            if isinstance(c, dict) and c.get("composerId"):
+                owner[c["composerId"]] = folder
+                if c.get("conversation"):
+                    legacy.append((folder, "composer", c))
+        chat = kv_get(con, "ItemTable", "workbench.panel.aichat.view.aichat.chatdata") or {}
+        for tab in chat.get("tabs") or []:
+            if isinstance(tab, dict) and tab.get("bubbles"):
+                legacy.append((folder, "chat", tab))
+        con.close()
+    return owner, legacy
+
+
+def tool_args(tf: dict):
+    for k in ("rawArgs", "params", "args"):
+        v = tf.get(k)
+        if v is None:
+            continue
+        if isinstance(v, str):
+            try:
+                return json.loads(v)
+            except ValueError:
+                return {"args": v}
+        return v
+    return {}
+
+
+def cursor_bubble(s: Session, b: dict):
+    if not isinstance(b, dict):
+        return
+    ts = to_iso(b.get("createdAt")) or to_iso((b.get("timingInfo") or {}).get("clientStartTime"))
+    raw = jdump(b)
+    typ = b.get("type")
+    text = b.get("text") or b.get("rawText") or ""
+    if not text and isinstance(b.get("richText"), str):
+        text = rich_text(b["richText"])
+    if typ in (1, "user"):
+        s.add("user", "text", text, ts, raw=raw)
+        return
+    mi = b.get("modelInfo") or {}
+    if isinstance(mi, dict) and mi.get("modelName") and not s.model:
+        s.model = mi["modelName"]
+    th = b.get("thinking")
+    if isinstance(th, dict):
+        th = th.get("text")
+    if th:
+        s.add("assistant", "thinking", th, ts, raw=raw)
+    if text:
+        s.add("assistant", "text", text, ts, raw=raw)
+    tf = b.get("toolFormerData")
+    if isinstance(tf, dict) and tf.get("name"):
+        s.add("assistant", "tool_use", jdump(tool_args(tf)), ts, tool_name=tf.get("name"), raw=raw)
+        res = tf.get("result")
+        if res is not None:
+            if not isinstance(res, str):
+                res = jdump(res)
+            else:
+                try:  # 결과가 JSON 문자열이면 사람이 읽을 부분만 꺼낸다
+                    rj = json.loads(res)
+                    if isinstance(rj, dict):
+                        for k in ("output", "contents", "content", "result", "stdout"):
+                            if isinstance(rj.get(k), str):
+                                res = rj[k]
+                                break
+                except ValueError:
+                    pass
+            s.add("tool", "tool_result", res, ts, tool_name=tf.get("name"),
+                  is_error=tf.get("status") == "error", raw=raw)
+
+
+def rich_text(rt: str) -> str:
+    """Lexical 편집기 JSON 에서 글자만 뽑는다."""
+    try:
+        root = json.loads(rt)
+    except ValueError:
+        return ""
+    out = []
+
+    def walk(n):
+        if isinstance(n, dict):
+            if isinstance(n.get("text"), str):
+                out.append(n["text"])
+            for ch in n.get("children") or []:
+                walk(ch)
+            if n.get("type") == "paragraph":
+                out.append("\n")
+        elif isinstance(n, list):
+            for x in n:
+                walk(x)
+
+    walk(root.get("root", root))
+    return "".join(out).strip()
+
+
+def import_cursor(db: DB, user_dir: str, host: str, keep_raw: bool, force: bool, quiet: bool) -> tuple:
+    user_dir = os.path.expanduser(user_dir)
+    # User 디렉터리 대신 그 위(Cursor/)나 globalStorage/state.vscdb 를 줘도 받는다
+    if os.path.isfile(user_dir):
+        user_dir = os.path.dirname(os.path.dirname(user_dir))
+    elif os.path.isdir(os.path.join(user_dir, "User")):
+        user_dir = os.path.join(user_dir, "User")
+    gdb = os.path.join(user_dir, "globalStorage", "state.vscdb")
+    if not os.path.isdir(user_dir):
+        note("no Cursor data under %s" % user_dir)
+        return 0, 0, 0, 0
+    new = upd = same = empty = 0
+    tmpdir = tempfile.mkdtemp(prefix="chatlog-cursor.")
+    try:
+        owner, legacy = cursor_workspaces(user_dir, tmpdir)
+        sessions = []
+        g = snapshot(gdb, tmpdir) if os.path.exists(gdb) else None
+        done = set()
+        if g is not None:
+            try:
+                rows = g.execute("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'").fetchall()
+            except sqlite3.Error:
+                rows = []
+            for r in rows:
+                v = r[1]
+                if isinstance(v, bytes):
+                    v = v.decode("utf-8", "replace")
+                try:
+                    c = json.loads(v) if v else None
+                except ValueError:
+                    continue
+                if not isinstance(c, dict):
+                    continue
+                cid = c.get("composerId") or r[0].split(":", 1)[1]
+                done.add(cid)
+                heads = c.get("fullConversationHeadersOnly") or []
+                inline = c.get("conversation") or []
+                if not heads and not inline:
+                    empty += 1
+                    continue
+                sig = "%s:%d:%d" % (c.get("lastUpdatedAt") or c.get("createdAt") or "", len(heads), len(inline))
+                sessions.append((cid, c, heads, inline, sig, owner.get(cid)))
+        for folder, kind, c in legacy:
+            if kind == "composer":
+                cid = c.get("composerId")
+                if cid in done:
+                    continue
+                sig = "%s:0:%d" % (c.get("lastUpdatedAt") or "", len(c.get("conversation") or []))
+                sessions.append((cid, c, [], c.get("conversation") or [], sig, folder))
+            else:
+                cid = "chat:" + str(c.get("tabId"))
+                sig = "%s:%d" % (c.get("lastSendTime") or "", len(c.get("bubbles") or []))
+                cc = {"name": c.get("chatTitle"), "createdAt": None}
+                sessions.append((cid, cc, [], c.get("bubbles") or [], sig, folder))
+
+        for cid, c, heads, inline, sig, folder in sessions:
+            old = known_sig(db, "cursor", cid)
+            if old == sig and not force:
+                same += 1
+                continue
+            s = Session("cursor", cid)
+            s.source_path = gdb if heads else os.path.join(user_dir, "workspaceStorage")
+            s.source_sig = sig
+            s.project_path = folder
+            s.title = c.get("name") or None
+            s.started_at = to_iso(c.get("createdAt"))
+            mc = c.get("modelConfig") or {}
+            if isinstance(mc, dict) and mc.get("modelName"):
+                s.model = mc["modelName"]
+            if heads:
+                for h in heads:
+                    bid = h.get("bubbleId") if isinstance(h, dict) else None
+                    if not bid:
+                        continue
+                    b = kv_get(g, "cursorDiskKV", "bubbleId:%s:%s" % (cid, bid))
+                    if b is not None:
+                        b.setdefault("type", h.get("type"))
+                        cursor_bubble(s, b)
+            else:
+                for b in inline:
+                    cursor_bubble(s, b)
+            if not s.msgs:
+                empty += 1
+                continue
+            s.ended_at = to_iso(c.get("lastUpdatedAt"))
+            s.finish()
+            store_session(db, s, host, keep_raw)
+            if old is None:
+                new += 1
+            else:
+                upd += 1
+            if not quiet:
+                note("cursor %s %s" % ("+" if old is None else "~", one_line(s.title or cid, 70)))
+        if g is not None:
+            g.close()
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+    return new, upd, same, empty
+
+
+# --- 하위 명령: import ------------------------------------------------------------------
+
+
+def cmd_import(a):
+    db = DB(a.db, create=True)
+    host = a.host or socket.gethostname().split(".")[0]
+    srcs = []
+    for p in a.claude or []:
+        srcs.append(("claude", p))
+    for p in a.cursor or []:
+        srcs.append(("cursor", p))
+    if not srcs:
+        srcs = [("claude", default_claude_dir()), ("cursor", default_cursor_dir())]
+        srcs = [x for x in srcs if os.path.exists(x[1])]
+        if not srcs:
+            die("found neither %s nor %s; give --claude or --cursor" % (default_claude_dir(), default_cursor_dir()), 1)
+    tot = [0, 0, 0, 0]
+    for agent, p in srcs:
+        fn = import_claude if agent == "claude" else import_cursor
+        r = fn(db, p, host, not a.no_raw, a.force, a.quiet)
+        tot = [x + y for x, y in zip(tot, r)]
+    db.close()
+    if not a.quiet:
+        note("%d new, %d updated, %d unchanged, %d empty skipped → %s" % (tot[0], tot[1], tot[2], tot[3], a.db))
+    return 0
+
+
+# --- 조건 (ls · search 공용) ------------------------------------------------------------
+
+
+def session_filters(a, alias="s"):
+    where, args = [], []
+    if getattr(a, "agent", None):
+        where.append("%s.agent = ?" % alias)
+        args.append(a.agent)
+    if getattr(a, "project", None):
+        where.append("%s.project_path LIKE ? ESCAPE '\\'" % alias)
+        args.append("%" + like_escape(a.project) + "%")
+    if getattr(a, "host", None):
+        where.append("%s.host = ?" % alias)
+        args.append(a.host)
+    if getattr(a, "since", None):
+        where.append("%s.ended_at >= ?" % alias)
+        args.append(day_bound(a.since, False))
+    if getattr(a, "until", None):
+        where.append("%s.started_at < ?" % alias)
+        args.append(day_bound(a.until, True))
+    return where, args
+
+
+def like_escape(s: str) -> str:
+    return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def short_path(p: str | None) -> str:
+    if not p:
+        return "-"
+    home = os.path.expanduser("~")
+    if p == home or p.startswith(home + "/"):
+        return "~" + p[len(home):]
+    return p
+
+
+# --- 하위 명령: ls ----------------------------------------------------------------------
+
+
+def cmd_ls(a):
+    db = DB(a.db, create=False)
+    where, args = session_filters(a)
+    sql = "SELECT * FROM sessions s"
+    if where:
+        sql += " WHERE " + " AND ".join(where)
+    sql += " ORDER BY s.started_at %s LIMIT ?" % ("ASC" if a.reverse else "DESC")
+    args.append(a.limit if a.limit > 0 else -1)
+    rows = db.con.execute(sql, args).fetchall()
+    if a.porcelain:
+        for r in rows:
+            print("\t".join(str(x if x is not None else "") for x in (
+                r["id"], r["agent"], r["session_key"], r["started_at"], r["ended_at"], r["host"],
+                r["project_path"], r["message_count"], r["title"])))
+        return 0
+    st = Style(want_color(a.color, sys.stdout))
+    for r in rows:
+        print(ls_line(r, st))
+    return 0
+
+
+def ls_line(r, st: Style) -> str:
+    agent = st.magenta("claude") if r["agent"] == "claude" else st.cyan("cursor")
+    return "%s  %s  %s  %s  %s  %s" % (
+        st.bold("%5d" % r["id"]), local_time(r["started_at"]), agent,
+        st.dim("%4d" % (r["message_count"] or 0)), st.blue(short_path(r["project_path"])),
+        one_line(r["title"] or "", 90))
+
+
+# --- 하위 명령: search ------------------------------------------------------------------
+
+
+def cmd_search(a):
+    db = DB(a.db, create=False)
+    terms = [t for t in a.query if t.strip()]
+    if not terms:
+        die("give something to search for")
+    where, args = session_filters(a)
+    use_fts = []
+    use_like = []
+    if a.fts:
+        if db.tokenizer in (None, "none"):
+            die("this database has no full-text index; search without --fts")
+        use_fts = [" ".join(terms)]
+    else:
+        words = []
+        for t in terms:
+            words.extend(t.split())
+        for w in words:
+            if db.tokenizer == "trigram" and len(w) >= 3:
+                use_fts.append('"%s"' % w.replace('"', '""'))
+            elif db.tokenizer == "unicode61" and re.fullmatch(r"[0-9A-Za-z_]+", w):
+                use_fts.append('"%s"' % w)
+            else:
+                use_like.append(w)
+        if use_fts:
+            use_fts = [" ".join(use_fts)]
+    mwhere = []
+    if use_fts:
+        mwhere.append("m.id IN (SELECT rowid FROM messages_fts WHERE messages_fts MATCH ?)")
+        args.append(use_fts[0])
+    for w in use_like:
+        mwhere.append("m.text LIKE ? ESCAPE '\\'")
+        args.append("%" + like_escape(w) + "%")
+    if a.role:
+        mwhere.append("m.role = ?")
+        args.append(a.role)
+    if not a.thinking:
+        mwhere.append("m.kind <> 'thinking'")
+    allw = where + mwhere
+    st = Style(want_color(a.color, sys.stdout))
+    hl_words = [] if a.fts else [w for t in terms for w in t.split()]
+    lim = a.limit if a.limit > 0 else -1
+    if a.sessions:
+        sql = ("SELECT s.*, COUNT(*) AS hits, MIN(m.seq) AS first_seq FROM messages m JOIN sessions s ON s.id = m.session_id "
+               "WHERE %s GROUP BY s.id ORDER BY s.started_at DESC LIMIT ?" % " AND ".join(allw))
+        try:
+            rows = db.con.execute(sql, args + [lim]).fetchall()
+        except sqlite3.OperationalError as e:
+            die("bad query: %s" % e)
+        for r in rows:
+            if a.porcelain:
+                print("%d\t%d\t%s" % (r["id"], r["hits"], r["title"] or ""))
+            else:
+                print("%s  %s" % (ls_line(r, st), st.yellow("(%d)" % r["hits"])))
+        return 0 if rows else 1
+    sql = ("SELECT m.*, s.agent, s.project_path, s.title, s.started_at AS s_started FROM messages m "
+           "JOIN sessions s ON s.id = m.session_id WHERE %s ORDER BY COALESCE(m.ts, s.started_at) DESC, m.seq LIMIT ?"
+           % " AND ".join(allw))
+    try:
+        rows = db.con.execute(sql, args + [lim]).fetchall()
+    except sqlite3.OperationalError as e:
+        die("bad query: %s" % e)
+    for r in rows:
+        if a.porcelain:
+            print("%d\t%d\t%s\t%s\t%s" % (r["session_id"], r["seq"], r["ts"] or "", r["role"],
+                                          one_line(r["text"], 200)))
+            continue
+        agent = st.magenta("claude") if r["agent"] == "claude" else st.cyan("cursor")
+        who = {"user": st.green("user"), "assistant": st.yellow("assistant"), "tool": st.dim("tool")}.get(r["role"], r["role"])
+        if r["kind"] == "tool_use":
+            who += st.dim("(%s)" % (r["tool_name"] or "?"))
+        print("%s %s  %s  %s  %s  %s" % (
+            st.bold("#%d" % r["session_id"]), st.dim("@%d" % r["seq"]), local_time(r["ts"] or r["s_started"]),
+            agent, st.blue(short_path(r["project_path"])), st.dim(one_line(r["title"] or "", 50))))
+        print("    %s  %s" % (who, snippet(r["text"] or "", hl_words, st)))
+    return 0 if rows else 1
+
+
+def snippet(text: str, words, st: Style, width: int = 160) -> str:
+    flat = re.sub(r"\s+", " ", text).strip()
+    low = flat.lower()
+    pos = -1
+    for w in words:
+        pos = low.find(w.lower())
+        if pos >= 0:
+            break
+    if pos < 0:
+        pos = 0
+    start = max(0, pos - width // 3)
+    piece = flat[start:start + width]
+    pre = "…" if start > 0 else ""
+    post = "…" if start + width < len(flat) else ""
+    if st.on and words:
+        pat = re.compile("|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True)), re.I)
+        piece = pat.sub(lambda m: st.hl(m.group(0)), piece)
+    return pre + piece + post
+
+
+# --- 하위 명령: show --------------------------------------------------------------------
+
+
+def resolve_session(db: DB, ref: str):
+    if re.fullmatch(r"#?\d+", ref):
+        r = db.con.execute("SELECT * FROM sessions WHERE id=?", (int(ref.lstrip("#")),)).fetchone()
+        if r:
+            return r
+    rows = db.con.execute("SELECT * FROM sessions WHERE session_key LIKE ? ESCAPE '\\' ORDER BY started_at DESC",
+                          (like_escape(ref) + "%",)).fetchall()
+    if len(rows) == 1:
+        return rows[0]
+    if not rows:
+        die("no session '%s' (see '%s ls')" % (ref, PROG), 1)
+    die("'%s' matches %d sessions; give more of the id" % (ref, len(rows)), 1)
+
+
+TOOL_KEYS = ("command", "cmd", "file_path", "target_file", "path", "notebook_path", "pattern", "query", "url",
+             "description", "prompt", "relative_workspace_path", "target_directory", "glob_pattern")
+
+
+def tool_summary(name: str, text: str) -> str:
+    try:
+        v = json.loads(text) if text else {}
+    except ValueError:
+        return one_line(text, 100)
+    if isinstance(v, dict):
+        for k in TOOL_KEYS:
+            if isinstance(v.get(k), str) and v[k]:
+                return one_line(v[k], 100)
+        for x in v.values():
+            if isinstance(x, str) and x:
+                return one_line(x, 100)
+        return one_line(jdump(v), 100) if v else ""
+    return one_line(jdump(v), 100)
+
+
+def indent(text: str, first: str, rest: str) -> str:
+    lines = text.rstrip("\n").split("\n") or [""]
+    return "\n".join([first + lines[0]] + [(rest + l) if l.strip() else "" for l in lines[1:]])
+
+
+def render(db: DB, srow, a, st: Style, out):
+    w = out.write
+    agent = "Claude Code" if srow["agent"] == "claude" else "Cursor"
+    w(st.bold(srow["title"] or "(untitled)") + "\n")
+    info = [agent, short_path(srow["project_path"])]
+    if srow["git_branch"]:
+        info.append(srow["git_branch"])
+    if srow["model"]:
+        info.append(srow["model"])
+    w(st.dim(" · ".join(info)) + "\n")
+    w(st.dim("#%d  %s  %s → %s  %d messages%s" % (
+        srow["id"], srow["session_key"], local_time(srow["started_at"]), local_time(srow["ended_at"], "%H:%M"),
+        srow["message_count"], ("  @" + srow["host"]) if srow["host"] else "")) + "\n")
+    rows = db.con.execute("SELECT * FROM messages WHERE session_id=? ORDER BY seq", (srow["id"],)).fetchall()
+    if a.raw:
+        # 원본 레코드 (Claude Code 는 JSONL 한 줄, Cursor 는 말풍선 하나). --no-raw 로 넣었으면 정규화한 값
+        prev = None
+        for m in rows:
+            if m["raw"] is not None:
+                if m["raw"] != prev:
+                    w(m["raw"] + "\n")
+                prev = m["raw"]
+            else:
+                w(jdump({"role": m["role"], "kind": m["kind"], "tool_name": m["tool_name"], "text": m["text"]}) + "\n")
+        return
+    lines_max = 0 if a.full else 6
+    last_day = None
+    for m in rows:
+        if m["sidechain"] and not a.sidechain:
+            continue
+        role, kind, text = m["role"], m["kind"], m["text"] or ""
+        if kind == "meta" and not a.meta:
+            continue
+        if kind == "thinking":
+            if a.thinking:
+                w("\n" + st.dim(indent(text, "✻ ", "  ")) + "\n")
+            continue
+        if kind in ("tool_use", "tool_result") and a.no_tools:
+            continue
+        if role == "user":
+            day = local_time(m["ts"], "%Y-%m-%d %H:%M")
+            stamp = st.dim("── %s %s" % (day, "─" * 20)) if day != last_day else ""
+            last_day = day
+            w("\n" + (stamp + "\n" if stamp else ""))
+            body = indent(text, "> ", "  ")
+            w((st.dim(body) if kind == "meta" else st.bold(body)) + "\n")
+        elif kind == "tool_use":
+            w("\n%s %s%s\n" % (st.green("⏺"), st.bold(m["tool_name"] or "tool"),
+                               "(" + tool_summary(m["tool_name"], text) + ")"))
+        elif kind == "tool_result":
+            lines = text.rstrip("\n").split("\n") if text.strip() else ["(no output)"]
+            more = 0
+            if lines_max and len(lines) > lines_max:
+                more = len(lines) - lines_max
+                lines = lines[:lines_max]
+            body = indent("\n".join(lines), "  ⎿  ", "     ")
+            w((st.red(body) if m["is_error"] else st.dim(body)) + "\n")
+            if more:
+                w(st.dim("     … +%d lines" % more) + "\n")
+        else:
+            w("\n" + indent(text, st.yellow("⏺") + " ", "  ") + "\n")
+
+
+def pager_out(a):
+    if a.no_pager or not sys.stdout.isatty():
+        return None
+    cmd = os.environ.get("CHATLOG_PAGER") or os.environ.get("PAGER") or "less"
+    env = dict(os.environ)
+    env.setdefault("LESS", "FRX")
+    try:
+        p = subprocess.Popen(cmd, shell=True, stdin=subprocess.PIPE, env=env)
+    except OSError:
+        return None
+    return p
+
+
+def pick_session(db: DB, a):
+    if not (sys.stdin.isatty() and sys.stdout.isatty()) or not shutil.which("fzf"):
+        die("give a session (an id from '%s ls', or the start of its session id); picking needs fzf in a terminal" % PROG)
+    rows = db.con.execute("SELECT * FROM sessions ORDER BY started_at DESC").fetchall()
+    if not rows:
+        die("the database has no sessions", 1)
+    st = Style(True)
+    feed = "\n".join(ls_line(r, st) for r in rows)
+    me = os.path.abspath(sys.argv[0])
+    preview = "%s %s show --db %s --color always --no-pager {1}" % (
+        shquote(sys.executable), shquote(me), shquote(a.db))
+    p = subprocess.run(["fzf", "--ansi", "--no-sort", "--reverse", "--prompt", "chatlog> ",
+                        "--preview", preview, "--preview-window", "right,60%,wrap"],
+                       input=feed.encode(), stdout=subprocess.PIPE)
+    if p.returncode != 0 or not p.stdout.strip():
+        sys.exit(1)
+    first = re.sub(r"\x1b\[[0-9;]*m", "", p.stdout.decode()).split()[0]
+    return first
+
+
+def shquote(s: str) -> str:
+    return "'" + s.replace("'", "'\\''") + "'"
+
+
+def cmd_show(a):
+    db = DB(a.db, create=False)
+    ref = a.session or pick_session(db, a)
+    srow = resolve_session(db, ref)
+    p = pager_out(a)
+    if p is not None:
+        import io
+        out = io.TextIOWrapper(p.stdin, encoding="utf-8", errors="replace")
+        st = Style(a.color != "never" and not (a.color == "auto" and os.environ.get("NO_COLOR")))
+    else:
+        out = sys.stdout
+        st = Style(want_color(a.color, sys.stdout))
+    try:
+        render(db, srow, a, st, out)
+        out.flush()
+    except BrokenPipeError:
+        pass
+    finally:
+        if p is not None:
+            try:
+                out.close()
+            except (BrokenPipeError, OSError):
+                pass
+            p.wait()
+    return 0
+
+
+# --- 하위 명령: info --------------------------------------------------------------------
+
+
+def cmd_info(a):
+    db = DB(a.db, create=False)
+    c = db.con
+    print("database   %s (%.1f MB)" % (a.db, os.path.getsize(a.db) / 1e6))
+    print("schema     %s, full-text tokenizer %s" % (db.meta("schema_version"), db.tokenizer))
+    for r in c.execute("SELECT agent, COUNT(*) n, SUM(message_count) m, MIN(started_at) a, MAX(ended_at) b "
+                       "FROM sessions GROUP BY agent ORDER BY agent"):
+        print("%-10s %d sessions, %d messages, %s → %s" % (r["agent"], r["n"], r["m"] or 0, local_time(r["a"]),
+                                                          local_time(r["b"])))
+    hosts = [r[0] or "?" for r in c.execute("SELECT DISTINCT host FROM sessions ORDER BY host")]
+    if hosts:
+        print("hosts      %s" % ", ".join(hosts))
+    return 0
+
+
+# --- 인자 -------------------------------------------------------------------------------
+
+USAGE_EN = """usage: chatlog import [--db <file>] [--claude <dir>]... [--cursor <dir>]... [--force] [--no-raw] [--host <name>] [-q]
+       chatlog ls     [--db <file>] [<filters>] [-n <count>] [-r] [--porcelain]
+       chatlog search [--db <file>] [<filters>] [--role <role>] [--thinking] [-s] [--fts] [-n <count>] [--porcelain] <words>...
+       chatlog show   [--db <file>] [--thinking] [--no-tools] [--full] [--meta] [--sidechain] [--raw] [--no-pager] [<session>]
+       chatlog info   [--db <file>]
+
+Keep Claude Code and Cursor conversations in one SQLite file, search them, and read one back
+the way the agent's CLI shows it.
+
+commands
+    import     copy new and changed sessions into the database (Claude Code and Cursor by default)
+    ls         list sessions, newest first
+    search     find messages that contain every word (case-insensitive, substrings match)
+    show       render one session; with no session, pick one with fzf
+    info       show what the database holds
+
+filters (ls, search)
+    --agent <claude|cursor>     --project <text>     --host <name>
+    --since <YYYY-MM-DD>        --until <YYYY-MM-DD>
+
+common
+    --db <file>      the database (default $CHATLOG_DB, else ~/.local/share/chatlog/chatlog.db)
+    --color <when>   auto (default), always or never
+    -h               this text; --help opens the manual
+"""
+
+USAGE_KO = """사용법: chatlog import [--db <파일>] [--claude <디렉터리>]... [--cursor <디렉터리>]... [--force] [--no-raw] [--host <이름>] [-q]
+        chatlog ls     [--db <파일>] [<조건>] [-n <개수>] [-r] [--porcelain]
+        chatlog search [--db <파일>] [<조건>] [--role <역할>] [--thinking] [-s] [--fts] [-n <개수>] [--porcelain] <낱말>...
+        chatlog show   [--db <파일>] [--thinking] [--no-tools] [--full] [--meta] [--sidechain] [--raw] [--no-pager] [<세션>]
+        chatlog info   [--db <파일>]
+
+Claude Code 와 Cursor 의 대화를 SQLite 파일 하나에 모아 두고, 찾고, 에이전트 CLI 처럼 그려 본다.
+
+명령
+    import     새로 생기거나 바뀐 세션을 DB 에 복사한다 (기본은 Claude Code 와 Cursor 둘 다)
+    ls         세션 목록, 최근 것부터
+    search     낱말을 모두 담은 메시지를 찾는다 (대소문자 무시, 부분 문자열도 맞는다)
+    show       세션 하나를 그린다. 세션을 주지 않으면 fzf 로 고른다
+    info       DB 에 무엇이 들었나
+
+조건 (ls, search)
+    --agent <claude|cursor>     --project <글자>     --host <이름>
+    --since <YYYY-MM-DD>        --until <YYYY-MM-DD>
+
+공통
+    --db <파일>      DB 파일 (기본 $CHATLOG_DB, 없으면 ~/.local/share/chatlog/chatlog.db)
+    --color <언제>   auto (기본), always, never
+    -h               이 글. --help 는 설명서를 연다
+"""
+
+
+def help_lang() -> str:
+    v = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return "ko" if v == "ko" or v.startswith("ko_") or v.startswith("ko.") else "en"
+
+
+def usage(stream=sys.stdout):
+    stream.write(USAGE_KO if help_lang() == "ko" else USAGE_EN)
+
+
+def manual():
+    """--help: 이 스크립트 옆의 ../share/man 에서 로캘에 맞는 판을 연다 (decaffeinate 와 같은 규칙)."""
+    self = os.path.realpath(sys.argv[0])
+    d = os.path.join(os.path.dirname(self), "..", "share", "man")
+    page = None
+    ko = os.path.join(d, "ko.UTF-8", "man1", "chatlog.1")
+    en = os.path.join(d, "man1", "chatlog.1")
+    if help_lang() == "ko" and os.path.isfile(ko):
+        page = ko
+    elif os.path.isfile(en):
+        page = en
+    elif shutil.which("man") and subprocess.run(["man", "-w", "chatlog"], stdout=subprocess.DEVNULL,
+                                                stderr=subprocess.DEVNULL).returncode == 0:
+        page = "chatlog"
+    if not page or not shutil.which("man"):
+        note("the manual is not installed; showing the short usage")
+        usage()
+        return
+    if sys.stdout.isatty():
+        subprocess.run(["man", page])
+    else:
+        # 파이프로 받을 때 굵은 글씨·밑줄의 겹쳐 쓰기(글자 \b 글자)를 지운다. 한글은 여러 바이트라 앞 글자를 UTF-8 한 글자로 본다
+        r = subprocess.run(["man", page], stdout=subprocess.PIPE)
+        out = re.sub(rb"(?:[\x00-\x7f]|[\xc0-\xff][\x80-\xbf]+)\x08", b"", r.stdout)
+        sys.stdout.write(out.decode("utf-8", "replace"))
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        die("%s (see %s -h)" % (message, PROG))
+
+    def print_help(self, file=None):
+        usage(file or sys.stdout)
+
+
+def build_parser():
+    # 하위 명령의 기본값이 앞서 읽은 값을 덮지 않게 공통 옵션은 SUPPRESS 로 두고 main 에서 기본값을 채운다
+    common = Parser(add_help=False)
+    common.add_argument("--db", default=argparse.SUPPRESS)
+    common.add_argument("--color", choices=("auto", "always", "never"), default=argparse.SUPPRESS)
+    common.add_argument("-h", action="store_true", dest="short_help", default=argparse.SUPPRESS)
+    common.add_argument("--help", action="store_true", dest="long_help", default=argparse.SUPPRESS)
+
+    filt = Parser(add_help=False)
+    filt.add_argument("--agent", choices=("claude", "cursor"))
+    filt.add_argument("--project")
+    filt.add_argument("--host")
+    filt.add_argument("--since")
+    filt.add_argument("--until")
+
+    p = Parser(prog=PROG, add_help=False, parents=[common])
+    sub = p.add_subparsers(dest="cmd", parser_class=Parser)
+
+    s = sub.add_parser("import", add_help=False, parents=[common])
+    s.add_argument("--claude", action="append", metavar="DIR")
+    s.add_argument("--cursor", action="append", metavar="DIR")
+    s.add_argument("--force", action="store_true")
+    s.add_argument("--no-raw", action="store_true")
+    s.add_argument("--host")
+    s.add_argument("-q", "--quiet", action="store_true")
+
+    s = sub.add_parser("ls", add_help=False, parents=[common, filt])
+    s.add_argument("-n", "--limit", type=int, default=0)
+    s.add_argument("-r", "--reverse", action="store_true")
+    s.add_argument("--porcelain", action="store_true")
+
+    s = sub.add_parser("search", add_help=False, parents=[common, filt])
+    s.add_argument("--role", choices=("user", "assistant", "tool"))
+    s.add_argument("--thinking", action="store_true")
+    s.add_argument("-s", "--sessions", action="store_true")
+    s.add_argument("--fts", action="store_true")
+    s.add_argument("-n", "--limit", type=int, default=50)
+    s.add_argument("--porcelain", action="store_true")
+    s.add_argument("query", nargs="*")
+
+    s = sub.add_parser("show", add_help=False, parents=[common])
+    s.add_argument("--thinking", action="store_true")
+    s.add_argument("--no-tools", action="store_true")
+    s.add_argument("--full", action="store_true")
+    s.add_argument("--meta", action="store_true")
+    s.add_argument("--sidechain", action="store_true")
+    s.add_argument("--raw", action="store_true")
+    s.add_argument("--no-pager", action="store_true")
+    s.add_argument("session", nargs="?")
+
+    sub.add_parser("info", add_help=False, parents=[common])
+    return p
+
+
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    a = build_parser().parse_args(argv)
+    for k, v in (("db", None), ("color", "auto"), ("short_help", False), ("long_help", False)):
+        if not hasattr(a, k):
+            setattr(a, k, v)
+    if a.long_help:
+        manual()
+        return 0
+    if a.short_help or not a.cmd:
+        usage(sys.stdout if a.short_help else sys.stderr)
+        return 0 if a.short_help else 2
+    a.db = os.path.expanduser(a.db) if a.db else default_db()
+    fn = {"import": cmd_import, "ls": cmd_ls, "search": cmd_search, "show": cmd_show, "info": cmd_info}[a.cmd]
+    try:
+        return fn(a)
+    except BrokenPipeError:
+        try:
+            sys.stdout = open(os.devnull, "w")
+        except OSError:
+            pass
+        return 0
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

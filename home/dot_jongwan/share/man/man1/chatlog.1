@@ -1,0 +1,218 @@
+.\" chatlog(1). 명령은 ~/.jongwan/bin/chatlog, 이 파일은 ~/.jongwan/share/man/man1/ 에 놓인다.
+.\" 한국어판은 ../ko.UTF-8/man1/chatlog.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/chatlog/run 이 본다).
+.\" `chatlog --help` 는 로캘에 맞는 판을 골라 man 에 넘긴다. `man chatlog` 은 man 이 고른다.
+.\" 옵션을 바꾸면 명령의 짧은 사용법(USAGE_EN, USAGE_KO)과 두 판을 같이 고친다.
+.TH CHATLOG 1 "2026-12-08" "dotfiles" "User Commands"
+.SH NAME
+chatlog \- keep Claude Code and Cursor conversations in one SQLite file, search them, and read them back
+.SH SYNOPSIS
+.nf
+\fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-no\-raw\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-q\fR]
+\fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR]
+\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-s\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
+\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-thinking\fR] [\fB\-\-no\-tools\fR] [\fB\-\-full\fR] [\fB\-\-meta\fR] [\fB\-\-sidechain\fR] [\fB\-\-raw\fR] [\fB\-\-no\-pager\fR] [\fIsession\fR]
+\fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR]
+.fi
+.PP
+\fIfilters\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR] [\fB\-\-project\fR \fItext\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-\-since\fR \fIdate\fR] [\fB\-\-until\fR \fIdate\fR]
+.SH DESCRIPTION
+Claude Code keeps each session as a JSONL file under \fI~/.claude/projects\fR and deletes it after
+\fBcleanupPeriodDays\fR (30 days unless set). Cursor keeps its chats in SQLite files under
+\fI~/Library/Application Support/Cursor/User\fR. \fBchatlog\fR copies both into one database of its own,
+in one shape, so that they outlive the agents' own clean\-up, can be searched together, and can be carried
+to another computer as a single file.
+.PP
+Each session is stored with the agent it came from, the project directory it ran in, its title, git branch,
+model, first and last time, the host it was imported on, and the file it was read from. Each message is stored
+with its role (\fBuser\fR, \fBassistant\fR, \fBtool\fR), its kind (\fBtext\fR, \fBthinking\fR, \fBtool_use\fR,
+\fBtool_result\fR, \fBmeta\fR), its text, and the original record, unless \fB\-\-no\-raw\fR.
+.PP
+The database is an ordinary SQLite file written without a write\-ahead log, so copying the file is enough to
+move it. \fBsqlite3\fR(1) can query it directly; the tables are \fBsessions\fR, \fBmessages\fR and the full\-text
+index \fBmessages_fts\fR.
+.SH COMMANDS
+.TP
+\fBimport\fR
+Read the sources and copy every session that is new or has changed since the last import; a session that
+changed is replaced whole. With no \fB\-\-claude\fR or \fB\-\-cursor\fR, reads the default locations of both
+that exist (see \fBFILES\fR); with either, reads only what is given. Sessions with no messages are skipped.
+Cursor's files are copied with SQLite's backup API before they are read, so Cursor may stay open.
+Creates the database and its directory when missing. Run it as often as you like, by hand or from
+\fBlaunchd\fR(8) or \fBcron\fR(8).
+.TP
+\fBls\fR
+List sessions, newest first: number, start time, agent, message count, project and title.
+The number is what \fBshow\fR takes.
+.TP
+\fBsearch\fR \fIwords\fR...
+Find messages that contain every word, ignoring case. A word matches anywhere inside the text, so Korean
+words match with their particles attached. Thinking is left out unless \fB\-\-thinking\fR.
+Prints each match under its session's number, newest first, with the matched words highlighted.
+.TP
+\fBshow\fR [\fIsession\fR]
+Render one session in the style of the agent's terminal: \fB>\fR for what you typed, \fB\(bu\fR for the
+agent's replies and tool calls, and \fB\(rc\fR for the first lines of each tool's output.
+\fIsession\fR is a number from \fBls\fR (with or without \fB#\fR) or the start of the session id.
+With no \fIsession\fR, opens \fBfzf\fR(1) on the list, with each session previewed.
+Uses \fB$CHATLOG_PAGER\fR, \fB$PAGER\fR or \fBless\fR when the output is a terminal.
+.TP
+\fBinfo\fR
+Print the database's path and size, its full\-text tokenizer, and for each agent the number of sessions and
+messages and the span of time they cover, and the hosts they were imported on.
+.SH OPTIONS
+.SS Every command
+.TP
+\fB\-\-db\fR \fIfile\fR
+The database. Defaults to \fB$CHATLOG_DB\fR, else \fI~/.local/share/chatlog/chatlog.db\fR.
+.TP
+\fB\-\-color\fR \fIwhen\fR
+\fBauto\fR (the default: color on a terminal unless \fBNO_COLOR\fR is set), \fBalways\fR or \fBnever\fR.
+.TP
+\fB\-h\fR
+Print the short usage. \fB\-\-help\fR opens this manual.
+.SS import
+.TP
+\fB\-\-claude\fR \fIdir\fR
+Read Claude Code sessions from \fIdir\fR. It may be the \fIprojects\fR directory, one project's directory,
+or a single \fI.jsonl\fR file. May be given more than once.
+.TP
+\fB\-\-cursor\fR \fIdir\fR
+Read Cursor chats from \fIdir\fR: Cursor's \fIUser\fR directory or the directory above it. May be given more
+than once.
+.TP
+\fB\-\-force\fR
+Re\-read every session, even those that have not changed.
+.TP
+\fB\-\-no\-raw\fR
+Do not keep the original records; only the normalized text. The database is smaller, and
+\fBshow \-\-raw\fR prints the normalized messages instead.
+.TP
+\fB\-\-host\fR \fIname\fR
+Record \fIname\fR as the host the sessions came from, instead of this computer's short host name.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print nothing unless something goes wrong.
+.SS Filters for ls and search
+When several are given, all must hold.
+.TP
+\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR
+Only sessions from this agent.
+.TP
+\fB\-\-project\fR \fItext\fR
+Only sessions whose project directory contains \fItext\fR.
+.TP
+\fB\-\-host\fR \fIname\fR
+Only sessions imported on host \fIname\fR.
+.TP
+\fB\-\-since\fR \fIdate\fR, \fB\-\-until\fR \fIdate\fR
+Only sessions active on or after, or on or before, \fIdate\fR (\fBYYYY\-MM\-DD\fR in local time, or a full
+ISO 8601 time).
+.SS ls
+.TP
+\fB\-n\fR, \fB\-\-limit\fR \fIcount\fR
+Show at most \fIcount\fR sessions. Default: all.
+.TP
+\fB\-r\fR, \fB\-\-reverse\fR
+Oldest first.
+.TP
+\fB\-\-porcelain\fR
+Tab\-separated, uncolored: number, agent, session id, start, end (UTC ISO 8601), host, project,
+message count, title.
+.SS search
+.TP
+\fB\-\-role\fR \fBuser\fR|\fBassistant\fR|\fBtool\fR
+Only messages with this role. \fBtool\fR is tool output.
+.TP
+\fB\-\-thinking\fR
+Search the agent's thinking too.
+.TP
+\fB\-s\fR, \fB\-\-sessions\fR
+List the matching sessions, with the number of matches in each, instead of the messages.
+.TP
+\fB\-\-fts\fR
+Pass the words to SQLite's full\-text search as one FTS5 query, so that \fBOR\fR, \fBNOT\fR, \fB"phrases"\fR
+and \fBprefix*\fR work. With the default trigram tokenizer each term needs at least three characters.
+.TP
+\fB\-n\fR, \fB\-\-limit\fR \fIcount\fR
+Show at most \fIcount\fR results (default 50; 0 for all).
+.TP
+\fB\-\-porcelain\fR
+Tab\-separated, uncolored: session number, message number, time, role, text on one line. With \fB\-s\fR:
+session number, matches, title.
+.SS show
+.TP
+\fB\-\-thinking\fR
+Show the agent's thinking, dimmed, marked \fB\(**\fR.
+.TP
+\fB\-\-no\-tools\fR
+Leave out tool calls and their output.
+.TP
+\fB\-\-full\fR
+Show the whole output of each tool, not its first six lines.
+.TP
+\fB\-\-meta\fR
+Show messages the agent added on your side of the conversation (reminders, command output), dimmed.
+.TP
+\fB\-\-sidechain\fR
+Show subagent messages that Claude Code kept in the same file.
+.TP
+\fB\-\-raw\fR
+Print the original records, one JSON object per line, after the header.
+.TP
+\fB\-\-no\-pager\fR
+Write straight to standard output.
+.SH FILES
+.TP
+\fI~/.local/share/chatlog/chatlog.db\fR
+The default database.
+.TP
+\fI~/.claude/projects/*/*.jsonl\fR
+Claude Code sessions (\fB$CLAUDE_CONFIG_DIR\fI/projects\fR when that is set). Subagent transcripts in
+\fI<session>/subagents/\fR are not read.
+.TP
+\fI~/Library/Application Support/Cursor/User/\fR
+Cursor's data on macOS (\fI~/.config/Cursor/User/\fR elsewhere): \fIglobalStorage/state.vscdb\fR holds the
+chats, \fIworkspaceStorage/*/\fR tells which project each belongs to. Its format is undocumented and may
+change with Cursor; fields \fBchatlog\fR does not know are kept only in the original record.
+.SH EXIT STATUS
+.TP
+\fB0\fR
+Success. For \fBsearch\fR, at least one match.
+.TP
+\fB1\fR
+\fBsearch\fR found nothing; \fBshow\fR found no such session, or more than one; the file is not a
+\fBchatlog\fR database.
+.TP
+\fB2\fR
+Bad usage, or no database at the given path.
+.SH ENVIRONMENT
+.TP
+\fBCHATLOG_DB\fR
+The database, when \fB\-\-db\fR is not given.
+.TP
+\fBCHATLOG_PAGER\fR, \fBPAGER\fR
+The pager for \fBshow\fR. \fBLESS\fR defaults to \fBFRX\fR.
+.TP
+\fBCLAUDE_CONFIG_DIR\fR
+Where Claude Code keeps its data, if not \fI~/.claude\fR.
+.TP
+\fBNO_COLOR\fR
+When set, \fB\-\-color auto\fR means no color.
+.TP
+\fBLANG\fR, \fBLC_MESSAGES\fR, \fBLC_ALL\fR
+The first of \fBLC_ALL\fR, \fBLC_MESSAGES\fR and \fBLANG\fR that is set chooses the language of \fB\-h\fR and
+\fB\-\-help\fR: Korean when it starts with \fBko\fR, English otherwise.
+.SH EXAMPLES
+.nf
+chatlog import                         # both agents, default places
+chatlog import \-\-db ~/Dropbox/chatlog.db \-\-claude ~/old\-mac/.claude/projects
+chatlog ls \-\-agent cursor \-\-project my\-app \-n 20
+chatlog search rsync 옵션
+chatlog search \-s \-\-since 2026\-11\-01 migration
+chatlog search \-\-fts \(aqdocker NOT compose\(aq
+chatlog show 42
+chatlog show                           # pick with fzf
+sqlite3 ~/.local/share/chatlog/chatlog.db \(aqselect agent, count(*) from sessions group by 1\(aq
+.fi
+.SH SEE ALSO
+\fBsqlite3\fR(1), \fBfzf\fR(1), \fBless\fR(1)
