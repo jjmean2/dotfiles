@@ -1,0 +1,260 @@
+#!/bin/bash
+# test/chatlog/run — chatlog (home/dot_jongwan/bin) 를 가짜 Claude Code 기록과 가짜 Cursor 데이터로 확인한다. macOS 가 아니어도 돈다.
+#
+#   test/chatlog/run        실패한 항목이 있으면 종료 코드 1
+#
+# Claude Code 쪽은 ~/.claude/projects 꼴의 디렉터리에 JSONL 을, Cursor 쪽은 User/ 꼴의 디렉터리에 globalStorage 와
+# workspaceStorage 의 state.vscdb 를 python 으로 만든다. Cursor 형식은 공식 문서가 없어 실제 DB 에서 본 꼴을 줄여 옮겼다.
+# 시간대는 UTC 로 고정한다 (출력의 날짜를 비교한다).
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+C=$ROOT/home/dot_jongwan/bin/executable_chatlog
+MAN_EN=$ROOT/home/dot_jongwan/share/man/man1/chatlog.1
+MAN_KO=$ROOT/home/dot_jongwan/share/man/ko.UTF-8/man1/chatlog.1
+T=$(mktemp -d "${TMPDIR:-/tmp}/chatlogtest.XXXXXX"); T=$(cd "$T" && pwd -P)
+trap '/bin/rm -rf "$T"' EXIT
+pass=0; fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/       | /'; }
+
+unset LC_ALL LC_MESSAGES NO_COLOR CHATLOG_DB CHATLOG_PAGER CLAUDE_CONFIG_DIR XDG_DATA_HOME
+export LANG=C TZ=UTC HOME=$T/home
+mkdir -p "$HOME"
+DB=$T/a.db
+
+# 명령을 돌려 OUT(stdout) ERR(stderr) RC 를 채운다
+OUT=""; ERR=""; RC=0
+c() { OUT=$(python3 "$C" "$@" 2>"$T/err"); RC=$?; ERR=$(cat "$T/err"); }
+has() { case $OUT in *"$1"*) return 0 ;; esac; return 1; }
+
+# --- 가짜 자료 -----------------------------------------------------------------------
+python3 - "$T" <<'PY'
+import json, os, sqlite3, sys
+T = sys.argv[1]
+proj = os.path.join(T, "claude", "-Users-me-dev-app")
+os.makedirs(proj)
+def w(path, recs):
+    with open(path, "w") as f:
+        for r in recs:
+            f.write(json.dumps(r, ensure_ascii=False) + "\n")
+base = {"cwd": "/Users/me/dev/app", "gitBranch": "main", "sessionId": "aaaa1111-0000"}
+w(os.path.join(proj, "aaaa1111-0000.jsonl"), [
+    {"type": "queue-operation", "operation": "enqueue"},
+    dict(base, type="user", timestamp="2026-11-01T10:00:00.000Z", message={"role": "user", "content": "rsync 옵션을 알려줘"}),
+    dict(base, type="user", isMeta=True, timestamp="2026-11-01T10:00:00.500Z",
+         message={"role": "user", "content": "<system-reminder>meta 안내</system-reminder>"}),
+    dict(base, type="assistant", timestamp="2026-11-01T10:00:01.000Z",
+         message={"id": "m1", "model": "claude-test-1", "role": "assistant",
+                  "content": [{"type": "thinking", "thinking": "생각하는 중 zebra"}]}),
+    dict(base, type="assistant", timestamp="2026-11-01T10:00:02.000Z",
+         message={"id": "m1", "model": "claude-test-1", "role": "assistant",
+                  "content": [{"type": "tool_use", "id": "tu1", "name": "Bash", "input": {"command": "man rsync | head"}}]}),
+    dict(base, type="user", timestamp="2026-11-01T10:00:03.000Z",
+         message={"role": "user", "content": [{"type": "tool_result", "tool_use_id": "tu1",
+                  "content": "\n".join("line%d" % i for i in range(1, 11))}]}),
+    dict(base, type="assistant", timestamp="2026-11-01T10:00:04.000Z",
+         message={"id": "m2", "model": "claude-test-1", "role": "assistant",
+                  "content": [{"type": "text", "text": "`rsync -a` 는 아카이브 모드다."}]}),
+    # 같은 블록을 거듭 쓴 줄은 한 번만 들어간다
+    dict(base, type="assistant", timestamp="2026-11-01T10:00:04.000Z",
+         message={"id": "m2", "model": "claude-test-1", "role": "assistant",
+                  "content": [{"type": "text", "text": "`rsync -a` 는 아카이브 모드다."}]}),
+    dict(base, type="user", isSidechain=True, timestamp="2026-11-01T10:00:05.000Z",
+         message={"role": "user", "content": "sidechain 질문"}),
+    {"type": "ai-title", "aiTitle": "rsync 옵션 정리", "sessionId": "aaaa1111-0000"},
+])
+w(os.path.join(proj, "bbbb2222-0000.jsonl"), [
+    dict(base, sessionId="bbbb2222-0000", type="user", timestamp="2026-11-05T09:00:00Z",
+         message={"role": "user", "content": "두 번째 세션 ab"}),
+    dict(base, sessionId="bbbb2222-0000", type="assistant", timestamp="2026-11-05T09:00:01Z",
+         message={"id": "x", "role": "assistant", "content": [{"type": "text", "text": "네 ab"}]}),
+])
+w(os.path.join(proj, "cccc3333-0000.jsonl"), [{"type": "summary", "summary": "only"}])  # 대화가 없는 파일
+
+# Cursor
+U = os.path.join(T, "cursor", "User")
+os.makedirs(os.path.join(U, "globalStorage"))
+g = sqlite3.connect(os.path.join(U, "globalStorage", "state.vscdb"))
+g.execute("CREATE TABLE ItemTable(key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+g.execute("CREATE TABLE cursorDiskKV(key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+cid = "comp-1"
+g.execute("INSERT INTO cursorDiskKV VALUES(?,?)", ("composerData:" + cid, json.dumps({
+    "composerId": cid, "name": "커서 리팩터링", "createdAt": 1793786400000, "lastUpdatedAt": 1793786500000,
+    "fullConversationHeadersOnly": [{"bubbleId": "b1", "type": 1}, {"bubbleId": "b2", "type": 2}, {"bubbleId": "b3", "type": 2}],
+    "modelConfig": {"modelName": "cursor-model"}})))
+g.execute("INSERT INTO cursorDiskKV VALUES(?,?)", ("bubbleId:%s:b1" % cid, json.dumps({
+    "type": 1, "text": "", "richText": json.dumps({"root": {"children": [{"type": "paragraph", "children": [{"text": "함수를 쪼개 줘 kiwi"}]}]}}),
+    "createdAt": "2026-11-04T10:00:00.000Z"})))
+g.execute("INSERT INTO cursorDiskKV VALUES(?,?)", ("bubbleId:%s:b2" % cid, json.dumps({
+    "type": 2, "text": "", "thinking": {"text": "어떻게 쪼갤까"},
+    "toolFormerData": {"name": "read_file", "rawArgs": json.dumps({"target_file": "src/a.ts"}),
+                       "result": json.dumps({"contents": "export const a = 1"}), "status": "completed"}})))
+g.execute("INSERT INTO cursorDiskKV VALUES(?,?)", ("bubbleId:%s:b3" % cid, json.dumps({
+    "type": 2, "text": "세 함수로 나눴습니다 kiwi."})))
+g.execute("INSERT INTO cursorDiskKV VALUES(?,?)", ("composerData:empty", json.dumps({"composerId": "empty"})))
+g.commit(); g.close()
+wd = os.path.join(U, "workspaceStorage", "abc123")
+os.makedirs(wd)
+with open(os.path.join(wd, "workspace.json"), "w") as f:
+    json.dump({"folder": "file:///Users/me/dev/my%20web"}, f)
+s = sqlite3.connect(os.path.join(wd, "state.vscdb"))
+s.execute("CREATE TABLE ItemTable(key TEXT UNIQUE ON CONFLICT REPLACE, value BLOB)")
+s.execute("INSERT INTO ItemTable VALUES(?,?)", ("composer.composerData", json.dumps({"allComposers": [{"composerId": cid}]})))
+s.execute("INSERT INTO ItemTable VALUES(?,?)", ("workbench.panel.aichat.view.aichat.chatdata", json.dumps({"tabs": [
+    {"tabId": "t1", "chatTitle": "옛 채팅", "lastSendTime": 1700000000000,
+     "bubbles": [{"type": "user", "text": "old question"}, {"type": "ai", "rawText": "old answer"}]}]})))
+s.commit(); s.close()
+PY
+
+# --- 사용법 --------------------------------------------------------------------------
+c -h
+if [ $RC = 0 ] && has "usage: chatlog import"; then ok "-h 는 영어 사용법"; else no "-h" "$OUT$ERR"; fi
+OUT=$(LANG=ko_KR.UTF-8 python3 "$C" -h 2>&1)
+if has "사용법: chatlog import"; then ok "ko 로캘에서 -h 는 한국어"; else no "-h ko" "$OUT"; fi
+c
+if [ $RC = 2 ]; then ok "명령 없이는 사용법과 종료 코드 2"; else no "명령 없음 rc=$RC"; fi
+c ls --db "$T/none.db"
+if [ $RC != 0 ] && case $ERR in *"no database"*) true ;; *) false ;; esac; then ok "없는 DB 는 알리고 멈춘다"; else no "없는 DB" "$RC $ERR"; fi
+c ls --bogus
+if [ $RC = 2 ]; then ok "모르는 옵션은 종료 코드 2"; else no "모르는 옵션 rc=$RC"; fi
+
+# --- import --------------------------------------------------------------------------
+c import --db "$DB" --claude "$T/claude" --cursor "$T/cursor/User" --host mac1
+if [ $RC = 0 ] && case $ERR in *"4 new, 0 updated, 0 unchanged, 2 empty"*) true ;; *) false ;; esac
+then ok "import: claude 2 + cursor 2 (빈 것 2 건너뜀)"; else no "import" "$ERR"; fi
+c import --db "$DB" --claude "$T/claude" --cursor "$T/cursor/User" --host mac1
+if case $ERR in *"0 new, 0 updated, 4 unchanged"*) true ;; *) false ;; esac; then ok "다시 import 하면 바뀐 것이 없다"; else no "재import" "$ERR"; fi
+printf '%s\n' '{"type":"user","cwd":"/Users/me/dev/app","timestamp":"2026-11-05T09:10:00Z","message":{"role":"user","content":"추가 질문"}}' \
+  >>"$T/claude/-Users-me-dev-app/bbbb2222-0000.jsonl"
+c import --db "$DB" --claude "$T/claude" --host mac1 -q
+if [ -z "$ERR" ]; then ok "-q 는 조용하다"; else no "-q" "$ERR"; fi
+c search --db "$DB" --porcelain 추가 질문
+if [ $RC = 0 ] && [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ]; then ok "바뀐 파일은 다시 읽는다 (메시지가 한 번만)"; else no "갱신" "$OUT"; fi
+c import --db "$DB" --claude "$T/claude/-Users-me-dev-app/aaaa1111-0000.jsonl" --force --no-raw --host mac1 -q
+c show --db "$DB" --raw aaaa
+if has '"kind":"text"' && ! has '"tool_use_id"'; then ok "--no-raw 면 raw 없이 저장한다 (show --raw 는 정규화된 값)"; else no "--no-raw" "$OUT"; fi
+c import --db "$DB" --claude "$T/claude" --force --host mac1 -q
+c import --db "$DB" --claude "$T/nowhere"
+if case $ERR in *"no Claude Code transcripts"*) true ;; *) false ;; esac; then ok "없는 디렉터리는 알린다"; else no "없는 디렉터리" "$ERR"; fi
+
+# DB 는 파일 하나다
+if [ ! -e "$DB-wal" ] && [ ! -e "$DB-journal" ]; then ok "DB 옆에 -wal · -journal 이 남지 않는다"; else no "DB 부속 파일" "$(ls "$T")"; fi
+
+# --- ls ------------------------------------------------------------------------------
+c ls --db "$DB" --porcelain
+first=$(printf '%s\n' "$OUT" | head -1 | cut -f3)
+if [ "$first" = bbbb2222-0000 ] && [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 4 ]; then ok "ls: 네 세션, 최근 것부터"; else no "ls" "$OUT"; fi
+c ls --db "$DB" --porcelain --agent cursor
+if has "커서 리팩터링" && has "/Users/me/dev/my web" && has "옛 채팅" && ! has claude; then ok "ls --agent cursor, 워크스페이스 경로를 찾는다"; else no "ls cursor" "$OUT"; fi
+c ls --db "$DB" --porcelain --project dev/app --since 2026-11-02
+if has bbbb2222 && ! has aaaa1111; then ok "ls --project --since"; else no "ls 조건" "$OUT"; fi
+c ls --db "$DB" --porcelain --until 2026-11-01
+if has aaaa1111 && ! has bbbb2222; then ok "ls --until 은 그날을 포함한다"; else no "ls --until" "$OUT"; fi
+c ls --db "$DB" --host mac1 --porcelain
+if has aaaa1111 && has 커서; then ok "ls --host"; else no "ls --host" "$OUT"; fi
+c ls --db "$DB" -n 1 -r --porcelain
+if has "chat:t1" && [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ]; then ok "ls -n 1 -r: 가장 오래된 것 하나"; else no "ls -n -r" "$OUT"; fi
+c ls --db "$DB" --color always
+if has $'\033['; then ok "--color always"; else no "color" "$OUT"; fi
+c ls --db "$DB"
+if ! has $'\033['; then ok "파이프에는 색이 없다"; else no "파이프 색"; fi
+
+# --- search --------------------------------------------------------------------------
+c search --db "$DB" rsync 아카이브
+if [ $RC = 0 ] && has "아카이브 모드" && ! has "알려줘"; then ok "search: 낱말을 모두 담은 메시지만"; else no "search AND" "$OUT"; fi
+c search --db "$DB" --porcelain ab
+if [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 2 ]; then ok "세 글자보다 짧은 낱말도 찾는다"; else no "짧은 낱말" "$OUT"; fi
+c search --db "$DB" ARCHIVE-없는말
+if [ $RC = 1 ] && [ -z "$OUT" ]; then ok "찾은 것이 없으면 종료 코드 1"; else no "없음 rc=$RC" "$OUT"; fi
+c search --db "$DB" zebra
+if [ $RC = 1 ]; then ok "생각(thinking)은 기본으로 찾지 않는다"; else no "thinking 기본" "$OUT"; fi
+c search --db "$DB" --thinking zebra
+if [ $RC = 0 ]; then ok "--thinking 이면 찾는다"; else no "--thinking" "$OUT"; fi
+c search --db "$DB" --role user kiwi
+if has "함수를 쪼개" && ! has "세 함수로"; then ok "search --role user (Cursor richText)"; else no "--role" "$OUT"; fi
+c search --db "$DB" -s kiwi
+if has "커서 리팩터링" && has "(2)"; then ok "search -s: 세션별 개수"; else no "-s" "$OUT"; fi
+c search --db "$DB" --agent claude kiwi
+if [ $RC = 1 ]; then ok "search --agent"; else no "search --agent" "$OUT"; fi
+c search --db "$DB" --fts 'rsync NOT 알려줘'
+if has "아카이브" && ! has "알려줘"; then ok "--fts 는 FTS5 식을 그대로 쓴다"; else no "--fts" "$OUT"; fi
+c search --db "$DB" --fts '"unterminated'
+if [ $RC = 2 ] && case $ERR in *"bad query"*) true ;; *) false ;; esac; then ok "잘못된 --fts 식은 알린다"; else no "bad fts" "$RC $ERR"; fi
+c search --db "$DB" --color always rsync
+if has $'\033[1;31mrsync'; then ok "찾은 낱말을 칠한다"; else no "강조" "$OUT"; fi
+c search --db "$DB" -n 1 --porcelain rsync
+if [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ]; then ok "search -n"; else no "search -n" "$OUT"; fi
+c search --db "$DB"
+if [ $RC = 2 ]; then ok "낱말 없는 search 는 종료 코드 2"; else no "빈 search rc=$RC"; fi
+
+# --- show ----------------------------------------------------------------------------
+c show --db "$DB" aaaa
+if [ $RC = 0 ] && has "rsync 옵션 정리" && has "> rsync 옵션을 알려줘" && has "⏺ Bash(man rsync | head)" \
+  && has "  ⎿  line1" && has "… +4 lines" && has "⏺ \`rsync -a\` 는 아카이브 모드다." && has "claude-test-1" && has "main"
+then ok "show: 제목·사용자·도구·결과(6줄+나머지)·답"; else no "show" "$OUT"; fi
+n=$(printf '%s\n' "$OUT" | grep -c '아카이브 모드다')
+if [ "$n" = 1 ]; then ok "거듭 쓴 블록은 한 번만"; else no "중복 $n"; fi
+if ! has "생각하는 중" && ! has "meta 안내" && ! has "sidechain 질문"; then ok "생각·meta·sidechain 은 기본으로 숨긴다"; else no "숨김" "$OUT"; fi
+c show --db "$DB" --thinking --meta --sidechain --full aaaa
+if has "✻ 생각하는 중" && has "meta 안내" && has "sidechain 질문" && has "line10" && ! has "+4 lines"; then ok "show --thinking --meta --sidechain --full"; else no "show 옵션" "$OUT"; fi
+c show --db "$DB" --no-tools aaaa
+if ! has "Bash(" && ! has "line1"; then ok "show --no-tools"; else no "--no-tools" "$OUT"; fi
+id=$(python3 "$C" ls --db "$DB" --porcelain --agent cursor | grep comp-1 | cut -f1)
+c show --db "$DB" "$id"
+if has "Cursor · /Users/me/dev/my web" && has "> 함수를 쪼개 줘 kiwi" && has "⏺ read_file(src/a.ts)" \
+  && has "⎿  export const a = 1" && has "세 함수로 나눴습니다" && has "cursor-model"
+then ok "show: Cursor 세션 (번호로)"; else no "show cursor" "$OUT"; fi
+c show --db "$DB" "#$id"
+if [ $RC = 0 ]; then ok "show '#번호'"; else no "show #"; fi
+c show --db "$DB" --raw aaaa
+if has '"sessionId": "aaaa1111-0000"'; then
+  if [ "$(printf '%s\n' "$OUT" | grep -c '"type":"ai-title"')" = 0 ] && [ "$(printf '%s\n' "$OUT" | grep -c '아카이브 모드다')" = 1 ]
+  then ok "show --raw 는 원본 JSONL 줄을 한 번씩"; else no "--raw 중복" "$OUT"; fi
+else no "--raw" "$OUT"; fi
+c show --db "$DB" zzzz
+if [ $RC = 1 ] && case $ERR in *"no session"*) true ;; *) false ;; esac; then ok "없는 세션은 알린다"; else no "없는 세션" "$ERR"; fi
+c show --db "$DB" ""
+c show --db "$DB" c
+if [ $RC = 1 ] && case $ERR in *"matches 2"*) true ;; *) false ;; esac; then ok "여러 세션에 맞는 앞부분은 알린다"; else no "모호" "$RC $ERR"; fi
+c show --db "$DB" </dev/null
+if [ $RC = 2 ] && case $ERR in *fzf*) true ;; *) false ;; esac; then ok "터미널 밖에서 세션 없는 show 는 알린다"; else no "show 고르기" "$RC $ERR"; fi
+
+# --- 기본 DB 위치, info, 옮기기 ------------------------------------------------------
+CHATLOG_DB=$T/env.db python3 "$C" import --claude "$T/claude" -q
+if [ -f "$T/env.db" ]; then ok "CHATLOG_DB 를 따른다"; else no "CHATLOG_DB"; fi
+python3 "$C" import --claude "$T/claude" -q
+if [ -f "$HOME/.local/share/chatlog/chatlog.db" ]; then ok "기본 DB 는 ~/.local/share/chatlog/chatlog.db"; else no "기본 DB"; fi
+mkdir -p "$HOME/.claude/projects" && cp -R "$T/claude/." "$HOME/.claude/projects/"
+OUT=$(python3 "$C" import --db "$T/d.db" 2>&1)
+if case $OUT in *"2 new"*) true ;; *) false ;; esac; then ok "소스를 주지 않으면 있는 기본 위치를 읽는다"; else no "기본 소스" "$OUT"; fi
+c info --db "$DB"
+if has "claude     2 sessions" && has "cursor     2 sessions" && has "mac1" && has "trigram"; then ok "info"; else no "info" "$OUT"; fi
+cp "$DB" "$T/moved.db"
+c search --db "$T/moved.db" --porcelain kiwi
+if [ $RC = 0 ]; then ok "복사한 DB 파일 하나로 검색된다"; else no "옮긴 DB" "$OUT$ERR"; fi
+printf 'not a db' >"$T/junk.db"
+c ls --db "$T/junk.db"
+if [ $RC != 0 ] && case $ERR in *"not a chatlog database"*) true ;; *) false ;; esac; then ok "chatlog DB 가 아니면 알린다"; else no "junk" "$RC $ERR"; fi
+
+# --- 사용법과 man 페이지 -------------------------------------------------------------
+# build_parser 의 긴 옵션과 짧은 옵션이 짧은 사용법 두 벌과 man 페이지 두 벌에 모두 있는가
+opts=$(grep -oE 'add_argument\("(-[a-z]|--[a-z-]+)"' "$C" | sed 's/.*("//; s/"$//' | sort -u)
+missing=""
+for o in $opts; do
+  case $o in -h|--help) continue ;; esac
+  esc=$(printf '%s' "$o" | sed 's/-/\\\\-/g')
+  python3 "$C" -h | grep -q -- "$o" || missing="$missing usage_en:$o"
+  LANG=ko_KR.UTF-8 python3 "$C" -h | grep -q -- "$o" || missing="$missing usage_ko:$o"
+  grep -q -- "$esc" "$MAN_EN" || missing="$missing man_en:$o"
+  grep -q -- "$esc" "$MAN_KO" || missing="$missing man_ko:$o"
+done
+if [ -z "$missing" ] && [ -n "$opts" ]; then ok "옵션이 사용법·man 페이지 두 벌에 모두 있다 ($(printf '%s\n' "$opts" | wc -l | tr -d ' ')개)"
+else no "빠진 옵션" "$missing"; fi
+sections() { grep -c '^\.SH' "$1"; }
+if [ "$(sections "$MAN_EN")" = "$(sections "$MAN_KO")" ]; then ok "man 두 판의 절 수가 같다"; else no "man 절 수" "$(sections "$MAN_EN") vs $(sections "$MAN_KO")"; fi
+if command -v man >/dev/null 2>&1 && command -v groff >/dev/null 2>&1; then
+  w=$( { LANG=C man --warnings -l "$MAN_EN" >/dev/null; } 2>&1)
+  if [ -z "$w" ]; then ok "man 영어판이 경고 없이 그려진다"; else no "man 영어판 경고" "$w"; fi
+fi
+
+printf '\n%d ok, %d failed\n' "$pass" "$fail"
+[ "$fail" = 0 ]

@@ -1,0 +1,118 @@
+# chatlog: 에이전트 대화 기록을 모아 두고 찾는 도구
+
+Claude Code 와 Cursor 의 대화 기록을 SQLite 파일 하나에 한 가지 꼴로 복사해 두고, 찾고, 에이전트 CLI 처럼 그려 보는
+명령 하나 (macOS 기준, Linux 에서도 돈다). 명령은 `home/dot_jongwan/bin/executable_chatlog` → `~/.jongwan/bin/chatlog`.
+
+2026-12-08 에 설계하고 구현했다. 이 문서가 설계의 명세다. 사용법의 원본은 man 페이지다
+(`home/dot_jongwan/share/man/man1/chatlog.1`, 한국어판 `…/ko.UTF-8/man1/chatlog.1`). 테스트는 `test/chatlog/run`.
+
+## 왜 만드나
+
+- Claude Code 는 `cleanupPeriodDays` (기본 30일) 가 지난 세션 파일을 지운다. 지난 대화를 다시 보려면 따로 남겨야 한다.
+- Cursor 는 대화를 SQLite 의 key/value 표에 JSON 으로 둔다. 파일을 열어 읽을 수는 있지만 찾기도 읽기도 어렵다.
+- 두 에이전트를 오가며 일하면 "그 얘기를 어디서 했더라" 를 한 곳에서 찾고 싶다. 머신을 바꿔도 가져가고 싶다.
+
+## 정한 것
+
+| 결정 | 근거 |
+|---|---|
+| 기록을 복사·정규화해 DB 에 넣는 것, 에이전트 종류와 프로젝트 경로를 레코드에 적는 것 | 사용자 요구 |
+| DB 위치와 소스 위치를 옵션으로 (`--db`, `--claude`, `--cursor`) | 사용자 요구 |
+| DB 파일을 다른 컴퓨터로 옮길 수 있게 | 사용자 요구. 저널 모드 DELETE 로 써서 `-wal` 이 남지 않는다. 파일 하나만 복사하면 된다 |
+| DB 를 지정해 검색·조회, 대화를 골라 CLI 처럼 그려 보기 | 사용자 요구 (`search`, `ls`, `show`) |
+| macOS 기준 | 사용자 결정. Cursor 의 기본 위치만 OS 마다 다르다 |
+| 이름은 `chatlog`, 하위 명령 `import · ls · search · show · info` | 구현하며 정함 |
+| 파이썬 표준 라이브러리만 (macOS `/usr/bin/python3` 3.9 에서 돈다) | 구현하며 정함. JSON 과 SQLite 를 다루는 일이라 셸보다 낫고, 설치할 것이 없다 |
+| 기본 DB 는 `$CHATLOG_DB`, 없으면 `~/.local/share/chatlog/chatlog.db` | 구현하며 정함 |
+| 원본 레코드도 메시지마다 `raw` 에 남긴다 (`--no-raw` 로 끈다) | 구현하며 정함. 정규화에서 버린 필드가 필요해지면 원본 파일이 지워진 뒤에도 DB 에서 다시 꺼낸다 |
+| 전문 검색은 FTS5 `trigram` 토크나이저 | 구현하며 정함. 한국어는 낱말에 조사가 붙어 공백 단위 토큰으로는 잘 맞지 않는다. 세 글자보다 짧은 낱말은 LIKE 로 찾는다. trigram 이 없는 SQLite(3.34 전)는 unicode61, FTS5 가 없으면 LIKE 만 |
+| 같은 세션을 다시 가져오면 통째로 바꾼다. 바뀌었는지는 Claude 는 파일 크기·mtime, Cursor 는 `lastUpdatedAt`·말풍선 수로 본다 | 구현하며 정함. 세션 안에서 메시지 단위로 맞추는 것보다 단순하고, 세션 하나는 크지 않다 |
+| 소스가 지워져도 DB 의 세션은 지우지 않는다 | 구현하며 정함. 지워지기 전에 남겨 두는 것이 목적이다 |
+| JSON 출력은 없다. 스크립트용은 `--porcelain` (탭 구분) 과 DB 를 `sqlite3` 로 직접 묻는 것 | 저장소의 다른 도구(wtr, git-shelf, decaffeinate)와 같게 |
+
+"구현하며 정함" 은 사용자가 따로 답하지 않은 항목이다. 바꾸려면 여기를 고친다.
+
+## DB
+
+```
+meta(key, value)                      schema_version, tokenizer, created_at
+sessions(id, agent, session_key, host, project_path, title, started_at, ended_at,
+         git_branch, model, message_count, source_path, source_sig, imported_at)
+         UNIQUE(agent, session_key)
+messages(id, session_id, seq, ts, role, kind, tool_name, text, is_error, sidechain, raw)
+messages_fts(text)                    FTS5, content=messages. 트리거가 messages 와 맞춘다
+```
+
+- `agent`: `claude` | `cursor`. `session_key`: Claude 는 세션 UUID(파일 이름), Cursor 는 composerId (옛 채팅은 `chat:<tabId>`).
+- `role`: `user` | `assistant` | `tool`. `kind`: `text` | `thinking` | `tool_use` | `tool_result` | `meta`.
+  `tool_use` 의 `text` 는 도구 입력의 JSON 이다.
+- 시각은 모두 UTC ISO 8601 (`…Z`). 표시할 때 현지 시간으로 바꾼다.
+- `host`: import 한 머신의 짧은 호스트 이름 (`--host` 로 바꾼다). 여러 머신의 기록을 한 DB 에 모을 때 가린다.
+- 세션 키가 에이전트 안에서 고유하므로, 다른 머신에서 가져온 세션이 겹치지 않는다.
+- 스키마를 바꾸면 `SCHEMA_VERSION` 을 올리고 옛 DB 를 옮기는 코드를 `DB._init` 에 더한다. 더 새 스키마의 DB 는 열지 않는다.
+
+## 소스 읽기
+
+### Claude Code
+
+`~/.claude/projects/<cwd 의 / 를 - 로 바꾼 이름>/<세션 UUID>.jsonl`. 한 줄이 레코드 하나다.
+
+- `type` 이 `user` · `assistant` 인 줄의 `message.content` (문자열이나 블록 배열) 가 대화다.
+  블록 `text` · `thinking` · `tool_use` · `tool_result` 를 메시지 하나씩으로 편다.
+- `isMeta` 인 사용자 줄은 `meta` (끼워 넣은 안내, 슬래시 명령 출력). `isSidechain` 인 줄은 `sidechain=1`.
+- 제목은 `custom-title` > `ai-title` > `summary` > 첫 사용자 메시지 순.
+- 프로젝트는 첫 `cwd`, 브랜치는 마지막 `gitBranch`, 모델은 첫 어시스턴트 메시지의 `model`.
+- 같은 메시지 id 의 같은 블록을 거듭 쓴 줄은 한 번만 넣는다.
+- `<세션>/subagents/*.jsonl` (서브에이전트 기록) 은 읽지 않는다. 필요해지면 부모 세션의 `sidechain` 메시지로 넣는다.
+
+### Cursor
+
+macOS `~/Library/Application Support/Cursor/User/` (다른 OS `~/.config/Cursor/User/`). 공식 형식이 아니라 Cursor 판에 따라
+바뀔 수 있다. 모르는 필드는 건너뛰고 원본은 `raw` 에 남긴다.
+
+- `globalStorage/state.vscdb` 의 `cursorDiskKV` 표
+  - `composerData:<composerId>`: 대화 하나. `name`(제목), `createdAt` · `lastUpdatedAt` (밀리초),
+    `fullConversationHeadersOnly` (말풍선 id 와 순서). 옛 판은 말풍선을 `conversation` 에 바로 넣었다.
+  - `bubbleId:<composerId>:<bubbleId>`: 말풍선 하나. `type` 1 사용자 · 2 어시스턴트, `text` (비면 `richText` 의 Lexical JSON),
+    `thinking.text`, `toolFormerData` (`name`, `rawArgs`, `result`, `status`).
+- `workspaceStorage/<해시>/`: `workspace.json` 의 `folder` (file URI) 가 프로젝트 경로, 그 `state.vscdb` 의 `ItemTable`
+  `composer.composerData` 의 `allComposers[].composerId` 가 그 프로젝트의 대화다. 더 옛 판의 채팅
+  (`workbench.panel.aichat.view.aichat.chatdata`) 도 여기서 읽는다.
+- Cursor 가 켜져 있으면 DB 가 잠겨 있거나 `-wal` 에 쓰는 중일 수 있다. 그래서 읽기 전에 SQLite 백업 API 로 임시 파일에 복사한다
+  (요구의 "복사해서" 가 이것이다. 원본 파일은 건드리지 않는다).
+- Cursor CLI (`cursor-agent`, `~/.cursor/chats/`) 는 아직 읽지 않는다.
+
+## 그리기 (`show`)
+
+Claude Code 터미널을 본떴다.
+
+```
+── 2026-11-01 19:00 ────────────────────
+> rsync 옵션을 알려줘
+
+⏺ Bash(man rsync | head)
+  ⎿  line1
+     …
+     … +4 lines
+
+⏺ `rsync -a` 는 아카이브 모드다.
+```
+
+- 사용자 메시지 앞에 시각 줄을 둔다 (분이 바뀔 때만).
+- 도구 호출은 `이름(요약)`. 요약은 입력에서 `command`, `file_path`, `target_file`, `pattern`, `url` … 가운데 처음 있는 값.
+- 도구 출력은 앞 여섯 줄과 남은 줄 수 (`--full` 이면 모두). 오류는 빨강.
+- 생각·meta·sidechain 은 기본으로 숨긴다 (`--thinking`, `--meta`, `--sidechain`).
+- 터미널이면 페이저(`$CHATLOG_PAGER`, `$PAGER`, `less -FRX`) 로 낸다. 세션을 주지 않으면 fzf 로 고르고 미리 보기에 같은 그림을 쓴다.
+
+## 정기 실행
+
+도구는 스스로 돌지 않는다. 지워지기 전에 남기려면 하루 한 번쯤 `chatlog import -q` 를 돌린다. 지금은 dotfiles 가 launchd
+작업을 깔지 않는다 (필요해지면 `packages.yaml` 의 기능으로 더한다). 손으로 두려면 `crontab -e` 에
+`17 * * * * ~/.jongwan/bin/chatlog import -q` 같은 줄을 넣는다.
+
+## 다른 컴퓨터로 옮기기
+
+- DB 파일 하나를 복사한다 (`chatlog import` 가 돌고 있지 않을 때). 옮긴 곳에서 `chatlog --db <파일> ...` 이나 `CHATLOG_DB`.
+- 옮긴 DB 에 그 머신의 기록을 이어서 넣어도 된다. 세션 키가 겹치지 않고, `host` 로 어느 머신의 것인지 가린다.
+- 두 DB 를 합치는 명령은 없다. 한 DB 를 정해 두고 머신마다 그 파일에 import 하거나 (동기화 폴더에 둘 때는 두 머신이 동시에
+  쓰지 않게), 다른 머신의 소스 디렉터리를 `--claude` · `--cursor` 로 준다.
