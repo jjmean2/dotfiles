@@ -1,0 +1,154 @@
+.\" decaffeinate(1) 한국어판. 영어판은 ../../man1/decaffeinate.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/decaffeinate/run 이 본다).
+.\" 옵션을 바꾸면 명령의 짧은 사용법(usage_en, usage_ko)과 두 판을 같이 고친다.
+.TH DECAFFEINATE 1 "2026-12-08" "dotfiles" "User Commands"
+.SH 이름
+decaffeinate \- 켜져 있는 caffeinate 와 그것을 띄운 쪽을 보여 주고, 끈다
+.SH 사용법
+.nf
+\fBdecaffeinate\fR [\fI조건\fR] [\fB\-l\fR | \fB\-i\fR | \fB\-k\fR | \fB\-\-all\fR] [\fB\-n\fR] [\fB\-q\fR] [\fB\-\-with\-target\fR]
+\fBdecaffeinate\fR [\fB\-n\fR] [\fB\-q\fR] [\fB\-\-with\-target\fR] \fIpid\fR...
+.fi
+.PP
+\fI조건\fR: [\fB\-\-by\fR \fI누가\fR]... [\fB\-\-tty\fR \fItty\fR] [\fB\-\-older\-than\fR \fI시간\fR]
+.SH 설명
+\fBcaffeinate\fR(8) 은 실행되는 동안 Mac 이 잠들지 않게 한다. 어디서 띄웠는지 잊기 쉽다:
+터미널에서 띄우고 그 터미널을 닫은 것, 에이전트나 스크립트가 띄우고 끄지 않은 것.
+\fBdecaffeinate\fR 는 켜져 있는 것을 보여 주고, 각각 누가 띄웠는지 알려 주고, 고른 것을 끈다.
+.PP
+할 일을 주지 않으면 표준 입력과 표준 출력이 터미널일 때는 고르는 화면을 열고, 아니면 목록을 낸다.
+고르거나, pid 를 주거나, \fB\-k\fR · \fB\-\-all\fR 로 요청하지 않으면 아무것도 끄지 않는다.
+.PP
+끌 때는 \fBcaffeinate\fR 프로세스에 \fBSIGTERM\fR 을 보낸다. 그것으로 잠자기 방지를 풀고 끝난다.
+감싼 명령(\fBcaffeinate make build\fR 의 make)은 \fB\-\-with\-target\fR 이 없으면 계속 돈다:
+목적은 Mac 이 다시 잠들 수 있게 하는 것이지 작업을 멈추는 것이 아니다.
+.PP
+macOS 전용이다. 다른 OS 에서는 \fB\-h\fR 와 \fB\-\-help\fR 만 된다.
+.SH 할 일
+아래 가운데 하나만. 조건은 \fIpid\fR 를 뺀 모든 할 일의 대상을 좁힌다.
+.TP
+\fB\-l\fR, \fB\-\-list\fR
+표를 낸다 (아래 \fB출력\fR). 터미널이 아닐 때의 기본.
+.TP
+\fB\-i\fR, \fB\-\-interactive\fR
+여러 개를 골라 끈다. \fBfzf\fR(1) 가 있으면 그것을 쓴다 (Tab 표시, Ctrl\-A 모두 표시, Enter 끄기, Esc 취소.
+미리보기 창에 전체 명령줄과 부모 계보가 나온다). 없으면 번호 메뉴다 (\fB1 3\-4\fR 처럼 번호와 범위,
+\fBa\fR 는 모두, 빈 줄은 취소). 터미널에서의 기본.
+.TP
+\fB\-k\fR, \fB\-\-kill\fR
+조건에 맞는 것을 모두 끈다. 조건이 하나는 있어야 한다: 조건을 빠뜨려 모두 꺼지는 일을 막는다.
+.TP
+\fB\-\-all\fR
+\fBcaffeinate\fR 를 모두 끈다. 조건을 받지 않는다.
+.TP
+\fIpid\fR...
+이것들을 끈다. 모두 켜져 있는 \fBcaffeinate\fR 여야 하고, 하나라도 아니면 아무것도 끄지 않는다.
+.SH 조건
+여럿을 주면 모두 맞아야 한다.
+.TP
+\fB\-\-by\fR \fI누가\fR
+띄운 쪽 (아래 \fB누가 띄웠나\fR): \fBshell\fR, \fBorphan\fR, \fBtool\fR (둘 다 아닌 것),
+또는 \fBclaude\fR · \fBnode\fR 같은 부모 프로세스 이름 (대소문자를 가리지 않는다).
+여러 번 줄 수 있고, 그러면 그중 하나만 맞으면 된다.
+.TP
+\fB\-\-tty\fR \fItty\fR
+이 터미널에서 띄운 것. \fBttys003\fR 이나 \fB/dev/ttys003\fR. \fB.\fR 은 지금 터미널.
+.TP
+\fB\-\-older\-than\fR \fI시간\fR
+\fI시간\fR 보다 오래 켜져 있는 것. 단위는 \fBs\fR, \fBm\fR, \fBh\fR, \fBd\fR 이고 이어 쓸 수 있다
+(\fB90s\fR, \fB30m\fR, \fB1h30m\fR, \fB2d\fR). 숫자만 쓰면 초.
+.SH 옵션
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+끌 것을 보여 주기만 하고 아무것도 끄지 않는다. 끌 때만.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+목록이면 PID 만 한 줄에 하나씩 낸다. 끌 때는 아무것도 출력하지 않는다 (결과는 종료 코드로).
+.TP
+\fB\-\-with\-target\fR
+\fBcaffeinate\fR 가 감싼 명령(자식 프로세스)도 끈다. \fBcaffeinate \-w\fR 로 지정한 프로세스는 끄지 않는다:
+\fBcaffeinate\fR 는 그것을 지켜볼 뿐이다. 끌 때만.
+.TP
+\fB\-h\fR
+짧은 사용법. \fB\-\-help\fR 는 이 설명서를 연다.
+.SH 누가 띄웠나
+각 \fBcaffeinate\fR 의 직접 부모만 본다:
+.TP
+\fBshell\fR
+부모가 셸 (\fBzsh\fR, \fBbash\fR, \fBfish\fR, ...) 이다: 프롬프트에서 쳤거나 스크립트가 실행했다.
+.TP
+\fBorphan\fR
+부모가 끝나서 \fBlaunchd\fR (pid 1) 가 받았다. 터미널에서 \fB&\fR 로 띄우고 그 터미널을 닫은 것,
+끝난 도구가 남기고 간 것이 이렇다.
+.TP
+\fI이름\fR
+그 밖의 부모는 이름으로: \fBclaude\fR, \fBnode\fR, \fBpython3\fR, 앱.
+.PP
+도구가 띄운 셸이 실행한 것은 \fBshell\fR 이고, 내 셸에서 띄운 도구가 실행한 것은 그 도구의 이름이다:
+직접 부모가 정한다. 고르는 화면의 미리보기에 계보 전체가 나온다.
+.SH 출력
+.nf
+.RS
+PID    BY           TTY      AGE    PREVENTS  TARGET
+41207  shell (zsh)  ttys003  1h12m  display   \-
+41388  shell (zsh)  ttys005  8m     idle      make build (pid 41389)
+52011  claude       ttys002  25m    idle      \-w 51990 (claude)
+60122  orphan       \-        3d4h   system    \-t 360000 (1d left)
+
+4 caffeinate: shell 2, claude 1, orphan 1
+other processes preventing sleep: coreaudiod, Slack  (pmset \-g assertions)
+.RE
+.fi
+.TP
+\fBTTY\fR
+띄운 터미널. 없으면 \fB\-\fR.
+.TP
+\fBPREVENTS\fR
+막는 것: \fBdisplay\fR (\-d), \fBidle\fR (\-i, 플래그가 없을 때의 기본), \fBsystem\fR (\-s),
+\fBdisk\fR (\-m), \fBuser\fR (\-u).
+.TP
+\fBTARGET\fR
+묶여 있는 것: 감싼 명령과 그 pid, 기다리는 프로세스 (\-w), 남은 시간 (\-t). 끌 때까지 도는 것은 \fB\-\fR.
+.PP
+마지막 두 줄은 터미널에서만 나온다. 마지막 줄은 \fBpmset \-g assertions\fR 에서 잠자기를 막고 있는 다른
+프로세스를 모은 것이다: 그것들이 있으면 \fBcaffeinate\fR 를 모두 꺼도 Mac 은 잠들지 않는다.
+.SH 종료 코드
+.TP
+\fB0\fR
+목록을 냈거나, 요청한 것을 모두 껐다 (이미 끝나 있던 것도 끈 것으로 친다).
+.TP
+\fB1\fR
+맞는 것이 없거나, 끄지 못한 것이 있다 (다른 사용자의 것 등).
+.TP
+\fB2\fR
+사용법 오류, 또는 macOS 가 아니다. 아무것도 끄지 않았다.
+.TP
+\fB130\fR
+고르는 화면을 취소했다.
+.SH 환경 변수
+.TP
+\fBDECAFFEINATE_PICKER\fR
+\fBselect\fR 이면 \fBfzf\fR 가 있어도 번호 메뉴를 쓴다.
+.TP
+\fBNO_COLOR\fR
+머리줄의 굵은 글씨를 끈다.
+.TP
+\fBLC_ALL\fR, \fBLC_MESSAGES\fR, \fBLANG\fR
+처음 값이 있는 것이 \fB\-h\fR · \fB\-\-help\fR 의 언어를 정한다 (\fBko\fR 로 시작하면 한국어).
+.SH 예
+.TP
+\fBdecaffeinate\fR
+터미널에서: 골라서 끈다.
+.TP
+\fBdecaffeinate \-i \-\-by claude\fR
+Claude 가 띄운 것 가운데서 고른다.
+.TP
+\fBdecaffeinate \-k \-\-by orphan\fR
+띄운 쪽이 이미 끝난 것을 끈다.
+.TP
+\fBdecaffeinate \-k \-\-older\-than 3h \-n\fR
+세 시간 넘게 켜져 있는 것을 본다.
+.TP
+\fBdecaffeinate \-\-all\fR
+모두 끈다.
+.SH 함께 보기
+\fBcaffeinate\fR(8), \fBpmset\fR(1), \fBpkill\fR(1), \fBfzf\fR(1)

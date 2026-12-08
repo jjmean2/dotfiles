@@ -1,0 +1,160 @@
+.\" decaffeinate(1). 명령은 ~/.jongwan/bin/decaffeinate, 이 파일은 ~/.jongwan/share/man/man1/ 에 놓인다.
+.\" 한국어판은 ../ko.UTF-8/man1/decaffeinate.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/decaffeinate/run 이 본다).
+.\" `decaffeinate --help` 는 로캘에 맞는 판을 골라 man 에 넘긴다. `man decaffeinate` 은 man 이 고른다.
+.\" 옵션을 바꾸면 명령의 짧은 사용법(usage_en, usage_ko)과 두 판을 같이 고친다.
+.TH DECAFFEINATE 1 "2026-12-08" "dotfiles" "User Commands"
+.SH NAME
+decaffeinate \- see which caffeinate processes are running, who started them, and stop them
+.SH SYNOPSIS
+.nf
+\fBdecaffeinate\fR [\fIconditions\fR] [\fB\-l\fR | \fB\-i\fR | \fB\-k\fR | \fB\-\-all\fR] [\fB\-n\fR] [\fB\-q\fR] [\fB\-\-with\-target\fR]
+\fBdecaffeinate\fR [\fB\-n\fR] [\fB\-q\fR] [\fB\-\-with\-target\fR] \fIpid\fR...
+.fi
+.PP
+\fIconditions\fR: [\fB\-\-by\fR \fIwho\fR]... [\fB\-\-tty\fR \fItty\fR] [\fB\-\-older\-than\fR \fIage\fR]
+.SH DESCRIPTION
+\fBcaffeinate\fR(8) keeps a Mac awake for as long as it runs. Copies are easy to lose track of:
+one started in a terminal that was later closed, one an agent or a script started and never stopped.
+\fBdecaffeinate\fR lists the running ones, tells who started each, and stops the ones you choose.
+.PP
+With no action, \fBdecaffeinate\fR opens a picker when standard input and standard output are a terminal,
+and prints the list otherwise. Nothing is stopped unless you pick it, name it, or ask with \fB\-k\fR or \fB\-\-all\fR.
+.PP
+Stopping sends \fBSIGTERM\fR to the \fBcaffeinate\fR process, which is enough for it to release its sleep
+assertion and exit. The command it wraps (\fBcaffeinate make build\fR) keeps running unless
+\fB\-\-with\-target\fR is given: the point is to let the Mac sleep again, not to cancel the work.
+.PP
+macOS only. Elsewhere only \fB\-h\fR and \fB\-\-help\fR work.
+.SH ACTIONS
+At most one of these. Conditions narrow every action except \fIpid\fR.
+.TP
+\fB\-l\fR, \fB\-\-list\fR
+Print a table (see \fBOUTPUT\fR). The default outside a terminal.
+.TP
+\fB\-i\fR, \fB\-\-interactive\fR
+Pick any number of them and stop those. Uses \fBfzf\fR(1) when installed (Tab marks, Ctrl\-A marks all,
+Enter stops, Esc cancels; the preview shows the full command line and the chain of parents),
+a numbered menu otherwise (numbers and ranges such as \fB1 3\-4\fR, \fBa\fR for all, an empty line cancels).
+The default in a terminal.
+.TP
+\fB\-k\fR, \fB\-\-kill\fR
+Stop every one that meets the conditions. At least one condition is required, so that a forgotten
+condition cannot stop everything.
+.TP
+\fB\-\-all\fR
+Stop every \fBcaffeinate\fR. Takes no conditions.
+.TP
+\fIpid\fR...
+Stop these. Each must be a running \fBcaffeinate\fR; if one is not, nothing is stopped.
+.SH CONDITIONS
+When several are given, all must hold.
+.TP
+\fB\-\-by\fR \fIwho\fR
+Who started it (see \fBWHO STARTED IT\fR): \fBshell\fR, \fBorphan\fR, \fBtool\fR (neither of the two),
+or the name of the parent process, such as \fBclaude\fR or \fBnode\fR, compared without regard to case.
+May be repeated; then any of the values matches.
+.TP
+\fB\-\-tty\fR \fItty\fR
+Started on this terminal, such as \fBttys003\fR or \fB/dev/ttys003\fR. \fB.\fR means the current terminal.
+.TP
+\fB\-\-older\-than\fR \fIage\fR
+Running for longer than \fIage\fR: a number with units \fBs\fR, \fBm\fR, \fBh\fR, \fBd\fR,
+which may be combined (\fB90s\fR, \fB30m\fR, \fB1h30m\fR, \fB2d\fR). A bare number is seconds.
+.SH OPTIONS
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+Show what would be stopped, and stop nothing. Only when stopping.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+When listing, print PIDs only, one per line. When stopping, print nothing; the exit status tells the result.
+.TP
+\fB\-\-with\-target\fR
+Also stop the command that \fBcaffeinate\fR wraps (its child process). A process given with
+\fBcaffeinate \-w\fR is never stopped: \fBcaffeinate\fR only watches it. Only when stopping.
+.TP
+\fB\-h\fR
+Short usage. \fB\-\-help\fR opens this manual.
+.SH WHO STARTED IT
+Only the direct parent of each \fBcaffeinate\fR is looked at:
+.TP
+\fBshell\fR
+The parent is a shell (\fBzsh\fR, \fBbash\fR, \fBfish\fR, ...): typed at a prompt, or run by a script.
+.TP
+\fBorphan\fR
+The parent has exited and \fBlaunchd\fR (pid 1) adopted it. Typical for one started with
+\fB&\fR in a terminal that was then closed, or left behind by a tool that has quit.
+.TP
+\fIname\fR
+Any other parent, by its name: \fBclaude\fR, \fBnode\fR, \fBpython3\fR, an application.
+.PP
+A shell started by a tool counts as \fBshell\fR, and a tool started from your shell shows the tool's
+name: it is the direct parent that decides. The preview in the picker shows the whole chain.
+.SH OUTPUT
+.nf
+.RS
+PID    BY           TTY      AGE    PREVENTS  TARGET
+41207  shell (zsh)  ttys003  1h12m  display   \-
+41388  shell (zsh)  ttys005  8m     idle      make build (pid 41389)
+52011  claude       ttys002  25m    idle      \-w 51990 (claude)
+60122  orphan       \-        3d4h   system    \-t 360000 (1d left)
+
+4 caffeinate: shell 2, claude 1, orphan 1
+other processes preventing sleep: coreaudiod, Slack  (pmset \-g assertions)
+.RE
+.fi
+.TP
+\fBTTY\fR
+The terminal it was started on; \fB\-\fR for none.
+.TP
+\fBPREVENTS\fR
+Its assertions: \fBdisplay\fR (\-d), \fBidle\fR (\-i, and the default with no flag),
+\fBsystem\fR (\-s), \fBdisk\fR (\-m), \fBuser\fR (\-u).
+.TP
+\fBTARGET\fR
+What it is tied to: the command it wraps with that command's pid, the process it waits for (\-w),
+and the time left (\-t). \fB\-\fR when it runs until stopped.
+.PP
+The last two lines appear only in a terminal. The last one lists the other processes that hold a sleep
+assertion, from \fBpmset \-g assertions\fR: stopping every \fBcaffeinate\fR does not let the Mac sleep
+while they do.
+.SH EXIT STATUS
+.TP
+\fB0\fR
+Listed, or stopped everything that was asked for (one that had already exited counts as stopped).
+.TP
+\fB1\fR
+Nothing matched, or one could not be stopped (another user's, for example).
+.TP
+\fB2\fR
+Usage error, or not macOS. Nothing was stopped.
+.TP
+\fB130\fR
+The picker was cancelled.
+.SH ENVIRONMENT
+.TP
+\fBDECAFFEINATE_PICKER\fR
+\fBselect\fR uses the numbered menu even when \fBfzf\fR is installed.
+.TP
+\fBNO_COLOR\fR
+Turns off the bold header.
+.TP
+\fBLC_ALL\fR, \fBLC_MESSAGES\fR, \fBLANG\fR
+The first one set decides the language of \fB\-h\fR and \fB\-\-help\fR (Korean when it starts with \fBko\fR).
+.SH EXAMPLES
+.TP
+\fBdecaffeinate\fR
+In a terminal: pick and stop.
+.TP
+\fBdecaffeinate \-i \-\-by claude\fR
+Pick among those Claude started.
+.TP
+\fBdecaffeinate \-k \-\-by orphan\fR
+Stop those whose starter has exited.
+.TP
+\fBdecaffeinate \-k \-\-older\-than 3h \-n\fR
+See which have been running for over three hours.
+.TP
+\fBdecaffeinate \-\-all\fR
+Stop them all.
+.SH SEE ALSO
+\fBcaffeinate\fR(8), \fBpmset\fR(1), \fBpkill\fR(1), \fBfzf\fR(1)

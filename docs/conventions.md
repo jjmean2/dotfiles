@@ -81,6 +81,9 @@ man 페이지와 `test/git-shelf/run` 이 있다). 다른 도구는 이것을 �
 `wtr` 는 워크트리 도구다 (`docs/wtr.md`. `test/wtr/run`). tmux-dev 의 워크트리 피커와 jw 플러그인의 handoff 가 이름으로 부르고
 `--porcelain` 출력만 읽는다 (JSON 출력은 읽는 곳이 없어 없앴다). 없으면 대신 하지 않고 멈춘다.
 
+`decaffeinate` 는 켜져 있는 `caffeinate` 를 보여 주고 골라 끄는 macOS 전용 명령이다 (`docs/decaffeinate.md`. `test/decaffeinate/run`).
+다른 OS 에도 배포되지만 `-h` · `--help` 만 되고 나머지는 알리고 멈춘다.
+
 `agent-state` 는 이 꼴이 아니다 (`docs/agent-state.md`). PATH 에 건 명령이 없고, 다른 도구가 기대는 계약은 명령이 아니라 tmux 패널
 옵션(`@agent_*`)이다: 쓰는 쪽은 Claude Code 플러그인(`claude-plugins/agent-state`. 그 `bin/agent-state` 는 훅이 부르고 Claude 세션
 안에서만 PATH 에 있다), 설치 점검은 tmux 어댑터의 하위 명령이다 (`~/.config/tmux/plugins/agent-state/agent-state.tmux status`).

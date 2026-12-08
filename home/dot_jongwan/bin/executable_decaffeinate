@@ -1,0 +1,606 @@
+#!/usr/bin/env bash
+# decaffeinate: 켜져 있는 caffeinate 를 보여 주고, 누가 띄웠는지 가리고, 골라서 끈다. 설계는 저장소의 docs/decaffeinate.md.
+#
+# 사용자 문서의 원본은 man 페이지다: ../share/man/man1/decaffeinate.1 (영어), ../share/man/ko.UTF-8/man1/decaffeinate.1 (한국어).
+# `-h` 의 짧은 사용법은 아래 usage_en · usage_ko, `--help` 는 그 man 페이지를 연다.
+# 옵션을 바꾸면 인자를 읽는 case 문, 짧은 사용법 두 벌, man 페이지 두 벌을 같이 고친다 (test/decaffeinate/run 이 맞는지 본다).
+#
+# 자료는 ps 두 번에서 온다: `ps -A -o pid=,ppid=,tty=,etime=,args=` 와 `ps -A -o pid=,ucomm=`. pgrep 은 쓰지 않는다:
+# 부모 이름, 감싼 명령(자식), -w 대상의 이름을 같은 표에서 찾는다. 두 번 부른 ps 라 줄 순서를 믿지 않고 pid 로 잇는다.
+# 끄는 것은 SIGTERM 하나다 (caffeinate 는 그것으로 잠자기 방지를 풀고 끝난다).
+# macOS 전용이다 (caffeinate, pmset). 그 밖에서는 -h · --help 만 된다.
+# bash 3.2 에서 돈다 (macOS 의 /bin/bash): 연관 배열·mapfile·${x,,} 를 쓰지 않고, 비었을 수 있는 배열은 ${a[@]+...} 로 편다.
+set -euo pipefail
+
+readonly PROG=decaffeinate TAB=$'\t' NL=$'\n'
+
+die() { printf '%s: %s\n' "$PROG" "$1" >&2; exit "${2:-2}"; }
+note() { printf '%s: %s\n' "$PROG" "$1" >&2; }
+
+# --- 도움말 ------------------------------------------------------------------------
+# 언어 → HL (en | ko): LC_ALL → LC_MESSAGES → LANG 가운데 처음 값이 있는 것이 ko 로 시작하면 한국어 (wtr 와 같은 규칙).
+HL=en
+help_lang() {
+  case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in ko|ko_*|ko.*) HL=ko ;; *) HL=en ;; esac
+}
+usage() {
+  help_lang
+  if [ "$HL" = ko ]; then usage_ko; else usage_en; fi
+}
+usage_en() {
+  cat <<'EOF'
+usage: decaffeinate [<conditions>] [-l | -i | -k | --all] [-n] [-q] [--with-target]
+       decaffeinate [-n] [-q] [--with-target] <pid>...
+
+See which caffeinate processes are running and who started them, and stop them.
+With no action it opens a picker in a terminal, and lists otherwise.
+
+actions
+    -l, --list            list them (the default outside a terminal)
+    -i, --interactive     pick several and stop them (the default in a terminal)
+    -k, --kill            stop every one that meets the conditions (needs a condition)
+    --all                 stop every caffeinate
+    <pid>...              stop these (each must be a caffeinate)
+
+conditions (all must hold; --by may repeat and then any value matches)
+    --by <who>            shell, orphan, tool, or the parent's name (claude, node, ...)
+    --tty <tty>           started on this terminal (ttys003; . is the current one)
+    --older-than <age>    running for longer than <age> (90s, 30m, 2h, 1d, 1h30m)
+
+options
+    -n, --dry-run         show what would stop; stop nothing
+    -q, --quiet           list: PIDs only. stopping: no messages
+    --with-target         also stop the command caffeinate wraps (never a -w target)
+    -h                    this usage. --help opens the manual
+EOF
+}
+usage_ko() {
+  cat <<'EOF'
+사용법: decaffeinate [<조건>] [-l | -i | -k | --all] [-n] [-q] [--with-target]
+        decaffeinate [-n] [-q] [--with-target] <pid>...
+
+켜져 있는 caffeinate 와 그것을 띄운 쪽을 보여 주고, 끈다.
+할 일을 주지 않으면 터미널에서는 고르는 화면을, 아니면 목록을 낸다.
+
+할 일
+    -l, --list            목록 (터미널이 아닐 때의 기본)
+    -i, --interactive     여러 개 골라서 끈다 (터미널에서의 기본)
+    -k, --kill            조건에 맞는 것을 모두 끈다 (조건이 하나는 있어야 한다)
+    --all                 caffeinate 를 모두 끈다
+    <pid>...              이것들을 끈다 (모두 caffeinate 여야 한다)
+
+조건 (모두 맞아야 한다. --by 는 여러 번 줄 수 있고, 그중 하나만 맞으면 된다)
+    --by <누가>           shell, orphan, tool, 또는 부모 프로세스 이름 (claude, node, ...)
+    --tty <tty>           이 터미널에서 띄운 것 (ttys003. . 은 지금 터미널)
+    --older-than <시간>   <시간> 보다 오래 켜져 있는 것 (90s, 30m, 2h, 1d, 1h30m)
+
+옵션
+    -n, --dry-run         끌 것을 보여 주기만 한다
+    -q, --quiet           목록: PID 만. 끌 때: 메시지 없이
+    --with-target         caffeinate 가 감싼 명령도 끈다 (-w 대상은 끄지 않는다)
+    -h                    이 사용법. --help 는 설명서를 연다
+EOF
+}
+# 설명서 (--help). 이 스크립트 옆의 ../share/man 에서 로캘에 맞는 판을 골라 파일로 넘긴다 (-h 와 같은 언어가 나오게).
+# 없으면(스크립트만 복사한 곳) man 의 검색에 맡기고, 그것도 없으면 짧은 사용법을 낸다.
+manual() {
+  local self=$0 dir page="" t
+  help_lang
+  if [ -L "$self" ]; then
+    t=$(readlink "$self"); case $t in /*) self=$t ;; *) self=${self%/*}/$t ;; esac
+  fi
+  dir=${self%/*}/../share/man
+  if [ "$HL" = ko ] && [ -f "$dir/ko.UTF-8/man1/decaffeinate.1" ]; then page=$dir/ko.UTF-8/man1/decaffeinate.1
+  elif [ -f "$dir/man1/decaffeinate.1" ]; then page=$dir/man1/decaffeinate.1
+  elif command -v man >/dev/null 2>&1 && man -w decaffeinate >/dev/null 2>&1; then page=decaffeinate
+  fi
+  if [ -z "$page" ] || ! command -v man >/dev/null 2>&1; then
+    note "the manual is not installed; showing the short usage"
+    usage; return 0
+  fi
+  if [ -t 1 ]; then
+    man "$page"
+  elif command -v perl >/dev/null 2>&1; then
+    # 파이프로 받을 때 굵은 글씨·밑줄의 겹쳐 쓰기(글자 \b 글자)를 지운다. 한글은 여러 바이트라 앞 글자를 UTF-8 한 글자로 본다
+    man "$page" | perl -pe 's/(?:[\x00-\x7f]|[\xc0-\xff][\x80-\xbf]+)\x08//g'
+  else
+    man "$page" | col -bx
+  fi
+}
+
+# --- 프로세스 표 -------------------------------------------------------------------
+# 모든 프로세스: P_PID P_PPID P_TTY(없으면 -) P_SEC(경과 초) P_ARGS. 이름은 따로 부른 ps 의 N_PID N_NAME (경로·로그인 셸의 - 를 뗀 것)
+P_PID=() P_PPID=() P_TTY=() P_SEC=() P_ARGS=()
+N_PID=() N_NAME=()
+
+norm_tty() {  # $1 → NT. 터미널이 없으면 - (macOS 는 ??, Linux 는 ?)
+  case $1 in ''|'?'|'??'|-) NT=- ;; /dev/*) NT=${1#/dev/} ;; *) NT=$1 ;; esac
+}
+etime_sec() {  # $1 = [[dd-]hh:]mm:ss → ES
+  local t=$1 d=0 h=0 m=0 s=0 a="" b="" c=""
+  case $t in *-*) d=${t%%-*}; t=${t#*-} ;; esac
+  IFS=: read -r a b c <<< "$t"
+  if [ -n "$c" ]; then h=$a; m=$b; s=$c; else m=${a:-0}; s=${b:-0}; fi
+  case "$d$h$m$s" in *[!0-9]*) ES=0; return 0 ;; esac
+  ES=$((10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$s))
+}
+fmt_age() {  # $1 초 → FA. 큰 단위 둘까지 (3d4h, 1h12m, 8m, 45s)
+  local s=$1 d h m
+  d=$((s / 86400)); h=$((s % 86400 / 3600)); m=$((s % 3600 / 60)); s=$((s % 60))
+  if [ "$d" -gt 0 ]; then FA=${d}d; [ "$h" -eq 0 ] || FA=$FA${h}h
+  elif [ "$h" -gt 0 ]; then FA=${h}h; [ "$m" -eq 0 ] || FA=$FA${m}m
+  elif [ "$m" -gt 0 ]; then FA=${m}m
+  else FA=${s}s
+  fi
+}
+load_table() {
+  local out pid ppid tty etime args name
+  out=$(ps -A -o pid=,ppid=,tty=,etime=,args=) || die "ps failed" 1
+  while read -r pid ppid tty etime args; do
+    [ -n "$pid" ] || continue
+    norm_tty "$tty"; etime_sec "$etime"
+    P_PID+=("$pid"); P_PPID+=("$ppid"); P_TTY+=("$NT"); P_SEC+=("$ES"); P_ARGS+=("$args")
+  done <<< "$out"
+  out=$(ps -A -o pid=,ucomm=) || die "ps failed" 1
+  while read -r pid name; do
+    [ -n "$pid" ] || continue
+    name=${name#-}; name=${name##*/}
+    N_PID+=("$pid"); N_NAME+=("$name")
+  done <<< "$out"
+}
+name_of() {  # $1 pid → NM. 없으면 1
+  local i
+  for i in "${!N_PID[@]}"; do
+    if [ "${N_PID[$i]}" = "$1" ]; then NM=${N_NAME[$i]}; return 0; fi
+  done
+  NM=""; return 1
+}
+p_index() {  # $1 pid → PI (P_* 의 인덱스). 없으면 1
+  local i
+  for i in "${!P_PID[@]}"; do
+    if [ "${P_PID[$i]}" = "$1" ]; then PI=$i; return 0; fi
+  done
+  PI=""; return 1
+}
+children_of() {  # $1 pid → CH (자식 pid 들, 공백으로)
+  local i
+  CH=""
+  for i in "${!P_PPID[@]}"; do
+    [ "${P_PPID[$i]}" != "$1" ] || CH=${CH:+$CH }${P_PID[$i]}
+  done
+}
+is_shell() {
+  case $1 in sh|bash|zsh|fish|dash|ksh|mksh|tcsh|csh|nu|xonsh|elvish|pwsh) return 0 ;; *) return 1 ;; esac
+}
+lower() { LW=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]'); }
+
+# --- caffeinate 하나하나 -----------------------------------------------------------
+# C_PID C_I(P_* 인덱스) C_BY(shell | orphan | unknown | 부모 이름) C_PARENT C_PLOW(부모 이름 소문자) C_PREV(막는 것)
+# C_TARGET(보이는 칸) C_KIDS(감싼 명령의 pid 들) C_CMD(감싼 명령)
+C_PID=() C_I=() C_BY=() C_PARENT=() C_PLOW=() C_PREV=() C_TARGET=() C_KIDS=() C_CMD=()
+
+describe() {  # $1 P 인덱스
+  local i=$1 pid=${P_PID[$1]} ppid=${P_PPID[$1]} by pname="" flags="" t="" w="" opt c val prev="" target="" cmd="" left p
+  local k n
+  local -a words=() parts=()
+  # 누가 띄웠나: 직접 부모만 본다. 부모가 끝나 launchd(1)가 받았으면 orphan
+  if [ "$ppid" = 1 ] || [ "$ppid" = 0 ]; then by=orphan
+  elif name_of "$ppid"; then
+    pname=$NM
+    if is_shell "$pname"; then by=shell; else by=$pname; fi
+  else by=unknown
+  fi
+  # 인자: caffeinate 의 getopt 는 "disumt:w:" 이고 처음 나온 옵션 아닌 말에서 멈춘다. 그 뒤가 감싼 명령이다
+  set -f
+  # shellcheck disable=SC2206  # 공백으로 나누는 것이 목적이다 (글롭은 set -f 로 끈다)
+  words=(${P_ARGS[$i]})
+  set +f
+  k=1; n=${#words[@]}
+  while [ "$k" -lt "$n" ]; do
+    case ${words[$k]} in
+      --) k=$((k + 1)); break ;;
+      -?*)
+        opt=${words[$k]#-}; k=$((k + 1))
+        while [ -n "$opt" ]; do
+          c=${opt:0:1}; opt=${opt:1}
+          case $c in
+            t|w)
+              val=$opt; opt=""
+              if [ -z "$val" ] && [ "$k" -lt "$n" ]; then val=${words[$k]}; k=$((k + 1)); fi
+              if [ "$c" = t ]; then t=$val; else w=$val; fi ;;
+            *) flags=$flags$c ;;
+          esac
+        done ;;
+      *) break ;;
+    esac
+  done
+  [ "$k" -ge "$n" ] || cmd="${words[*]:$k}"
+  # 막는 것. 단언 플래그가 없으면 caffeinate 는 idle 잠자기를 막는다
+  for p in d:display i:idle s:system m:disk u:user; do
+    case $flags in *"${p%%:*}"*) prev=${prev:+$prev, }${p#*:} ;; esac
+  done
+  [ -n "$prev" ] || prev=idle
+  # 대상: 감싼 명령(자식 pid), -w 로 기다리는 프로세스, -t 의 남은 시간
+  CH=""
+  if [ -n "$cmd" ]; then
+    children_of "$pid"
+    if [ -n "$CH" ]; then parts+=("$cmd (pid ${CH// /, })"); else parts+=("$cmd"); fi
+  fi
+  if [ -n "$w" ]; then
+    if name_of "$w"; then parts+=("-w $w ($NM)"); else parts+=("-w $w (gone)"); fi
+  fi
+  if [ -n "$t" ]; then
+    case $t in
+      *[!0-9]*) parts+=("-t $t") ;;
+      *)
+        left=$((10#$t - P_SEC[i]))
+        if [ "$left" -gt 0 ]; then fmt_age "$left"; parts+=("-t $t ($FA left)"); else parts+=("-t $t"); fi ;;
+    esac
+  fi
+  for p in ${parts[@]+"${parts[@]}"}; do target=${target:+$target, }$p; done
+  [ -n "$target" ] || target=-
+  lower "$pname"
+  C_PID+=("$pid"); C_I+=("$i"); C_BY+=("$by"); C_PARENT+=("$pname"); C_PLOW+=("$LW")
+  C_PREV+=("$prev"); C_TARGET+=("$target"); C_KIDS+=("$CH"); C_CMD+=("$cmd")
+}
+find_caffeinates() {
+  local j
+  for j in "${!N_PID[@]}"; do
+    [ "${N_NAME[$j]}" = caffeinate ] || continue
+    p_index "${N_PID[$j]}" || continue   # 두 ps 사이에 끝났다
+    describe "$PI"
+  done
+}
+c_index() {  # $1 pid → CI (C_* 의 인덱스). 없으면 1
+  local j
+  for j in ${C_PID[@]+"${!C_PID[@]}"}; do
+    if [ "${C_PID[$j]}" = "$1" ]; then CI=$j; return 0; fi
+  done
+  CI=""; return 1
+}
+by_label() {  # $1 C 인덱스 → BL
+  case ${C_BY[$1]} in
+    shell) BL="shell (${C_PARENT[$1]})" ;;
+    *) BL=${C_BY[$1]} ;;
+  esac
+}
+
+# --- 조건 --------------------------------------------------------------------------
+BYS=()          # --by 값들 (소문자). 하나라도 맞으면 된다
+TTY_F=""        # --tty
+OLDER=-1        # --older-than 초
+parse_dur() {  # $1 → DUR (초). 숫자만이면 초. 1h30m 처럼 이어 쓸 수 있다
+  local x=$1 total=0 num u
+  case $x in ''|*[!0-9smhd]*) return 1 ;; esac
+  case $x in *[smhd]*) ;; *) DUR=$((10#$x)); return 0 ;; esac
+  while [ -n "$x" ]; do
+    num=${x%%[smhd]*}
+    case $num in ''|*[!0-9]*) return 1 ;; esac
+    [ "$num" != "$x" ] || return 1          # 단위 없이 끝난 숫자 (1h30)
+    x=${x#"$num"}; u=${x:0:1}; x=${x:1}
+    case $u in
+      s) total=$((total + 10#$num)) ;;
+      m) total=$((total + 10#$num * 60)) ;;
+      h) total=$((total + 10#$num * 3600)) ;;
+      d) total=$((total + 10#$num * 86400)) ;;
+    esac
+  done
+  DUR=$total
+}
+has_filters() { [ ${#BYS[@]} -gt 0 ] || [ -n "$TTY_F" ] || [ "$OLDER" -ge 0 ]; }
+matches() {  # $1 C 인덱스
+  local j=$1 b ok
+  if [ ${#BYS[@]} -gt 0 ]; then
+    ok=0
+    for b in "${BYS[@]}"; do
+      case $b in
+        shell|orphan) if [ "${C_BY[$j]}" = "$b" ]; then ok=1; fi ;;
+        tool) case ${C_BY[$j]} in shell|orphan) ;; *) ok=1 ;; esac ;;
+        *) if [ "${C_PLOW[$j]}" = "$b" ]; then ok=1; fi ;;
+      esac
+    done
+    [ "$ok" = 1 ] || return 1
+  fi
+  if [ -n "$TTY_F" ] && [ "${P_TTY[${C_I[$j]}]}" != "$TTY_F" ]; then return 1; fi
+  if [ "$OLDER" -ge 0 ] && [ "${P_SEC[${C_I[$j]}]}" -le "$OLDER" ]; then return 1; fi
+  return 0
+}
+SEL=()   # 조건에 맞는 C 인덱스
+select_matching() {
+  local j
+  for j in ${C_PID[@]+"${!C_PID[@]}"}; do
+    if matches "$j"; then SEL+=("$j"); fi
+  done
+}
+
+# --- 출력 --------------------------------------------------------------------------
+W_PID=3 W_BY=2 W_TTY=3 W_AGE=3 W_PREV=8
+widths() {
+  local j
+  for j in ${SEL[@]+"${SEL[@]}"}; do
+    by_label "$j"; fmt_age "${P_SEC[${C_I[$j]}]}"
+    [ ${#C_PID[$j]} -le "$W_PID" ] || W_PID=${#C_PID[$j]}
+    [ ${#BL} -le "$W_BY" ] || W_BY=${#BL}
+    [ ${#P_TTY[${C_I[$j]}]} -le "$W_TTY" ] || W_TTY=${#P_TTY[${C_I[$j]}]}
+    [ ${#FA} -le "$W_AGE" ] || W_AGE=${#FA}
+    [ ${#C_PREV[$j]} -le "$W_PREV" ] || W_PREV=${#C_PREV[$j]}
+  done
+}
+header_text() {
+  printf -v HT '%-*s  %-*s  %-*s  %-*s  %-*s  %s' "$W_PID" PID "$W_BY" BY "$W_TTY" TTY "$W_AGE" AGE "$W_PREV" PREVENTS TARGET
+}
+row_text() {  # $1 C 인덱스 → RT
+  local j=$1
+  by_label "$j"; fmt_age "${P_SEC[${C_I[$j]}]}"
+  printf -v RT '%-*s  %-*s  %-*s  %-*s  %-*s  %s' "$W_PID" "${C_PID[$j]}" "$W_BY" "$BL" "$W_TTY" "${P_TTY[${C_I[$j]}]}" \
+    "$W_AGE" "$FA" "$W_PREV" "${C_PREV[$j]}" "${C_TARGET[$j]}"
+}
+# 요약 → SUM: "4 caffeinate: shell 2, claude 1, orphan 1" (조건이 있으면 "2 of 4 caffeinate match: ...")
+summary() {
+  local j k found
+  local -a labels=() counts=()
+  for j in ${SEL[@]+"${SEL[@]}"}; do
+    found=""
+    for k in ${labels[@]+"${!labels[@]}"}; do
+      if [ "${labels[$k]}" = "${C_BY[$j]}" ]; then found=$k; break; fi
+    done
+    if [ -n "$found" ]; then counts[found]=$((counts[found] + 1)); else labels+=("${C_BY[$j]}"); counts+=(1); fi
+  done
+  if [ ${#SEL[@]} -eq ${#C_PID[@]} ]; then SUM="${#SEL[@]} caffeinate"; else SUM="${#SEL[@]} of ${#C_PID[@]} caffeinate match"; fi
+  local sep=": "
+  for k in ${labels[@]+"${!labels[@]}"}; do SUM="$SUM$sep${labels[$k]} ${counts[$k]}"; sep=", "; done
+}
+# caffeinate 말고 잠자기를 막고 있는 프로세스 (pmset -g assertions 의 "pid N(이름): ... Prevent..." 줄). 없거나 모르면 빈 문자열
+other_holders() {
+  OH=""
+  command -v pmset >/dev/null 2>&1 || return 0
+  OH=$(pmset -g assertions 2>/dev/null | awk '
+    /pid [0-9]+\(/ && (/Prevent/ || /NoIdleSleep/ || /NoDisplaySleep/) {
+      if (match($0, /pid [0-9]+\([^)]*\)/)) {
+        s = substr($0, RSTART, RLENGTH); sub(/^pid [0-9]+\(/, "", s); sub(/\)$/, "", s)
+        if (s != "caffeinate" && !seen[s]++) printf "%s%s", (n++ ? ", " : ""), s
+      }
+    }') || OH=""
+}
+nothing_matches() {  # 고를 것이 없을 때의 알림
+  [ "$QUIET" = 1 ] && return 0
+  if [ ${#C_PID[@]} -eq 0 ]; then note "no caffeinate is running"
+  else note "none of the ${#C_PID[@]} caffeinate match"
+  fi
+}
+
+do_list() {
+  local j B="" R=""
+  if [ ${#SEL[@]} -eq 0 ]; then
+    nothing_matches
+    if [ "$QUIET" = 0 ] && [ -t 1 ]; then
+      other_holders; [ -z "$OH" ] || printf 'other processes preventing sleep: %s  (pmset -g assertions)\n' "$OH"
+    fi
+    exit 1
+  fi
+  if [ "$QUIET" = 1 ]; then
+    for j in "${SEL[@]}"; do printf '%s\n' "${C_PID[$j]}"; done
+    return 0
+  fi
+  if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then B=$'\033[1m'; R=$'\033[0m'; fi
+  widths; header_text
+  printf '%s%s%s\n' "$B" "$HT" "$R"
+  for j in "${SEL[@]}"; do row_text "$j"; printf '%s\n' "$RT"; done
+  if [ -t 1 ]; then
+    summary; printf '\n%s\n' "$SUM"
+    other_holders; [ -z "$OH" ] || printf 'other processes preventing sleep: %s  (pmset -g assertions)\n' "$OH"
+  fi
+}
+
+# --- 끄기 --------------------------------------------------------------------------
+DRY=0 QUIET=0 WITH_TARGET=0 FAILED=0
+say() { [ "$QUIET" = 1 ] || printf '%s\n' "$1"; }
+send_term() {  # $1 pid. 0 = 껐거나 이미 없다
+  kill -TERM "$1" 2>/dev/null && return 0
+  if ps -p "$1" -o pid= >/dev/null 2>&1; then note "cannot stop $1 (owned by another user?)"; return 1; fi
+  return 0
+}
+stop_one() {  # $1 C 인덱스
+  local j=$1 pid=${C_PID[$1]} kids=${C_KIDS[$1]} k what
+  by_label "$j"; what="$pid  $BL  ${C_PREV[$j]}"
+  if [ "$DRY" = 1 ]; then
+    say "would stop $what"
+    if [ -n "$kids" ]; then
+      if [ "$WITH_TARGET" = 1 ]; then say "  and its command: ${C_CMD[$j]} (pid ${kids// /, })"
+      else say "  its command would keep running: ${C_CMD[$j]} (pid ${kids// /, })"
+      fi
+    fi
+    return 0
+  fi
+  # 감싼 명령을 먼저 끈다. 그러면 caffeinate 는 스스로 끝나고, 아래 kill 은 "이미 없음" 이 된다
+  if [ "$WITH_TARGET" = 1 ] && [ -n "$kids" ]; then
+    for k in $kids; do send_term "$k" || FAILED=1; done
+  fi
+  if send_term "$pid"; then
+    say "stopped $what"
+    if [ -n "$kids" ]; then
+      if [ "$WITH_TARGET" = 1 ]; then say "  and its command: ${C_CMD[$j]} (pid ${kids// /, })"
+      else say "  its command keeps running: ${C_CMD[$j]} (pid ${kids// /, })"
+      fi
+    fi
+  else
+    FAILED=1
+  fi
+}
+stop_all() {  # 인자: C 인덱스들
+  local j
+  for j in "$@"; do stop_one "$j"; done
+  [ "$FAILED" = 0 ] || exit 1
+}
+
+# --- 고르기 ------------------------------------------------------------------------
+has_tty() { { : </dev/tty; } 2>/dev/null; }   # 제어 터미널이 있는가
+SELF=$0
+case $SELF in /*) ;; */*) SELF=$(cd "${SELF%/*}" && pwd)/${SELF##*/} ;; esac
+PICKED=()
+pick_fzf() {
+  local j out rc=0 line hint preview
+  hint="Tab select · Ctrl-A all · Enter stop · Esc cancel"
+  [ "$DRY" = 0 ] || hint="$hint (dry run)"
+  preview="$(printf '%q' "${BASH:-bash}") $(printf '%q' "$SELF") --__preview {1}"
+  out=$(
+    for j in "${SEL[@]}"; do row_text "$j"; printf '%s\t%s\n' "${C_PID[$j]}" "$RT"; done |
+      fzf --multi --height=50% --reverse --no-sort --delimiter="$TAB" --with-nth=2.. \
+        --prompt='stop> ' --header="$SUM  ($hint)${NL}$HT" \
+        --bind=ctrl-a:select-all --preview="$preview" --preview-window='down,6,wrap'
+  ) || rc=$?
+  [ "$rc" = 0 ] || exit 130
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    if c_index "${line%%"$TAB"*}"; then PICKED+=("$CI"); fi
+  done <<< "$out"
+}
+# fzf 가 없을 때: 번호 목록을 터미널에 그리고 "1 3-4" 처럼 받는다
+pick_menu() {
+  local j n=0 ans tok a b x
+  {
+    printf '%s\n     %s\n' "$SUM" "$HT"
+    for j in "${SEL[@]}"; do n=$((n + 1)); row_text "$j"; printf '%3d) %s\n' "$n" "$RT"; done
+    printf 'stop which? (numbers or ranges like 1 3-4, a = all, empty = cancel%s): ' "$([ "$DRY" = 0 ] || printf ', dry run')"
+  } >/dev/tty
+  ans=""
+  IFS= read -r ans </dev/tty || true
+  ans=${ans//,/ }
+  [ -n "${ans// /}" ] || exit 130
+  set -f
+  for tok in $ans; do
+    case $tok in
+      a|all) PICKED=("${SEL[@]}"); set +f; return 0 ;;
+      *[!0-9-]*|-*|*-) set +f; die "not a number on the list: $tok" ;;
+      *-*) a=${tok%-*}; b=${tok#*-} ;;
+      *) a=$tok; b=$tok ;;
+    esac
+    case "$a$b" in *[!0-9]*) set +f; die "not a number on the list: $tok" ;; esac
+    if [ "$a" -lt 1 ] || [ "$b" -gt "$n" ] || [ "$a" -gt "$b" ]; then set +f; die "not on the list: $tok"; fi
+    for ((x = a; x <= b; x++)); do PICKED+=("${SEL[$((x - 1))]}"); done
+  done
+  set +f
+}
+dedupe_picked() {
+  local j k seen
+  local -a out=()
+  for j in ${PICKED[@]+"${PICKED[@]}"}; do
+    seen=0
+    for k in ${out[@]+"${out[@]}"}; do [ "$k" != "$j" ] || seen=1; done
+    [ "$seen" = 1 ] || out+=("$j")
+  done
+  PICKED=(${out[@]+"${out[@]}"})
+}
+do_interactive() {
+  has_tty || die "no terminal to pick in; use -l to list or -k to stop by condition"
+  if [ ${#SEL[@]} -eq 0 ]; then nothing_matches; exit 1; fi
+  widths; header_text; summary
+  if [ "${DECAFFEINATE_PICKER:-}" != select ] && command -v fzf >/dev/null 2>&1; then pick_fzf; else pick_menu; fi
+  dedupe_picked
+  [ ${#PICKED[@]} -gt 0 ] || exit 130
+  stop_all "${PICKED[@]}"
+}
+
+# fzf 의 미리보기 창: 전체 명령줄, 부모 계보, 감싼 명령
+do_preview() {
+  local pid=$1 i p line steps=0
+  load_table; find_caffeinates
+  if ! c_index "$pid"; then printf 'pid %s is no longer running\n' "$pid"; return 0; fi
+  i=${C_I[$CI]}
+  printf '%s\n' "${P_ARGS[$i]}"
+  fmt_age "${P_SEC[$i]}"
+  printf 'running for %s, terminal %s\n' "$FA" "${P_TTY[$i]}"
+  line="started by:"; p=${P_PPID[$i]}
+  while [ "$steps" -lt 8 ]; do
+    if name_of "$p"; then line="$line $NM ($p)"; else line="$line ? ($p)"; fi
+    if ! [ "$p" -gt 1 ] 2>/dev/null || ! p_index "$p"; then break; fi
+    p=${P_PPID[$PI]}; line="$line <-"; steps=$((steps + 1))
+  done
+  printf '%s\n' "$line"
+  [ "${C_BY[$CI]}" != orphan ] || printf 'whoever started it has exited\n'
+  [ -z "${C_KIDS[$CI]}" ] || printf 'its command keeps running when stopped (unless --with-target): %s\n' "${C_CMD[$CI]}"
+}
+
+# --- 시작 --------------------------------------------------------------------------
+need_macos() {
+  [ "$(uname -s)" = Darwin ] || die "needs macOS (caffeinate and pmset)"
+}
+main() {
+  local action="" v
+  local -a pids=() ex=()
+  set_action() {
+    [ -z "$action" ] || [ "$action" = "$1" ] || die "choose one of -l, -i, -k and --all"
+    action=$1
+  }
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -l|--list) set_action list ;;
+      -i|--interactive) set_action interactive ;;
+      -k|--kill) set_action kill ;;
+      --all) set_action all ;;
+      --by|--tty|--older-than)
+        [ $# -ge 2 ] || die "$1 needs a value"
+        v=$2; set -- "$1=$v" "${@:3}"; continue ;;
+      --by=*)
+        v=${1#--by=}; [ -n "$v" ] || die "--by needs a value (shell, orphan, tool or a process name)"
+        lower "$v"; BYS+=("$LW") ;;
+      --tty=*)
+        v=${1#--tty=}
+        if [ "$v" = . ]; then v=$(tty 2>/dev/null) || die "--tty .: not in a terminal"; fi
+        norm_tty "$v"; [ "$NT" != - ] || die "--tty needs a terminal name like ttys003"
+        TTY_F=$NT ;;
+      --older-than=*)
+        parse_dur "${1#--older-than=}" || die "--older-than: not a duration: ${1#--older-than=} (like 90s, 30m, 2h, 1d, 1h30m)"
+        OLDER=$DUR ;;
+      -n|--dry-run) DRY=1 ;;
+      -q|--quiet) QUIET=1 ;;
+      --with-target) WITH_TARGET=1 ;;
+      -h) usage; exit 0 ;;
+      --help) manual; exit 0 ;;
+      --__preview) need_macos; do_preview "${2:-}"; exit 0 ;;
+      --) shift; pids+=("$@"); break ;;
+      --*) die "unknown option '$1' (see $PROG -h)" ;;
+      -[!-]?*)   # 묶은 짧은 옵션 (-kn)
+        v=${1#-}; ex=()
+        while [ -n "$v" ]; do ex+=("-${v:0:1}"); v=${v:1}; done
+        shift; set -- "${ex[@]}" "$@"; continue ;;
+      -*) die "unknown option '$1' (see $PROG -h)" ;;
+      *[!0-9]*) die "not a pid: '$1' (see $PROG -h)" ;;
+      *) pids+=("$1") ;;
+    esac
+    shift
+  done
+
+  if [ ${#pids[@]} -gt 0 ]; then
+    if [ -n "$action" ] || has_filters; then die "PIDs cannot be combined with -l, -i, -k, --all or conditions"; fi
+    action=pids
+  fi
+  if [ "$action" = all ] && has_filters; then die "--all stops every caffeinate and takes no conditions; use -k to stop by condition"; fi
+  if [ "$action" = kill ] && ! has_filters; then die "-k needs a condition (--by, --tty, --older-than); --all stops every caffeinate"; fi
+  if [ -z "$action" ]; then
+    if [ -t 0 ] && [ -t 1 ]; then action=interactive; else action=list; fi
+  fi
+  if [ "$action" = list ] && { [ "$DRY" = 1 ] || [ "$WITH_TARGET" = 1 ]; }; then
+    die "-n and --with-target only apply when stopping"
+  fi
+
+  need_macos
+  load_table; find_caffeinates
+  case $action in
+    list) select_matching; do_list ;;
+    interactive) select_matching; do_interactive ;;
+    kill|all)
+      select_matching
+      if [ ${#SEL[@]} -eq 0 ]; then nothing_matches; exit 1; fi
+      stop_all "${SEL[@]}" ;;
+    pids)
+      local p
+      for p in "${pids[@]}"; do
+        c_index "$p" || die "not a running caffeinate: $p (nothing stopped)"
+        PICKED+=("$CI")
+      done
+      dedupe_picked; stop_all "${PICKED[@]}" ;;
+  esac
+}
+
+main "$@"
