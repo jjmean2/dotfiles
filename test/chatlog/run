@@ -235,6 +235,39 @@ printf 'not a db' >"$T/junk.db"
 c ls --db "$T/junk.db"
 if [ $RC != 0 ] && case $ERR in *"not a chatlog database"*) true ;; *) false ;; esac; then ok "chatlog DB 가 아니면 알린다"; else no "junk" "$RC $ERR"; fi
 
+# --- 원본을 바로 읽기 (DB 없이) -----------------------------------------------------
+SRC=(--claude "$T/claude" --cursor "$T/cursor/User")
+c ls --porcelain "${SRC[@]}"
+if [ $RC = 0 ] && [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 4 ] && has "커서 리팩터링" && has bbbb2222; then ok "ls --claude --cursor: 원본에서 네 세션"; else no "direct ls" "$OUT$ERR"; fi
+ls1=$OUT; c ls --porcelain "${SRC[@]}"
+if [ "$(printf '%s\n' "$ls1" | cut -f1,3)" = "$(printf '%s\n' "$OUT" | cut -f1,3)" ]; then ok "원본이 그대로면 세션 번호도 같다"; else no "번호" "$ls1 vs $OUT"; fi
+c search --porcelain --claude "$T/claude" 아카이브 rsync
+if [ $RC = 0 ] && has "아카이브 모드" && ! has 커서; then ok "search --claude: 준 소스만 원본에서"; else no "direct search" "$OUT$ERR"; fi
+c search --porcelain "${SRC[@]}" ab
+if [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 2 ]; then ok "원본 search: 짧은 낱말"; else no "direct 짧은" "$OUT"; fi
+c search "${SRC[@]}" -s kiwi
+if has "커서 리팩터링" && has "(2)"; then ok "원본 search -s (Cursor)"; else no "direct -s" "$OUT"; fi
+c search "${SRC[@]}" --fts 'rsync NOT 알려줘'
+if has "아카이브" && ! has "알려줘"; then ok "원본 search --fts 는 메모리에 색인을 만든다"; else no "direct fts" "$OUT$ERR"; fi
+c search "${SRC[@]}" 없는말xyz
+if [ $RC = 1 ]; then ok "원본 search: 없으면 종료 코드 1"; else no "direct 없음 rc=$RC"; fi
+c show "${SRC[@]}" aaaa
+if has "> rsync 옵션을 알려줘" && has "⏺ Bash(man rsync | head)"; then ok "show --claude <id 앞부분>"; else no "direct show" "$OUT$ERR"; fi
+c show "${SRC[@]}" comp-1
+if has "세 함수로 나눴습니다"; then ok "show: 원본 Cursor 세션"; else no "direct show cursor" "$OUT$ERR"; fi
+n=$(printf '%s\n' "$ls1" | grep comp-1 | cut -f1)
+c show "${SRC[@]}" "$n"
+if has "커서 리팩터링"; then ok "show: 원본 ls 의 번호로"; else no "direct show 번호" "$OUT$ERR"; fi
+c info "${SRC[@]}"
+if has "source     claude $T/claude" && has "cursor     2 sessions" && ! has database; then ok "info: 원본 소스"; else no "direct info" "$OUT"; fi
+OUT=$(python3 "$C" ls --direct --porcelain 2>&1)
+if case $OUT in *aaaa1111*) true ;; *) false ;; esac; then ok "--direct 는 기본 위치를 읽는다"; else no "--direct" "$OUT"; fi
+c ls --direct --db "$DB"
+if [ $RC = 2 ] && case $ERR in *"one or the other"*) true ;; *) false ;; esac; then ok "--db 와 --direct 는 함께 줄 수 없다"; else no "--db+--direct" "$RC $ERR"; fi
+before=$(ls -R "$T" | wc -l)
+c search --direct rsync
+if [ "$(ls -R "$T" | wc -l)" = "$before" ] && [ ! -e "$HOME/.local/share/chatlog/chatlog.db.direct" ]; then ok "원본 모드는 파일을 남기지 않는다"; else no "남은 파일"; fi
+
 # --- 사용법과 man 페이지 -------------------------------------------------------------
 # build_parser 의 긴 옵션과 짧은 옵션이 짧은 사용법 두 벌과 man 페이지 두 벌에 모두 있는가
 opts=$(grep -oE 'add_argument\("(-[a-z]|--[a-z-]+)"' "$C" | sed 's/.*("//; s/"$//' | sort -u)
