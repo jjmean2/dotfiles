@@ -183,6 +183,7 @@ tmux new -s test      # 상태바와 prefix G (lazygit floating pane) 확인
 | [`docs/agent-state.md`](docs/agent-state.md) | 코딩 에이전트의 진행 상태(작업 중·대기·끝남)를 기록하고 tmux 탭·터미널 알림으로 보이게 하는 구조와 계약 |
 | [`docs/resurrect-restore.md`](docs/resurrect-restore.md) | tmux 배치를 복원할 때 에이전트 대화와 정해 둔 프로세스를 다시 띄우는 방식 (resurrect 위에 얹은 것) |
 | [`docs/wtr.md`](docs/wtr.md) | 워크트리 도구 `wtr` 의 설계: 찾기·만들기·정리 명령, 출력 형식(사람용·porcelain), 브랜치 보관 `git-shelf` |
+| [`docs/decaffeinate.md`](docs/decaffeinate.md) | 켜져 있는 `caffeinate` 를 누가 띄웠는지 가려 보여 주고 골라 끄는 `decaffeinate` 의 설계 (macOS) |
 | [`docs/tmux-dev/`](docs/tmux-dev/README.md) | tmux-dev 사용 가이드 (세션 = 프로젝트, 윈도우 = 워크트리, 패널 = 역할. `prefix S`, `prefix W`). 설계 결정의 기록은 [`docs/tmux-dev/design/`](docs/tmux-dev/design/) |
 
 ## 자주 쓰는 명령
