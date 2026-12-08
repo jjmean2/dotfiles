@@ -56,6 +56,10 @@ end
 --              그 위로 포커스를 옮긴다.
 --   <leader>fE (전역) 같은 "가기" 를 cwd 기준으로.
 --              이미 열려 있으면 기준 디렉터리와 상관없이 그 explorer 로 간다.
+--   <leader>fv (전역) 현재 파일을 explorer 에서 보여 준다 (Snacks.explorer.reveal). 파일이 explorer cwd 밖이면
+--              cwd 를 둘의 공통 조상으로 올린다. 닫혀 있으면 nvim cwd 로 열고 같은 일을 한다.
+--              이미 열려 있으면 포커스는 편집 창에 남는다 (<leader>fe·fE 는 explorer 로 옮긴다).
+--              <leader>fr 은 LazyVim 의 Recent 라 v(iew) 를 쓴다.
 --   l          (explorer 목록) 열되 포커스는 explorer 에 남긴다. snacks 기본은 열고 편집 창으로 간다.
 --   o          (explorer 목록) 열고 편집 창으로 간다 (snacks 기본 l).
 --   O          (explorer 목록) 시스템 앱으로 열기 (snacks 기본 o).
@@ -212,6 +216,7 @@ return {
     { "<leader>E", function() Snacks.explorer() end, desc = "Explorer Snacks (cwd)" },
     { "<leader>fe", function() focus_explorer(LazyVim.root()) end, desc = "Focus Explorer (root dir)" },
     { "<leader>fE", function() focus_explorer() end, desc = "Focus Explorer (cwd)" },
+    { "<leader>fv", function() Snacks.explorer.reveal() end, desc = "Reveal File in Explorer" },
     -- stylua: ignore end
     { "<leader>sF", pick_filetype, desc = "Filetype (set for buffer)" },
   },
