@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# 명령을 직접 입력해 실행한다. tmux.conf 의 prefix y 메뉴 r 이 floating pane 을 새로 띄워 이 스크립트를 돌린다.
+#
+#   run> 프롬프트에 명령을 치고 Enter → 사용자 셸($SHELL -i)로 실행 → 끝나면 [exit n] 을 보이고 아무 키에 닫힌다.
+#   빈 줄·Ctrl-D·Ctrl-C(입력 중)는 그냥 닫는다.
+#   입력은 bash readline 이라 ↑↓ 로 이전 명령을, Tab 으로 파일 이름을 채운다. 기록은 아래 $hist 에 남는다.
+#
+# 왜 tmux 의 command-prompt(상태줄 입력)가 아닌가: 입력을 템플릿(%%, %%%)으로 tmux 명령에 끼워 넣어야 하는데, 그러면 입력이
+#   tmux 문법으로 다시 읽힌다. %% 는 따옴표·$VAR 이 tmux 에서 먼저 풀리고, %%% 는 $ 를 \$ 로 바꿔 넣는데 tmux 가 그 \ 를
+#   지우지 않아 echo $HOME 이 echo \$HOME 이 된다 (tmux 3.4 에서 확인). 패널 안에서 받으면 tmux 를 거치지 않는다.
+# 왜 $SHELL -i: 셸 rc 의 alias·함수(zshrc 등)를 그대로 쓰게. 실행 중 Ctrl-C 는 그 명령만 끊고 결과 화면은 남긴다.
+set -u
+
+hist=${XDG_STATE_HOME:-$HOME/.local/state}/tmux/float-run-history
+mkdir -p "${hist%/*}"
+HISTFILE=$hist
+HISTSIZE=1000
+history -r "$hist"
+
+IFS= read -e -r -p 'run> ' cmd || exit 0
+[[ -n ${cmd//[[:space:]]/} ]] || exit 0
+history -s "$cmd"
+history -w "$hist"
+
+# 핸들러를 두면 Ctrl-C 가 자식(명령)에게만 가고 이 스크립트는 남는다. '' (무시) 로 두면 자식도 무시를 물려받아 끊을 수 없다.
+trap : INT
+"${SHELL:-/bin/sh}" -ic "$cmd"
+status=$?
+trap - INT
+
+printf '\n\033[2m[exit %d] 아무 키나 누르면 닫는다\033[0m' "$status"
+read -rsn1
