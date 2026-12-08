@@ -8,10 +8,10 @@ chatlog \- keep Claude Code and Cursor conversations in one SQLite file, search 
 .SH SYNOPSIS
 .nf
 \fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-no\-raw\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-q\fR]
-\fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR]
-\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-s\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
-\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-thinking\fR] [\fB\-\-no\-tools\fR] [\fB\-\-full\fR] [\fB\-\-meta\fR] [\fB\-\-sidechain\fR] [\fB\-\-raw\fR] [\fB\-\-no\-pager\fR] [\fIsession\fR]
-\fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR]
+\fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR]
+\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-s\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
+\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fB\-\-thinking\fR] [\fB\-\-no\-tools\fR] [\fB\-\-full\fR] [\fB\-\-meta\fR] [\fB\-\-sidechain\fR] [\fB\-\-raw\fR] [\fB\-\-no\-pager\fR] [\fIsession\fR]
+\fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...]
 .fi
 .PP
 \fIfilters\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR] [\fB\-\-project\fR \fItext\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-\-since\fR \fIdate\fR] [\fB\-\-until\fR \fIdate\fR]
@@ -59,11 +59,32 @@ Uses \fB$CHATLOG_PAGER\fR, \fB$PAGER\fR or \fBless\fR when the output is a termi
 \fBinfo\fR
 Print the database's path and size, its full\-text tokenizer, and for each agent the number of sessions and
 messages and the span of time they cover, and the hosts they were imported on.
+.SH READING THE ORIGINAL FILES
+\fBls\fR, \fBsearch\fR, \fBshow\fR and \fBinfo\fR normally read the database that \fBimport\fR fills.
+With \fB\-\-direct\fR, or with \fB\-\-claude\fR or \fB\-\-cursor\fR, they read the agents' own files instead,
+on the spot, into a database held in memory, and store nothing. This needs no \fBimport\fR and always shows
+the current state, but each run reads the files again, and a session the agent has already deleted is gone.
+.PP
+Session numbers in this mode come from the order the files are read in, so they stay the same from run to
+run while the files do; the start of the session id is the steadier way to name one. \fBshow\fR with a session
+id reads only the matching Claude Code file. \fBsearch\fR skips Claude Code files that do not contain every
+word before parsing them. Without a full\-text index, \fBsearch\fR uses substring matching; with \fB\-\-fts\fR
+the index is built in memory first.
+.PP
+\fB\-\-db\fR cannot be combined with these options.
 .SH OPTIONS
 .SS Every command
 .TP
 \fB\-\-db\fR \fIfile\fR
 The database. Defaults to \fB$CHATLOG_DB\fR, else \fI~/.local/share/chatlog/chatlog.db\fR.
+.SS ls, search, show and info
+.TP
+\fB\-\-direct\fR
+Read the original files at their default places instead of the database (see \fBREADING THE ORIGINAL FILES\fR).
+.TP
+\fB\-\-claude\fR \fIdir\fR, \fB\-\-cursor\fR \fIdir\fR
+Read these original files instead of the database, as \fBimport\fR does; implies \fB\-\-direct\fR, and only
+what is given is read. May be given more than once.
 .TP
 \fB\-\-color\fR \fIwhen\fR
 \fBauto\fR (the default: color on a terminal unless \fBNO_COLOR\fR is set), \fBalways\fR or \fBnever\fR.
@@ -211,6 +232,8 @@ chatlog search rsync 옵션
 chatlog search \-s \-\-since 2026\-11\-01 migration
 chatlog search \-\-fts \(aqdocker NOT compose\(aq
 chatlog show 42
+chatlog search \-\-direct rsync               # no import; the original files
+chatlog show \-\-claude ~/.claude/projects 3fa7e2fe
 chatlog show                           # pick with fzf
 sqlite3 ~/.local/share/chatlog/chatlog.db \(aqselect agent, count(*) from sessions group by 1\(aq
 .fi

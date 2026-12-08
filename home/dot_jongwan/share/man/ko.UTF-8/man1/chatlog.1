@@ -6,10 +6,10 @@ chatlog \- Claude Code 와 Cursor 의 대화를 SQLite 파일 하나에 모아 �
 .SH 사용법
 .nf
 \fBchatlog import\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-\-claude\fR \fI디렉터리\fR]... [\fB\-\-cursor\fR \fI디렉터리\fR]... [\fB\-\-force\fR] [\fB\-\-no\-raw\fR] [\fB\-\-host\fR \fI이름\fR] [\fB\-q\fR]
-\fBchatlog ls\fR [\fB\-\-db\fR \fI파일\fR] [\fI조건\fR] [\fB\-n\fR \fI개수\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR]
-\fBchatlog search\fR [\fB\-\-db\fR \fI파일\fR] [\fI조건\fR] [\fB\-\-role\fR \fI역할\fR] [\fB\-\-thinking\fR] [\fB\-s\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fI개수\fR] [\fB\-\-porcelain\fR] \fI낱말\fR...
-\fBchatlog show\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-\-thinking\fR] [\fB\-\-no\-tools\fR] [\fB\-\-full\fR] [\fB\-\-meta\fR] [\fB\-\-sidechain\fR] [\fB\-\-raw\fR] [\fB\-\-no\-pager\fR] [\fI세션\fR]
-\fBchatlog info\fR [\fB\-\-db\fR \fI파일\fR]
+\fBchatlog ls\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fI조건\fR] [\fB\-n\fR \fI개수\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR]
+\fBchatlog search\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fI조건\fR] [\fB\-\-role\fR \fI역할\fR] [\fB\-\-thinking\fR] [\fB\-s\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fI개수\fR] [\fB\-\-porcelain\fR] \fI낱말\fR...
+\fBchatlog show\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fB\-\-thinking\fR] [\fB\-\-no\-tools\fR] [\fB\-\-full\fR] [\fB\-\-meta\fR] [\fB\-\-sidechain\fR] [\fB\-\-raw\fR] [\fB\-\-no\-pager\fR] [\fI세션\fR]
+\fBchatlog info\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...]
 .fi
 .PP
 \fI조건\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR] [\fB\-\-project\fR \fI글자\fR] [\fB\-\-host\fR \fI이름\fR] [\fB\-\-since\fR \fI날짜\fR] [\fB\-\-until\fR \fI날짜\fR]
@@ -49,11 +49,30 @@ DB 는 WAL 없이 쓰는 보통의 SQLite 파일이라 파일만 복사하면 �
 .TP
 \fBinfo\fR
 DB 의 경로와 크기, 전문 검색 토크나이저, 에이전트별 세션·메시지 수와 기간, 가져온 호스트를 낸다.
+.SH 원본 파일을 바로 읽기
+\fBls\fR, \fBsearch\fR, \fBshow\fR, \fBinfo\fR 는 보통 \fBimport\fR 가 채운 DB 를 읽는다. \fB\-\-direct\fR 나
+\fB\-\-claude\fR · \fB\-\-cursor\fR 를 주면 대신 에이전트의 원본 파일을 그 자리에서 메모리 안의 DB 로 읽고, 아무것도
+저장하지 않는다. \fBimport\fR 가 필요 없고 늘 지금 상태를 보지만, 실행마다 파일을 다시 읽고, 에이전트가 이미 지운
+세션은 없다.
+.PP
+이때 세션 번호는 파일을 읽는 순서에서 나오므로 파일이 그대로면 실행마다 같다. 세션 id 의 앞부분이 더 안정된
+이름이다. 세션 id 를 준 \fBshow\fR 는 맞는 Claude Code 파일 하나만 읽는다. \fBsearch\fR 는 낱말을 모두 담지 않은
+Claude Code 파일을 파싱하기 전에 건너뛴다. 전문 검색 색인 없이 부분 문자열로 찾고, \fB\-\-fts\fR 이면 먼저 메모리에
+색인을 만든다.
+.PP
+\fB\-\-db\fR 와 함께 줄 수 없다.
 .SH 옵션
 .SS 모든 명령
 .TP
 \fB\-\-db\fR \fI파일\fR
 DB. 기본은 \fB$CHATLOG_DB\fR, 없으면 \fI~/.local/share/chatlog/chatlog.db\fR.
+.SS ls, search, show, info
+.TP
+\fB\-\-direct\fR
+DB 대신 기본 위치의 원본 파일을 읽는다 (\fB원본 파일을 바로 읽기\fR 절).
+.TP
+\fB\-\-claude\fR \fI디렉터리\fR, \fB\-\-cursor\fR \fI디렉터리\fR
+DB 대신 이 원본 파일을 \fBimport\fR 처럼 읽는다. \fB\-\-direct\fR 를 겸하고, 준 것만 읽는다. 여러 번 줄 수 있다.
 .TP
 \fB\-\-color\fR \fI언제\fR
 \fBauto\fR (기본: 터미널이고 \fBNO_COLOR\fR 가 없으면 색), \fBalways\fR, \fBnever\fR.
@@ -195,6 +214,8 @@ chatlog search rsync 옵션
 chatlog search \-s \-\-since 2026\-11\-01 migration
 chatlog search \-\-fts \(aqdocker NOT compose\(aq
 chatlog show 42
+chatlog search \-\-direct rsync               # import 없이 원본에서
+chatlog show \-\-claude ~/.claude/projects 3fa7e2fe
 chatlog show                           # fzf 로 고른다
 sqlite3 ~/.local/share/chatlog/chatlog.db \(aqselect agent, count(*) from sessions group by 1\(aq
 .fi
