@@ -8,7 +8,7 @@ chatlog \- Claude Code, Cursor, Cursor CLI 의 대화를 SQLite 파일 하나에
 \fBchatlog import\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-\-claude\fR \fI디렉터리\fR]... [\fB\-\-cursor\fR \fI디렉터리\fR]... [\fB\-\-cursor\-cli\fR \fI디렉터리\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
 \fBchatlog ls\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...] [\fI조건\fR] [\fB\-n\fR \fI개수\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fI낱말\fR...]
 \fBchatlog search\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...] [\fI조건\fR] [\fI메시지 조건\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-n\fR \fI개수\fR] [\fB\-\-porcelain\fR] \fI낱말\fR...
-\fBchatlog show\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fB\-\-from\fR \fIseq\fR] [\fB\-\-to\fR \fIseq\fR] [\fB\-\-around\fR \fIseq\fR [\fB\-C\fR \fIn\fR]] [\fB\-\-seq\fR] [\fI세션\fR]
+\fBchatlog show\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fB\-\-from\fR \fIseq\fR] [\fB\-\-to\fR \fIseq\fR] [\fB\-\-around\fR \fIseq\fR [\fB\-C\fR \fIn\fR]] [\fB\-\-seq\fR] [\fB\-\-markdown\fR \fI언제\fR] [\fI세션\fR]
 \fBchatlog info\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...]
 \fBchatlog rm\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fI세션\fR...]
 \fBchatlog backup\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-\-to\fR \fI디렉터리\fR] [\fB\-\-keep\fR \fIn\fR] [\fB\-q\fR]
@@ -277,6 +277,12 @@ DB 가 있으면 소스를 읽기 전에 \fBbackup\fR 처럼 백업한다. 옛 D
 .TP
 \fB\-\-no\-pager\fR
 페이저 없이 표준 출력으로 낸다.
+.TP
+\fB\-\-markdown\fR \fI언제\fR
+에이전트 답의 마크다운을 그린다. 표는 상자 선으로 그리고 화면에 맞게 칸 안에서 줄을 바꾼다.
+제목·굵게·기울임·인라인 코드·링크는 표지를 지우고 글자 모양으로, 목록은 점으로, 코드 블록은 쓰인 그대로 둔다.
+\fBauto\fR (기본) 는 터미널이면 그리고, 파이프나 파일로 나가면 쓰인 그대로 둔다. \fBalways\fR, \fBnever\fR.
+색이 없으면 표·목록 점·가로줄만 그리고 다른 표지는 남긴다. 너비는 터미널의 것 (\fBCOLUMNS\fR).
 .TP
 \fB\-\-history\fR
 보관소가 세션에 남긴 옛 버전을 오래된 것부터 번호를 붙여 낸다.

@@ -303,6 +303,60 @@ if [ "$(printf '%s\n' "$OUT" | grep -c '^--$')" = 1 ]; then ok "search -C: 떨�
 c search --db "$DB" -l -C 1 rsync
 if [ $RC = 2 ]; then ok "search -l 은 -A·-B·-C·-w 와 함께 못 준다"; else no "-l -C rc=$RC"; fi
 
+# --- show --markdown ----------------------------------------------------------------
+c show --db "$DB" --markdown always --color always aaaa
+if has $'\033[36mrsync -a\033[0m 는 아카이브'; then ok "show --markdown always: 인라인 코드를 글자 모양으로"; else no "md 인라인" "$OUT"; fi
+c show --db "$DB" --color always aaaa
+if has '`rsync -a` 는 아카이브'; then ok "show --markdown auto: 파이프면 쓰인 그대로"; else no "md auto" "$OUT"; fi
+c show --db "$DB" --markdown never --color always aaaa
+if has '`rsync -a` 는 아카이브'; then ok "show --markdown never"; else no "md never" "$OUT"; fi
+c show --db "$DB" --markdown always --color never aaaa
+if has '`rsync -a` 는 아카이브'; then ok "show --markdown: 색이 없으면 표지를 남긴다"; else no "md 색 없음" "$OUT"; fi
+MDOUT=$(python3 -B - "$C" <<'PY'
+import importlib.machinery, importlib.util, sys
+ld = importlib.machinery.SourceFileLoader("chatlog", sys.argv[1])
+spec = importlib.util.spec_from_loader("chatlog", ld)
+cl = importlib.util.module_from_spec(spec)
+ld.exec_module(cl)
+plain = lambda s: cl.ANSI_RE.sub("", s)
+on, off = cl.Style(True), cl.Style(False)
+md = "# 제목\n\n| 이름 | 값 |\n|:--|--:|\n| **한글** | 1 |\n| b | 22 |\n\n- 하나\n- [x] 끝\n\n```sh\n**그대로**\n```\n\n---"
+print("== wide"); print(plain(cl.md_render(md, on, 80)))
+print("== narrow"); print(plain(cl.md_render("| a | b |\n|---|---|\n| 가나다라마바사 | x |", on, 14)))
+print("== off"); print(cl.md_render(md, off, 80))
+PY
+)
+want_wide='== wide
+제목
+
+┌──────┬────┐
+│ 이름 │ 값 │
+├──────┼────┤
+│ 한글 │  1 │
+│ b    │ 22 │
+└──────┴────┘
+
+• 하나
+• ☑ 끝
+
+```sh
+**그대로**
+```
+
+────────────────────────────────────────────────────────────────────────────────'
+case $MDOUT in "$want_wide"*) ok "md: 표(한글 너비·정렬)·제목·목록·코드 블록·가로줄" ;; *) no "md 넓게" "$MDOUT" ;; esac
+want_narrow='== narrow
+┌────────┬───┐
+│ a      │ b │
+├────────┼───┤
+│ 가나다 │ x │
+│ 라마바 │   │
+│ 사     │   │
+└────────┴───┘'
+case $MDOUT in *"$want_narrow"*) ok "md: 좁으면 넓은 칸부터 줄여 칸 안에서 줄을 바꾼다"; ;; *) no "md 좁게" "$MDOUT" ;; esac
+case $MDOUT in *"== off
+# 제목"*"│ 이름     │ 값 │"*"│ **한글** │"*) ok "md: 색이 없으면 표는 그리고 표지는 남긴다" ;; *) no "md off" "$MDOUT" ;; esac
+
 # --- 기본 DB 위치, info, 옮기기 ------------------------------------------------------
 CHATLOG_DB=$T/env.db python3 "$C" import --claude "$T/claude" -q
 if [ -f "$T/env.db" ]; then ok "CHATLOG_DB 를 따른다"; else no "CHATLOG_DB"; fi
