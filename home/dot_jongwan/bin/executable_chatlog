@@ -2285,7 +2285,8 @@ def shquote(s: str) -> str:
 
 
 def session_versions(db: DB, sid: int):
-    return db.con.execute("SELECT * FROM session_versions WHERE session_id=? ORDER BY id", (sid,)).fetchall()
+    # 보관한 때 순 (merge 로 더한 옛 버전은 id 가 늦어도 그때의 자리에 선다)
+    return db.con.execute("SELECT * FROM session_versions WHERE session_id=? ORDER BY archived_at, id", (sid,)).fetchall()
 
 
 def cmd_show(a):
@@ -2434,6 +2435,158 @@ def cmd_backup(a):
     return 0
 
 
+# --- 하위 명령: merge -------------------------------------------------------------------
+# 다른 보관소 (백업, 다른 맥의 보관소) 를 --db 의 보관소에 합친다. 세션은 (에이전트, 세션 id) 로 맞추고 (#번호는 DB 마다
+# 다르다), 지우지 않고 더하기만 한다:
+#   대상에 없는 세션      → 옛 버전까지 가져온다
+#   같거나 대상이 더 나중 → 그대로 (원본의 메시지가 대상의 앞부분)
+#   원본이 더 나중        → 원본의 메시지로 바꾼다 (대상의 메시지가 원본의 앞부분이라 잃는 것이 없다)
+#   갈라짐                → 대상을 지금 판으로 두고 원본을 옛 버전으로 더한다 (import 가 고쳐진 대화를 볼 때처럼)
+#   원본의 옛 버전        → 내용이 같은 것이 대상에 없을 때만 더한다
+# 원본 정보 (source_path · source_sig · source_missing_at · imported_at) 는 대상의 것을 남긴다. 다음 import 가 이 맥의
+# 원본과 맞출 때 쓰는 값이라서다.
+
+SESSION_COPY = ("host, project_path, title, started_at, ended_at, git_branch, model, message_count, source_path, "
+                "source_sig, imported_at, source_missing_at")
+SESSION_LOOK = ("host", "project_path", "title", "started_at", "ended_at", "git_branch", "model")
+
+
+def msgs_digest(rows) -> str:
+    return hashlib.sha256(jdump([list(msg_key(m)) for m in rows]).encode()).hexdigest()
+
+
+def is_prefix(short, long) -> bool:
+    return len(short) <= len(long) and all(msg_key(a) == msg_key(b) for a, b in zip(short, long))
+
+
+def open_merge_source(path: str, tmpdir: str) -> DB:
+    """원본 DB 를 임시 사본으로 연다: 원본은 읽기만 하고, 옛 스키마면 사본을 지금 스키마로 올린다."""
+    path = os.path.expanduser(path)
+    if not os.path.isfile(path):
+        die("no database at %s" % path)
+    try:
+        src = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(os.path.abspath(path)), uri=True, timeout=30)
+        kind = src.execute("SELECT value FROM meta WHERE key='kind'").fetchone()
+        ver = src.execute("SELECT value FROM meta WHERE key='schema_version'").fetchone()
+    except sqlite3.DatabaseError as e:
+        die("%s is not a chatlog database (%s)" % (path, e), 1)
+    if kind and kind[0] == "cache":
+        die("%s is a cache of original files; merge an archive or a backup of one" % path)
+    if not ver:
+        die("%s is not a chatlog database" % path, 1)
+    if int(ver[0]) > SCHEMA_VERSION:
+        die("%s was written by a newer chatlog (schema %s, this one knows %d)" % (path, ver[0], SCHEMA_VERSION))
+    dst = os.path.join(tmpdir, "src-%d.db" % len(os.listdir(tmpdir)))
+    try:
+        src.execute("VACUUM INTO ?", (dst,))
+        src.close()
+    except sqlite3.DatabaseError as e:
+        die("could not read %s (%s)" % (path, e), 1)
+    return DB(dst, create=False)
+
+
+def merge_into(db: DB, src: DB, now: str) -> list:
+    """src 의 세션을 db 에 합친다 (트랜잭션은 부르는 쪽이 연다). 돌려주는 값은
+    [새 세션, 늘어난 세션, 옛 버전으로 더한 세션, 더한 옛 버전, 그대로인 세션] 의 수."""
+    c = db.con
+    tot = [0, 0, 0, 0, 0]
+    for s in src.con.execute("SELECT * FROM sessions ORDER BY started_at, id").fetchall():
+        smsgs = src.con.execute("SELECT * FROM messages WHERE session_id=? ORDER BY seq", (s["id"],)).fetchall()
+        svers = src.con.execute("SELECT * FROM session_versions WHERE session_id=? ORDER BY id", (s["id"],)).fetchall()
+        row = c.execute("SELECT * FROM sessions WHERE agent=? AND session_key=?", (s["agent"], s["session_key"])).fetchone()
+        if row is None:
+            sid = c.execute("INSERT INTO sessions(agent, session_key, %s) VALUES(?,?,%s)"
+                            % (SESSION_COPY, ",".join("?" * 12)),
+                            [s["agent"], s["session_key"]] + [s[k.strip()] for k in SESSION_COPY.split(",")]).lastrowid
+            put_messages(c, "messages", "session_id", sid, smsgs)
+            seen = {msgs_digest(smsgs)}
+            tot[0] += 1
+        else:
+            sid = row["id"]
+            tmsgs = c.execute("SELECT * FROM messages WHERE session_id=? ORDER BY seq", (sid,)).fetchall()
+            seen = {msgs_digest(tmsgs)}
+            for v in c.execute("SELECT id FROM session_versions WHERE session_id=?", (sid,)).fetchall():
+                seen.add(msgs_digest(c.execute("SELECT * FROM archived_messages WHERE version_id=? ORDER BY seq",
+                                               (v["id"],)).fetchall()))
+            if is_prefix(smsgs, tmsgs):
+                tot[4] += 1
+            elif is_prefix(tmsgs, smsgs) and msgs_digest(smsgs) not in seen:
+                # 원본의 판이 더 길다. 대상이 그 판을 옛 버전으로 이미 가졌으면 대상에서 뒤를 잘라 낸 것 (Cursor 의
+                # 되돌리기) 이라 그대로 둔다. 그 옛 버전이 없으면 이어진 것인지 잘린 것인지 가릴 수 없어 더 긴 쪽을 둔다
+                c.execute("DELETE FROM messages WHERE session_id=?", (sid,))
+                put_messages(c, "messages", "session_id", sid, smsgs)
+                c.execute("UPDATE sessions SET %s, message_count=? WHERE id=?" % ", ".join("%s=?" % k for k in SESSION_LOOK),
+                          [s[k] for k in SESSION_LOOK] + [len(smsgs), sid])
+                seen.add(msgs_digest(smsgs))
+                tot[1] += 1
+            else:
+                d = msgs_digest(smsgs)
+                if d not in seen:
+                    add_version(c, sid, s["imported_at"] or now, s["source_sig"], s, smsgs)
+                    seen.add(d)
+                    tot[2] += 1
+                else:
+                    tot[4] += 1
+        for v in svers:
+            vm = src.con.execute("SELECT * FROM archived_messages WHERE version_id=? ORDER BY seq", (v["id"],)).fetchall()
+            d = msgs_digest(vm)
+            if d in seen:
+                continue
+            add_version(c, sid, v["archived_at"], v["source_sig"], v, vm)
+            seen.add(d)
+            tot[3] += 1
+    return tot
+
+
+def put_messages(c, table: str, col: str, owner: int, rows):
+    c.executemany("INSERT INTO %s(%s, %s) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)" % (table, col, MSG_COLS),
+                  [(owner, i) + tuple(m[k.strip()] for k in MSG_COLS.split(",")[1:]) for i, m in enumerate(rows)])
+
+
+def add_version(c, sid: int, archived_at, sig, meta, rows):
+    vid = c.execute("INSERT INTO session_versions(session_id, archived_at, source_sig, title, started_at, ended_at, "
+                    "message_count) VALUES(?,?,?,?,?,?,?)",
+                    (sid, archived_at, sig, meta["title"], meta["started_at"], meta["ended_at"], len(rows))).lastrowid
+    put_messages(c, "archived_messages", "version_id", vid, rows)
+
+
+def cmd_merge(a):
+    if not a.sources:
+        die("give the databases to merge in")
+    target = os.path.abspath(a.db)
+    for p in a.sources:
+        q = os.path.abspath(os.path.expanduser(p))
+        if q == target or (os.path.exists(q) and os.path.exists(target) and os.path.samefile(q, target)):
+            die("%s is the database being merged into" % p)
+    tmpdir = tempfile.mkdtemp(prefix="chatlog-merge.")
+    try:
+        srcs = [(p, open_merge_source(p, tmpdir)) for p in a.sources]
+        path = a.db
+        if a.dry_run:
+            # 대상의 사본에 합쳐 보고 센다 (대상은 건드리지 않는다)
+            path = os.path.join(tmpdir, "target.db")
+            if os.path.exists(a.db):
+                src = sqlite3.connect("file:%s?mode=ro" % urllib.parse.quote(target), uri=True, timeout=30)
+                src.execute("VACUUM INTO ?", (path,))
+                src.close()
+        elif os.path.exists(a.db):
+            # 오래된 백업은 지우지 않는다 (keep 0): 합치는 파일이 바로 그 backups/ 에 있을 수 있다
+            make_backup(a.db, None, 0, a.quiet)
+        db = DB(path, create=True)
+        now = to_iso(dt.datetime.now().timestamp())
+        for p, src in srcs:
+            with db.con:
+                n = merge_into(db, src, now)
+            src.close()
+            if not a.quiet or a.dry_run:
+                note("%s%s: %d new, %d extended, %d diverged and kept as an old version, %d old versions added, "
+                     "%d unchanged → %s" % ("would merge " if a.dry_run else "", p, n[0], n[1], n[2], n[3], n[4], a.db))
+        db.close()
+        return 0
+    finally:
+        shutil.rmtree(tmpdir, ignore_errors=True)
+
+
 # --- 하위 명령: rm ----------------------------------------------------------------------
 
 
@@ -2523,6 +2676,7 @@ USAGE_EN = """usage: chatlog import [--db <file>] [--claude <dir>]... [--cursor 
        chatlog info   [<target>]
        chatlog rm     [--db <file>] [-y] [--dry-run] [--gone] [<session>...]
        chatlog backup [--db <file>] [--to <dir>] [--keep <n>] [-q]
+       chatlog merge  [--db <file>] [--dry-run] [-q] <archive>...
 
 Keep Claude Code, Cursor and Cursor CLI conversations in one SQLite file (the archive), search them, and read one back
 the way the agent's CLI shows it. Original files are only ever read.
@@ -2538,6 +2692,8 @@ commands
     rm         remove sessions from the archive (asks first; -y does not; --gone: whose original is gone)
     backup     copy the archive safely to <dir>/<name>-YYYYMMDD-HHMMSS.db (default <archive dir>/backups),
                keeping the latest <n> (default 10; 0 keeps all)
+    merge      add other archives (backups, another Mac's) into --db, which is created if missing;
+               only adds: sessions it lacks, longer ones, other versions as old versions (backs up first)
 
 target (ls, search, show, info)
     --db <file>                 an archive (default $CHATLOG_DB, else ~/.local/share/chatlog/chatlog.db)
@@ -2590,6 +2746,7 @@ USAGE_KO = """사용법: chatlog import [--db <파일>] [--claude <디렉터리>
         chatlog info   [<대상>]
         chatlog rm     [--db <파일>] [-y] [--dry-run] [--gone] [<세션>...]
         chatlog backup [--db <파일>] [--to <디렉터리>] [--keep <n>] [-q]
+        chatlog merge  [--db <파일>] [--dry-run] [-q] <보관소>...
 
 Claude Code, Cursor, Cursor CLI 의 대화를 SQLite 파일 하나(보관소)에 모아 두고, 찾고, 에이전트 CLI 처럼 그려 본다.
 원본 파일은 읽기만 한다.
@@ -2605,6 +2762,8 @@ Claude Code, Cursor, Cursor CLI 의 대화를 SQLite 파일 하나(보관소)에
     rm         보관소에서 세션을 지운다 (먼저 묻는다. -y 는 묻지 않는다. --gone: 원본이 사라진 것)
     backup     보관소를 <디렉터리>/<이름>-YYYYMMDD-HHMMSS.db 로 안전하게 복사하고 (기본 <보관소 디렉터리>/backups)
                최근 <n> 개만 남긴다 (기본 10, 0 이면 모두)
+    merge      다른 보관소(백업, 다른 맥의 것)를 --db 에 합친다. 없으면 새로 만든다. 더하기만 한다:
+               없는 세션, 더 긴 세션, 다른 판은 옛 버전으로 (먼저 백업한다)
 
 대상 (ls, search, show, info)
     --db <파일>                 보관소 (기본 $CHATLOG_DB, 없으면 ~/.local/share/chatlog/chatlog.db)
@@ -2734,6 +2893,11 @@ def build_parser():
     s.add_argument("--keep", type=int, default=BACKUP_KEEP, metavar="N")
     s.add_argument("-q", "--quiet", action="store_true")
 
+    s = sub.add_parser("merge", add_help=False, parents=[common])
+    s.add_argument("--dry-run", action="store_true")
+    s.add_argument("-q", "--quiet", action="store_true")
+    s.add_argument("sources", nargs="*")
+
     s = sub.add_parser("ls", add_help=False, parents=[common, filt, target])
     s.add_argument("-n", "--limit", type=int, default=0)
     s.add_argument("-r", "--reverse", action="store_true")
@@ -2798,6 +2962,7 @@ def main(argv=None):
     a.db_given = a.db is not None
     a.db = os.path.expanduser(a.db) if a.db else default_db()
     fn = {"import": cmd_import, "ls": cmd_ls, "search": cmd_search, "show": cmd_show, "rm": cmd_rm, "backup": cmd_backup,
+          "merge": cmd_merge,
           "info": cmd_info}[a.cmd]
     try:
         return fn(a)
