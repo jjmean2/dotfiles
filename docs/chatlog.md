@@ -4,7 +4,7 @@ Claude Code, Cursor (앱), Cursor CLI 의 대화 기록을 SQLite 파일 하나�
 명령 하나 (macOS 기준, Linux 에서도 돈다). 명령은 `home/dot_jongwan/bin/executable_chatlog` → `~/.jongwan/bin/chatlog`.
 
 2026-12-08 에 설계하고 구현했고, 2026-12-09 에 보관소·캐시 구조로 다듬고 Cursor CLI 를 더했다. 이 문서가 설계의 명세다. 사용법의 원본은 man 페이지다
-(`home/dot_jongwan/share/man/man1/chatlog.1`, 한국어판 `…/ko.UTF-8/man1/chatlog.1`). 테스트는 `test/chatlog/run`.
+(`home/dot_jongwan/share/man/man1/chatlog.1`, 한국어판 `…/ko.UTF-8/man1/chatlog.1`). 테스트는 `test/chatlog/run`. 쓰임새별 사용 예는 [chatlog-how-to.md](chatlog-how-to.md).
 
 ## 왜 만드나
 
