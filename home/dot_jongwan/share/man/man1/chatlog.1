@@ -14,6 +14,8 @@ chatlog \- keep Claude Code, Cursor and Cursor CLI conversations in one SQLite f
 \fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...]
 \fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
 \fBchatlog backup\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-to\fR \fIdir\fR] [\fB\-\-keep\fR \fIn\fR] [\fB\-q\fR]
+.br
+\fBchatlog merge\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-dry\-run\fR] [\fB\-q\fR] \fIarchive\fR...
 .fi
 .PP
 \fIfilters\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR|\fBcursor\-cli\fR] [\fB\-\-project\fR \fItext\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-\-since\fR \fIdate\fR] [\fB\-\-until\fR \fIdate\fR] [\fB\-\-gone\fR] [\fB\-\-session\fR \fIsession\fR]... [\fB\-\-exclude\fR \fIsession\fR]...
@@ -89,6 +91,23 @@ that removed sessions left behind. Then only the latest \fIn\fR backups of this 
 \fIdir\fR; other files there are not touched. The database is not upgraded or otherwise changed.
 A cache is refused. To restore, read a backup with \fB\-\-db\fR, or copy it over the database while nothing is using it.
 A sync folder (Dropbox, iCloud Drive) is a good \fIdir\fR: it then only ever sees finished files.
+Copying a backup over the database restores it as it was; to keep what was imported since, \fBmerge\fR it in.
+.TP
+\fBmerge\fR
+Add each \fIarchive\fR (a backup, or another Mac's archive) into the database given by \fB\-\-db\fR, which is
+created if it does not exist; so two archives can also be merged into a new file. Sessions are matched by agent and
+session id (the numbers differ between databases), and nothing is removed:
+a session the database lacks comes in with its old versions; one that is the same, or a beginning of what the
+database has, is left alone; one that the database has only the beginning of replaces it (nothing is lost),
+unless the database already keeps it as an old version (the conversation was cut back, as a Cursor checkpoint does);
+one that differs otherwise (edited or rewound) is added as an old version, and the database keeps its own as
+the current one, as \fBimport\fR does with a changed source. Old versions are added unless the same messages
+are already there, so merging twice adds nothing. The source fields (where the session was read from, and
+whether that is gone) stay the database's, since \fBimport\fR on this Mac uses them.
+The \fIarchive\fR is only read; an old layout is upgraded in a temporary copy. A cache is refused.
+The database is backed up first, as \fBbackup\fR does, but no older backup is removed (the \fIarchive\fR
+may be one of them). Merged old versions take their place by when they were kept. Prints, for each \fIarchive\fR, how many sessions
+were new, extended, diverged and kept as an old version, unchanged, and how many old versions were added.
 .TP
 \fBinfo\fR
 Print the archive's path and size (or the original files and their cache), the full\-text tokenizer, and for each agent the number of sessions and
@@ -150,7 +169,7 @@ archive. Before each command the cache is brought up to date: only sessions whos
 and Cursor's data is not read at all while its files are unchanged. Unlike the archive, the cache follows the
 files exactly: a session that changed is replaced without keeping an old version, and one that is gone is
 removed. The original files are only read; the cache is the only thing written. A cache that has not been used
-for 30 days is removed, and one that cannot be read is rebuilt. \fBimport\fR, \fBrm\fR and \fBbackup\fR refuse a
+for 30 days is removed, and one that cannot be read is rebuilt. \fBimport\fR, \fBrm\fR, \fBbackup\fR and \fBmerge\fR refuse a
 cache; \fBshow\fR notes which files a session came from.
 .PP
 Session numbers stay the same while a session stays in the cache. \fB\-\-db\fR cannot be combined with these
@@ -206,6 +225,13 @@ Where the backups go. Default: \fIbackups\fR next to the database.
 .TP
 \fB\-\-keep\fR \fIn\fR
 Keep the latest \fIn\fR backups of this database in \fIdir\fR and remove older ones (default 10; \fB0\fR keeps all).
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print nothing unless something goes wrong.
+.SS merge
+.TP
+\fB\-\-dry\-run\fR
+Merge into a temporary copy of the database and print the counts; the database is not changed or backed up.
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print nothing unless something goes wrong.
@@ -378,7 +404,7 @@ Success. For \fBsearch\fR, at least one match.
 \fB1\fR
 \fBsearch\fR found nothing; \fBshow\fR found no such session, old version or \fB\-\-around\fR message, or more
 than one session; \fB\-\-session\fR named no session or more than one;
-\fBrm\fR was answered no; the file is not a \fBchatlog\fR database; \fBbackup\fR failed (nothing is kept).
+\fBrm\fR was answered no; the file is not a \fBchatlog\fR database; \fBbackup\fR failed (nothing is kept); an \fIarchive\fR to merge is not a \fBchatlog\fR database.
 .TP
 \fB2\fR
 Bad usage, or no database at the given path.
@@ -416,6 +442,8 @@ chatlog show \-\-history 42; chatlog show \-\-old 1 42
 chatlog ls \-\-gone; chatlog rm \-\-gone
 chatlog backup \-\-to ~/Dropbox/chatlog\-backups \-\-keep 30
 chatlog import \-q \-\-backup                 # e.g. daily from cron
+chatlog merge \-\-dry\-run ~/Dropbox/chatlog\-backups/chatlog\-20261201\-090000.db
+chatlog merge \-\-db both.db mac\-mini.db macbook.db
 chatlog search \-\-live rsync                 # no import; the original files now
 chatlog ls \-\-claude /Volumes/backup/.claude/projects migration
 chatlog show \-\-claude ~/.claude/projects 3fa7e2fe

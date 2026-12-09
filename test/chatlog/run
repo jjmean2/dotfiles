@@ -606,6 +606,106 @@ c import --db "$T/fresh.db" --claude "$T/claude" --backup
 if [ "$(ls "$T/backups" | grep -c '^fresh-')" = 1 ] && case $ERR in *"backed up"*"unchanged"*) true ;; *) false ;; esac
 then ok "import --backup: 바꾸기 전에 DB 옆 backups/ 로 백업한다"; else no "import --backup" "$(ls "$T/backups" 2>&1) $ERR"; fi
 
+# --- merge: 다른 보관소를 합치기 ------------------------------------------------------
+# 시험 DB 를 바꾸는 작은 도구: 세션의 마지막 메시지 지우기, 메시지 글 고치기
+mtool() { python3 - "$@" <<'PY'
+import sqlite3, sys
+db, op, key = sys.argv[1:4]
+c = sqlite3.connect(db)
+sid = c.execute("select id from sessions where session_key=?", (key,)).fetchone()[0]
+if op == "drop-last":
+    c.execute("delete from messages where session_id=? and seq=(select max(seq) from messages where session_id=?)", (sid, sid))
+elif op == "edit":
+    c.execute("update messages set text=text||' (고침)' where session_id=? and seq=0", (sid,))
+c.commit()
+PY
+}
+mcount() { python3 -c "import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);print(*[c.execute(q).fetchone()[0] for q in ('select count(*) from sessions','select count(*) from session_versions','select count(*) from messages')])" "$1"; }
+MA=$T/merge-a.db; MB=$T/merge-b.db
+python3 "$C" import --db "$MA" --claude "$T/claude" -q
+cp "$MA" "$MB"
+c merge --db "$MA" "$MB"
+if [ $RC = 0 ] && case $ERR in *"0 new, 0 extended, 0 diverged"*"2 unchanged"*) true ;; *) false ;; esac
+then ok "merge: 같은 보관소는 그대로"; else no "merge 같음" "$RC $ERR"; fi
+if [ "$(ls "$T/backups" | grep -c '^merge-a-')" = 1 ]; then ok "merge: 합치기 전에 대상을 백업한다"; else no "merge 백업" "$(ls "$T/backups")"; fi
+python3 "$C" rm --db "$MA" -y bbbb2222 2>/dev/null
+c merge --db "$MA" "$MB" -q
+c search --db "$MA" --porcelain ab
+if [ -z "$ERR" ] && [ "$(lines)" = 2 ]; then ok "merge: 대상에 없는 세션을 가져오고 검색 색인에도 넣는다, -q"; else no "merge 새 세션" "$OUT $ERR"; fi
+mtool "$MA" drop-last aaaa1111-0000
+c merge --db "$MA" "$MB"
+if case $ERR in *"0 new, 1 extended"*) true ;; *) false ;; esac && [ "$(mcount "$MA")" = "$(mcount "$MB")" ]
+then ok "merge: 원본이 더 나중이면 (대상이 앞부분) 원본으로 바꾼다"; else no "merge 늘어남" "$ERR $(mcount "$MA") / $(mcount "$MB")"; fi
+cp "$MA" "$T/merge-short.db"; mtool "$T/merge-short.db" drop-last aaaa1111-0000
+c merge --db "$MA" "$T/merge-short.db"
+if case $ERR in *"0 extended, 0 diverged"*"2 unchanged"*) true ;; *) false ;; esac; then ok "merge: 대상이 더 나중이면 그대로"; else no "merge 짧은 원본" "$ERR"; fi
+mtool "$MB" edit aaaa1111-0000
+c merge --db "$MA" "$MB"
+c2=$ERR
+c show --db "$MA" --history aaaa1111
+if case $c2 in *"1 diverged and kept as an old version"*) true ;; *) false ;; esac && [ "$(lines)" = 1 ]
+then ok "merge: 갈라지면 대상을 두고 원본을 옛 버전으로 더한다"; else no "merge 갈라짐" "$c2 / $OUT"; fi
+c show --db "$MA" --no-pager aaaa1111
+if has "rsync 옵션을 알려줘" && ! has "(고침)"; then ok "merge: 갈라질 때 지금 판은 대상의 것"; else no "merge 지금 판" "$OUT"; fi
+before=$(mcount "$MA")
+c merge --db "$MA" "$MB"
+if case $ERR in *"0 new, 0 extended, 0 diverged and kept as an old version, 0 old versions added"*) true ;; *) false ;; esac && [ "$(mcount "$MA")" = "$before" ]
+then ok "merge: 거듭 합쳐도 더하는 것이 없다"; else no "merge 거듭" "$ERR"; fi
+c merge --db "$MB" "$MA"
+c2=$ERR
+c show --db "$MB" --history aaaa1111
+if case $c2 in *"1 diverged"*) true ;; *) false ;; esac && [ "$(lines)" = 1 ]; then ok "merge: 반대로 합쳐도 두 판이 다 남는다"; else no "merge 반대" "$c2 / $OUT"; fi
+c merge --db "$T/merge-new.db" "$MA" "$T/merge-short.db"
+if [ $RC = 0 ] && [ "$(mcount "$T/merge-new.db")" = "$(mcount "$MA")" ]; then ok "merge: 없는 대상은 새로 만들어 여러 DB 를 합친다"; else no "merge 새 대상" "$ERR $(mcount "$T/merge-new.db") / $(mcount "$MA")"; fi
+sum=$(cksum < "$MA")
+c merge --db "$MA" --dry-run "$T/merge-short.db" "$MB"
+if [ $RC = 0 ] && [ "$(cksum < "$MA")" = "$sum" ] && case $ERR in *"would merge"*) true ;; *) false ;; esac
+then ok "merge --dry-run: 세기만 하고 대상을 바꾸지 않는다"; else no "merge dry-run" "$ERR"; fi
+c merge --db "$MA" "$MA"
+if [ $RC = 2 ]; then ok "merge: 대상을 자신에 합치지 않는다"; else no "merge 자신 rc=$RC" "$ERR"; fi
+c merge --db "$MA" "$T/cache/x.db"
+if [ $RC = 2 ]; then ok "merge: 없는 원본은 오류"; else no "merge 없음 rc=$RC"; fi
+c merge --db "$MA"
+if [ $RC = 2 ]; then ok "merge: 원본이 없으면 오류"; else no "merge 빈 rc=$RC"; fi
+V1=$T/merge-v1.db
+python3 "$C" import --db "$V1" --claude "$T/claude" -q
+python3 - "$V1" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+for t, col in (("messages", "uuid"), ("messages", "parent_uuid"), ("sessions", "source_missing_at")):
+    c.execute("ALTER TABLE %s DROP COLUMN %s" % (t, col))
+c.execute("DROP TABLE archived_messages"); c.execute("DROP TABLE session_versions")
+c.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
+c.commit()
+PY
+c merge --db "$T/merge-fromv1.db" "$V1"
+v=$(python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute(\"select value from meta where key='schema_version'\").fetchone()[0])" "$V1")
+if [ $RC = 0 ] && [ "$v" = 1 ] && [ "$(mcount "$T/merge-fromv1.db" | cut -d' ' -f1)" = 2 ]
+then ok "merge: 옛 스키마 원본은 사본을 올려 읽고 원본은 그대로 둔다"; else no "merge v1" "$RC $ERR v=$v"; fi
+c merge --db "$MA" "$cache"
+if [ $RC = 2 ] && case $ERR in *cache*) true ;; *) false ;; esac; then ok "merge: 캐시는 받지 않는다"; else no "merge cache" "$RC $ERR"; fi
+
+for i in 1 2 3 4 5 6 7 8 9; do cp "$MB" "$T/backups/merge-a-2020010$i-000000.db"; done
+cp "$MB" "$T/backups/merge-a-20200110-000000.db"
+c merge --db "$MA" "$T/backups/merge-a-20200101-000000.db" -q
+if [ -f "$T/backups/merge-a-20200101-000000.db" ] && [ "$(ls "$T/backups" | grep -c '^merge-a-2020')" = 10 ]
+then ok "merge: 합치기 전 백업은 오래된 백업을 지우지 않는다"; else no "merge 백업 정리" "$(ls "$T/backups")"; fi
+TR=$T/trunc; mkdir -p "$TR"; cp -R "$T/claude/." "$TR/"
+python3 "$C" import --db "$T/trunc-a.db" --claude "$TR" -q
+cp "$T/trunc-a.db" "$T/trunc-b.db"
+f=$TR/-Users-me-dev-app/aaaa1111-0000.jsonl
+head -n 5 "$f" > "$f.tmp" && /bin/mv -f "$f.tmp" "$f"
+python3 "$C" import --db "$T/trunc-a.db" --claude "$TR" -q
+c merge --db "$T/trunc-a.db" "$T/trunc-b.db"
+c2=$ERR
+c show --db "$T/trunc-a.db" --no-pager aaaa1111
+if ! has "아카이브 모드다" && case $c2 in *"0 extended"*) true ;; *) false ;; esac
+then ok "merge: 대상이 옛 버전으로 가진 긴 판은 되살리지 않는다 (잘라 낸 대화)"; else no "merge 잘림" "$c2 / $OUT"; fi
+c merge --db "$MA" "$T/junk.db"
+if [ $RC = 1 ]; then ok "merge: chatlog DB 가 아닌 원본은 오류"; else no "merge junk rc=$RC" "$ERR"; fi
+c merge --db "$T/merge-none.db" --dry-run "$MB"
+if [ $RC = 0 ] && [ ! -e "$T/merge-none.db" ] && case $ERR in *"would merge"*"2 new"*) true ;; *) false ;; esac
+then ok "merge --dry-run: 없는 대상은 만들지 않는다"; else no "merge dry-run 새 대상" "$RC $ERR"; fi
 # --- 옛 스키마(v1) DB 를 올리기 -------------------------------------------------------
 O=$T/old.db
 python3 "$C" import --db "$O" --claude "$T/claude" -q

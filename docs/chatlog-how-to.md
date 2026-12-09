@@ -21,6 +21,8 @@
 - [백업해 둔 기록·외장 디스크의 기록 보기](#백업해-둔-기록외장-디스크의-기록-보기)
 - [지워지기 전에 남기기: 정기 실행](#지워지기-전에-남기기-정기-실행)
 - [보관소를 백업하고 되살리기](#보관소를-백업하고-되살리기)
+  - [되살리기](#되살리기)
+  - [두 보관소 합치기](#두-보관소-합치기)
 - [여러 맥의 기록을 한 곳에서 보기 (chatlog-mirror)](#여러-맥의-기록을-한-곳에서-보기-chatlog-mirror)
 - [보관소를 다른 컴퓨터로 옮기기](#보관소를-다른-컴퓨터로-옮기기)
 - [Cursor 에서 고치거나 되돌린 대화의 옛 모습 보기](#cursor-에서-고치거나-되돌린-대화의-옛-모습-보기)
@@ -334,8 +336,69 @@ chatlog: backed up /Users/me/.local/share/chatlog/chatlog.db → /Users/me/.loca
 
 - import 가 도는 중이어도 깨지지 않은 사본이 나온다 (`cp` 는 그렇지 않다).
 - 보관소 파일 자체를 Dropbox · iCloud Drive 에 두지 말고, 백업을 `--to` 로 거기에 둔다.
-- 되살리기: 백업을 바로 읽거나 (`chatlog ls --db ~/Dropbox/chatlog-backups/chatlog-20261209-134934.db`), 아무것도 보관소를
-  쓰지 않을 때 보관소 자리에 복사한다.
+
+### 되살리기
+
+백업은 그 자체로 보관소다. 되살리지 않고 바로 읽어도 된다.
+
+```sh
+chatlog ls --db ~/Dropbox/chatlog-backups/chatlog-20261209-134934.db
+```
+
+**백업에만 있는 것을 지금 보관소에 되찾기**: `merge` 로 합친다. 지금 보관소에서 아무것도 지우지 않고, 백업에만 있는 세션과
+다른 판을 더한다 (아래 [두 보관소 합치기](#두-보관소-합치기)).
+
+```sh
+chatlog merge --dry-run ~/Dropbox/chatlog-backups/chatlog-20261201-090000.db   # 무엇을 더할지 세기만
+chatlog merge ~/Dropbox/chatlog-backups/chatlog-20261201-090000.db
+```
+
+```
+chatlog: backed up /Users/me/.local/share/chatlog/chatlog.db → /Users/me/.local/share/chatlog/backups/chatlog-20261210-003730.db (0.1 MB)
+chatlog: /Users/me/Dropbox/chatlog-backups/chatlog-20261201-090000.db: 1 new, 0 extended, 0 diverged and kept as an old version, 0 old versions added, 1 unchanged → /Users/me/.local/share/chatlog/chatlog.db
+```
+
+**보관소를 백업한 때로 통째로 되돌리기** (보관소 파일이 망가졌을 때): 보관소 자리에 복사한다.
+
+1. 그동안 `import` 가 돌지 않게 한다 (정기 실행을 걸어 두었으면 그 시간을 피한다).
+2. 보관소 옆에 `chatlog.db-journal` 이 있으면 치운다. 쓰다가 끊긴 흔적인데, 남아 있으면 SQLite 가 새로 복사한 파일에
+   옛 파일의 되돌리기를 덮어써 망가뜨린다.
+3. 지금 보관소는 덮어쓰지 말고 옆으로 옮겨 둔다.
+
+```sh
+mv ~/.local/share/chatlog/chatlog.db ~/.local/share/chatlog/chatlog.db.old
+cp ~/Dropbox/chatlog-backups/chatlog-20261209-134934.db ~/.local/share/chatlog/chatlog.db
+chatlog import      # 백업 뒤의 대화 가운데 원본이 남은 것을 다시 넣는다
+```
+
+옛 파일에서 건질 것이 있으면 `chatlog merge ~/.local/share/chatlog/chatlog.db.old` 로 합친다.
+
+### 두 보관소 합치기
+
+`merge` 는 다른 보관소를 `--db` 의 보관소 (기본: 이 맥의 보관소) 에 합친다. 대상이 없으면 새로 만든다.
+
+```sh
+chatlog merge /Volumes/usb/chatlog.db                          # 옛 맥의 보관소를 이 맥의 것에
+chatlog merge --db both.db mac-mini.db macbook.db             # 두 보관소를 새 파일 하나로
+```
+
+세션은 에이전트와 세션 id 로 맞춘다. `#번호` 는 보관소마다 따로라, 합친 뒤에는 번호가 달라질 수 있다. 지우는 일은 없다.
+
+| 합칠 보관소의 세션 | 하는 일 |
+|---|---|
+| 대상에 없다 | 옛 버전까지 가져온다 |
+| 같거나, 대상의 것의 앞부분이다 | 그대로 둔다 |
+| 대상의 것이 그 앞부분이다 (그 뒤로 이어졌다) | 그것으로 바꾼다. 잃는 것이 없다. 다만 대상이 그 판을 옛 버전으로 가졌으면 (Cursor 체크포인트처럼 잘라 낸 대화) 그대로 둔다 |
+| 그 밖에 다르다 (고쳐지거나 되감겼다) | 옛 버전으로 더하고, 지금 판은 대상의 것을 둔다 |
+| 옛 버전 | 같은 메시지가 대상에 없을 때만 더한다 |
+
+- 거듭 합쳐도 더하는 것이 없다. 어느 쪽이 나중 판이어도 결과가 같다 (갈라진 경우 지금 판만 대상의 것).
+- 합칠 보관소는 읽기만 한다. 옛 모양이면 임시 사본을 올려 읽는다.
+- 합치기 전에 대상을 `backups/` 로 백업한다. 이때는 오래된 백업을 지우지 않는다 (합칠 파일이 거기 있을 수 있다). 쌓이면 `chatlog backup --keep <n>` 으로 정리한다.
+  `--dry-run` 은 백업도 바꾸기도 하지 않고 수만 센다.
+- 잘라 낸 대화를 가리는 것은 대상에 그 옛 버전이 있을 때뿐이다. 잘라 낸 뒤에 새로 만든 보관소에 그 전 백업을 합치면 긴 판이 지금 판이 된다.
+- 디스크: 합칠 보관소마다 임시 사본을 하나씩, 대상의 백업을 하나 만든다 (`--dry-run` 은 대상의 사본). 250MB 보관소면 잠깐 500MB 쯤 더 쓴다.
+- 세션을 어디서 읽었는지와 원본이 사라졌는지는 대상의 것을 남긴다. 이 맥의 `import` 가 원본과 맞출 때 쓰는 값이다.
 
 ## 여러 맥의 기록을 한 곳에서 보기 (chatlog-mirror)
 
@@ -388,7 +451,8 @@ cp /Volumes/usb/chatlog.db ~/.local/share/chatlog/chatlog.db       # 새 맥에�
 chatlog import                                                     # 새 맥의 기록을 이어서 넣는다
 ```
 
-옮기지 않고 그 파일을 바로 읽어도 된다: `chatlog ls --db /Volumes/usb/chatlog.db`. 두 보관소를 합치는 명령은 없다.
+옮기지 않고 그 파일을 바로 읽어도 된다: `chatlog ls --db /Volumes/usb/chatlog.db`. 새 맥에 이미 보관소가 있으면 복사하지 말고
+합친다: `chatlog merge /Volumes/usb/chatlog.db` ([두 보관소 합치기](#두-보관소-합치기)).
 
 ## Cursor 에서 고치거나 되돌린 대화의 옛 모습 보기
 
