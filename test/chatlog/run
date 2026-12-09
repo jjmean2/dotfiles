@@ -385,6 +385,37 @@ if [ "$n" = "0 0 0" ]; then ok "rm 은 메시지와 보관 버전도 지운다";
 c search --db "$V" --porcelain 세 함수로
 if [ $RC = 1 ]; then ok "지운 세션은 검색 색인에서도 빠진다"; else no "rm fts" "$OUT"; fi
 
+# --- 백업 -----------------------------------------------------------------------------
+c backup --db "$DB"
+bk=$OUT
+case $bk in "$T/backups/a-"????????-??????.db) okname=1 ;; *) okname=0 ;; esac
+if [ $RC = 0 ] && [ "$okname" = 1 ] && [ -f "$bk" ] && case $ERR in *"backed up"*) true ;; *) false ;; esac
+then ok "backup: DB 옆 backups/ 에 이름-시각.db 를 만들고 경로를 낸다"; else no "backup" "$RC $OUT $ERR"; fi
+c search --db "$bk" --porcelain kiwi
+if [ $RC = 0 ]; then ok "백업은 --db 로 바로 읽힌다"; else no "백업 읽기" "$OUT$ERR"; fi
+c backup --db "$DB" -q
+if [ $RC = 0 ] && [ -z "$OUT$ERR" ] && [ "$(ls "$T/backups" | wc -l | tr -d ' ')" = 2 ]; then ok "같은 초의 백업도 따로 남는다, -q 는 조용하다"; else no "backup -q" "$OUT $ERR $(ls "$T/backups")"; fi
+touch "$T/backups/a-20200101-000000.db" "$T/backups/other-20200101-000000.db" "$T/backups/a-notes.txt"
+c backup --db "$DB" --keep 2
+left=$(ls "$T/backups" | sort | tr '\n' ' ')
+if ! case $left in *a-20200101*) true ;; *) false ;; esac && case $left in *other-20200101*a-notes.txt*|*a-notes.txt*other-20200101*) true ;; *) false ;; esac \
+  && [ "$(ls "$T/backups" | grep -c '^a-[0-9]')" = 2 ] && case $ERR in *"removed 2 older"*) true ;; *) false ;; esac
+then ok "--keep 2: 이 DB 의 백업만 최근 2개를 남긴다 (다른 DB 의 백업·다른 파일은 그대로)"; else no "--keep" "$left / $ERR"; fi
+c backup --db "$DB" --keep 0 --to "$T/bk2" -q
+c backup --db "$DB" --keep 0 --to "$T/bk2" -q
+if [ "$(ls "$T/bk2" | wc -l | tr -d ' ')" = 2 ]; then ok "--to, --keep 0 은 모두 남긴다"; else no "--to" "$(ls "$T/bk2")"; fi
+c backup --db "$DB" --keep -1
+if [ $RC = 2 ]; then ok "--keep 음수는 사용법 오류"; else no "keep -1 rc=$RC"; fi
+c backup --db "$T/none.db"
+if [ $RC = 2 ]; then ok "없는 DB 는 백업하지 않는다"; else no "backup none rc=$RC"; fi
+c backup --db "$T/junk.db"
+if [ $RC = 1 ] && [ ! -d "$T/backups" -o "$(ls "$T/backups" | grep -c '^junk')" = 0 ]; then ok "chatlog DB 가 아니면 백업하지 않는다"; else no "backup junk" "$RC $ERR"; fi
+c import --db "$T/fresh.db" --claude "$T/claude" --backup -q
+if [ ! -d "$T/backups" ] || [ "$(ls "$T/backups" | grep -c '^fresh')" = 0 ]; then ok "import --backup: 처음 만드는 DB 는 백업할 것이 없다"; else no "fresh backup"; fi
+c import --db "$T/fresh.db" --claude "$T/claude" --backup --to "$T/bk3" --keep 1
+if [ "$(ls "$T/bk3" | grep -c '^fresh-')" = 1 ] && case $ERR in *"backed up"*"unchanged"*) true ;; *) false ;; esac
+then ok "import --backup --to: 바꾸기 전에 백업한다"; else no "import --backup" "$(ls "$T/bk3" 2>&1) $ERR"; fi
+
 # --- 옛 스키마(v1) DB 를 올리기 -------------------------------------------------------
 O=$T/old.db
 python3 "$C" import --db "$O" --claude "$T/claude" -q
@@ -397,6 +428,10 @@ c.execute("DROP TABLE archived_messages"); c.execute("DROP TABLE session_version
 c.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
 c.commit()
 PY
+cp "$O" "$T/old2.db"
+c import --db "$T/old2.db" --claude "$T/claude" --backup --to "$T/bkold" -q
+ov=$(python3 -c "import sqlite3,sys,glob;print(sqlite3.connect(glob.glob(sys.argv[1]+'/old2-*.db')[0]).execute(\"select value from meta where key='schema_version'\").fetchone()[0])" "$T/bkold")
+if [ "$ov" = 1 ]; then ok "import --backup 은 옛 DB 를 올리기 전에 뜬다"; else no "올리기 전 백업" "$ov"; fi
 c ls --db "$O" --porcelain
 v=$(python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute(\"select value from meta where key='schema_version'\").fetchone()[0])" "$O")
 if [ $RC = 0 ] && [ "$v" = 2 ] && has aaaa1111; then ok "v1 DB 를 열면 v2 로 올린다"; else no "upgrade" "$v $OUT$ERR"; fi
