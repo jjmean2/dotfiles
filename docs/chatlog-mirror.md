@@ -3,7 +3,8 @@
 Claude Code, Cursor (앱), Cursor CLI 가 대화를 두는 파일을 클라우드 드라이브(iCloud Drive, OneDrive, Dropbox) 같은 폴더에 같은 모양으로
 복제하는 명령 하나 (macOS 기준, Linux 에서도 돈다). 명령은 `home/dot_jongwan/bin/executable_chatlog-mirror` →
 `~/.jongwan/bin/chatlog-mirror`. 사용법의 원본은 man 페이지 (`home/dot_jongwan/share/man/man1/chatlog-mirror.1`, 한국어판
-`…/ko.UTF-8/man1/chatlog-mirror.1`), 테스트는 `test/chatlog-mirror/run`.
+`…/ko.UTF-8/man1/chatlog-mirror.1`), 테스트는 `test/chatlog-mirror/run`. 쓰는 예는
+[chatlog-how-to.md](chatlog-how-to.md) 의 "여러 맥의 기록을 한 곳에서 보기".
 
 2026-12-09 에 만들고 같은 날 Cursor CLI 를 더했다. 복제본을 읽는 쪽은 `chatlog` (`docs/chatlog.md`) 의 `--claude` · `--cursor` ·
 `--cursor-cli` 이지만, 이 도구는 chatlog 에

@@ -185,6 +185,7 @@ tmux new -s test      # 상태바와 prefix G (lazygit floating pane) 확인
 | [`docs/wtr.md`](docs/wtr.md) | 워크트리 도구 `wtr` 의 설계: 찾기·만들기·정리 명령, 출력 형식(사람용·porcelain), 브랜치 보관 `git-shelf` |
 | [`docs/decaffeinate.md`](docs/decaffeinate.md) | 켜져 있는 `caffeinate` 를 누가 띄웠는지 가려 보여 주고 골라 끄는 `decaffeinate` 의 설계 (macOS) |
 | [`docs/chatlog.md`](docs/chatlog.md) | Claude Code · Cursor 대화 기록을 SQLite 파일 하나에 모아 (또는 원본·그 백업에서 바로) 찾고 CLI 처럼 그려 보는 `chatlog` 의 설계 (DB 구조, 소스 형식) |
+| [`docs/chatlog-how-to.md`](docs/chatlog-how-to.md) | `chatlog` · `chatlog-mirror` 쓰임새별 안내 (찾기, 다시 읽기, 정기 실행, 백업, 여러 맥의 기록 모으기) 와 실행 예 |
 | [`docs/chatlog-mirror.md`](docs/chatlog-mirror.md) | Claude Code · Cursor 의 대화 기록 원본을 클라우드 드라이브 같은 폴더에 같은 모양으로 복제하는 `chatlog-mirror` 의 설계 (원본은 읽기만, 복제본에서 지우지 않음) |
 | [`docs/tmux-dev/`](docs/tmux-dev/README.md) | tmux-dev 사용 가이드 (세션 = 프로젝트, 윈도우 = 워크트리, 패널 = 역할. `prefix S`, `prefix W`). 설계 결정의 기록은 [`docs/tmux-dev/design/`](docs/tmux-dev/design/) |
 
