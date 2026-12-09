@@ -1,17 +1,17 @@
 .\" chatlog(1) 한국어판. 영어판은 ../../man1/chatlog.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/chatlog/run 이 본다).
 .\" 옵션을 바꾸면 명령의 짧은 사용법(USAGE_EN, USAGE_KO)과 두 판을 같이 고친다.
-.TH CHATLOG 1 "2026-12-08" "dotfiles" "User Commands"
+.TH CHATLOG 1 "2026-12-09" "dotfiles" "User Commands"
 .SH 이름
 chatlog \- Claude Code 와 Cursor 의 대화를 SQLite 파일 하나에 모아 두고, 찾고, 다시 읽는다
 .SH 사용법
 .nf
-\fBchatlog import\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-\-claude\fR \fI디렉터리\fR]... [\fB\-\-cursor\fR \fI디렉터리\fR]... [\fB\-\-force\fR] [\fB\-\-no\-raw\fR] [\fB\-\-host\fR \fI이름\fR] [\fB\-q\fR] [\fB\-\-backup\fR [\fB\-\-to\fR \fI디렉터리\fR] [\fB\-\-keep\fR \fIn\fR]]
-\fBchatlog ls\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fI조건\fR] [\fB\-n\fR \fI개수\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR]
-\fBchatlog search\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fI조건\fR] [\fB\-\-role\fR \fI역할\fR] [\fB\-\-thinking\fR] [\fB\-s\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fI개수\fR] [\fB\-\-porcelain\fR] \fI낱말\fR...
-\fBchatlog show\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fB\-\-thinking\fR] [\fB\-\-no\-tools\fR] [\fB\-\-full\fR] [\fB\-\-meta\fR] [\fB\-\-sidechain\fR] [\fB\-\-branches\fR] [\fB\-\-raw\fR] [\fB\-\-no\-pager\fR] [\fB\-\-versions\fR | \fB\-\-version\fR \fIn\fR] [\fI세션\fR]
-\fBchatlog rm\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-y\fR] [\fB\-n\fR] [\fB\-\-gone\fR] [\fI세션\fR...]
+\fBchatlog import\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-\-claude\fR \fI디렉터리\fR]... [\fB\-\-cursor\fR \fI디렉터리\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
+\fBchatlog ls\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fI조건\fR] [\fB\-n\fR \fI개수\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fI낱말\fR...]
+\fBchatlog search\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fI조건\fR] [\fB\-\-role\fR \fI역할\fR] [\fB\-\-thinking\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fI개수\fR] [\fB\-\-porcelain\fR] \fI낱말\fR...
+\fBchatlog show\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fI세션\fR]
+\fBchatlog info\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...]
+\fBchatlog rm\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fI세션\fR...]
 \fBchatlog backup\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-\-to\fR \fI디렉터리\fR] [\fB\-\-keep\fR \fIn\fR] [\fB\-q\fR]
-\fBchatlog info\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR...]
 .fi
 .PP
 \fI조건\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR] [\fB\-\-project\fR \fI글자\fR] [\fB\-\-host\fR \fI이름\fR] [\fB\-\-since\fR \fI날짜\fR] [\fB\-\-until\fR \fI날짜\fR] [\fB\-\-gone\fR]
@@ -23,20 +23,27 @@ Claude Code 는 세션 하나를 \fI~/.claude/projects\fR 아래 JSONL 파일 �
 .PP
 세션마다 어느 에이전트의 것인지, 돌던 프로젝트 디렉터리, 제목, git 브랜치, 모델, 처음과 마지막 시각,
 가져온 호스트, 읽은 파일을 적는다. 메시지마다 역할(\fBuser\fR, \fBassistant\fR, \fBtool\fR), 종류(\fBtext\fR,
-\fBthinking\fR, \fBtool_use\fR, \fBtool_result\fR, \fBmeta\fR), 글, 그리고 \fB\-\-no\-raw\fR 가 아니면 원본 레코드를 적는다.
+\fBthinking\fR, \fBtool_use\fR, \fBtool_result\fR, \fBmeta\fR), 글, 원본 레코드를 적는다.
 .PP
 DB 는 WAL 없이 쓰는 보통의 SQLite 파일이라 파일만 복사하면 옮겨진다. \fBsqlite3\fR(1) 로 바로 물을 수도 있다.
 표는 \fBsessions\fR, \fBmessages\fR, 전문 검색 색인 \fBmessages_fts\fR 이다.
+.PP
+이 DB 가 \fI보관소\fR 다: \fBimport\fR 가 모은 것을 에이전트가 지운 뒤에도 남겨 둔다. 조회 명령은 보관소 대신 원본
+파일을 대상으로 할 수도 있다 (\fB\-\-live\fR, \fB\-\-claude\fR, \fB\-\-cursor\fR). 에이전트의 디렉터리든 그 백업이든
+된다. 이때는 그 파일을 따라가는 캐시를 거친다 (\fB원본 파일을 바로 읽기\fR 절). 어느 쪽이든 원본 파일은 읽기만 하고
+바꾸지 않는다.
 .SH 명령
 .TP
 \fBimport\fR
 소스를 읽고 지난 import 뒤로 새로 생기거나 바뀐 세션을 모두 복사한다. 바뀐 세션은 통째로 바꾼다.
 \fB\-\-claude\fR · \fB\-\-cursor\fR 가 없으면 둘의 기본 위치 가운데 있는 것을 읽고 (\fB파일\fR 절), 하나라도 있으면
-준 것만 읽는다. 메시지가 없는 세션은 건너뛴다. Cursor 의 파일은 SQLite 백업 API 로 복사한 뒤 읽으므로 Cursor 를
-켜 둔 채로 돌려도 된다. DB 와 그 디렉터리가 없으면 만든다. 손으로든 \fBlaunchd\fR(8) · \fBcron\fR(8) 으로든 몇 번이고 돌려도 된다.
+준 것만 읽는다. 메시지가 없는 세션은 건너뛴다. Cursor 의 SQLite 파일은 (WAL 파일과 함께) 바이트 그대로 임시
+디렉터리에 복사해 그 사본만 열므로, Cursor 를 켜 둔 채로 돌려도 되고 원본 디렉터리에 \fI\-shm\fR · \fI\-wal\fR 이 생기지
+않는다. 캐시를 보관소로 쓰지 않는다. DB 와 그 디렉터리가 없으면 만든다. 손으로든 \fBlaunchd\fR(8) · \fBcron\fR(8) 으로든 몇 번이고 돌려도 된다.
 .TP
 \fBls\fR
-세션 목록을 최근 것부터 낸다: 번호, 시작 시각, 에이전트, 메시지 수, 프로젝트, 제목. 번호는 \fBshow\fR 에 준다.
+세션 목록을 최근 것부터 낸다: 번호, 세션 id 앞 여덟 글자, 시작 시각, 에이전트, 메시지 수, 프로젝트, 제목.
+번호는 \fBshow\fR 에 준다. \fI낱말\fR 을 주면 제목이나 프로젝트에 낱말이 모두 든 세션만.
 .TP
 \fBsearch\fR \fI낱말\fR...
 낱말을 모두 담은 메시지를 대소문자 없이 찾는다. 낱말은 글 안 어디에 있어도 맞으므로 한국어 낱말에 조사가
@@ -48,25 +55,27 @@ DB 는 WAL 없이 쓰는 보통의 SQLite 파일이라 파일만 복사하면 �
 도구 출력의 앞 줄들은 \fB\(rc\fR. \fI세션\fR 은 \fBls\fR 의 번호(\fB#\fR 은 붙여도 되고 안 붙여도 된다)나 세션 id 의
 앞부분이다. \fI세션\fR 을 주지 않으면 목록을 \fBfzf\fR(1) 로 열고 각 세션을 미리 보여 준다.
 출력이 터미널이면 \fB$CHATLOG_PAGER\fR, \fB$PAGER\fR, \fBless\fR 순으로 페이저를 쓴다.
-Claude Code 세션에서 되감기로 버려진 가지는 숨긴다 (\fB원본이 바뀔 때\fR 절).
+생각, 에이전트가 내 쪽에 끼워 넣은 메시지, 서브에이전트의 메시지, 되감기로 버려진 가지(\fB원본이 바뀔 때\fR 절),
+도구 출력의 앞 줄 뒤는 숨긴다. \fB\-a\fR 는 모두 보인다.
 .TP
 \fBrm\fR [\fI세션\fR...]
 DB 에서 세션을 그 메시지·옛 버전과 함께 지운다. \fBshow\fR 처럼 세션을 주거나, \fB\-\-gone\fR 으로 원본이 사라진
-세션을 모두 고른다. 목록을 보이고 먼저 묻는다. 원본 파일은 건드리지 않는다. 파일 크기는 VACUUM 해야 준다
+세션을 모두 고른다. 목록을 보이고 먼저 묻는다. 원본 파일은 건드리지 않는다. 보관소에만 쓴다. 파일 크기는 VACUUM 해야 준다
 (\fBsqlite3\fR \fI파일\fR \fBVACUUM\fR).
 .TP
 \fBbackup\fR
 DB 를 \fI디렉터리\fR\fB/\fR\fI이름\fR\fB\-\fR\fIYYYYMMDD\fR\fB\-\fR\fIHHMMSS\fR\fB.db\fR 로 복사하고 (\fI이름\fR 은 DB 파일 이름에서
 \fB.db\fR 를 뺀 것), 사본을 점검한 뒤 그 경로를 낸다. SQLite 의 \fBVACUUM INTO\fR 로 복사하므로 \fBimport\fR 가 쓰는 중이어도
 깨지지 않은 시점의 사본이 나오고, 지운 세션이 남긴 빈 자리는 빠진다. 그다음 \fI디렉터리\fR 에서 이 DB 의 백업을 최근
-\fIn\fR 개만 남긴다. 다른 파일은 건드리지 않는다. DB 는 올리거나 바꾸지 않는다. 되살리려면 백업을 \fB\-\-db\fR 로 읽거나,
+\fIn\fR 개만 남긴다. 다른 파일은 건드리지 않는다. DB 는 올리거나 바꾸지 않는다. 캐시는 받지 않는다. 되살리려면 백업을 \fB\-\-db\fR 로 읽거나,
 아무도 DB 를 쓰지 않을 때 DB 자리에 복사한다. 동기화 폴더(Dropbox, iCloud Drive)를 \fI디렉터리\fR 로 두면 좋다:
 다 만든 파일만 보게 된다.
 .TP
 \fBinfo\fR
-DB 의 경로와 크기, 전문 검색 토크나이저, 에이전트별 세션·메시지 수와 기간, 가져온 호스트, 원본이 사라진 세션과
+보관소의 경로와 크기 (또는 원본 파일과 그 캐시), 전문 검색 토크나이저, 에이전트별 세션·메시지 수와 기간, 가져온 호스트, 원본이 사라진 세션과
 옛 버전이 있는 세션의 수를 낸다.
 .SH 원본이 바뀔 때
+보관소가 이렇게 다룬다. 캐시는 그냥 파일을 따른다 (\fB원본 파일을 바로 읽기\fR 절).
 \fBimport\fR 는 세션마다 지난번에 적어 둔 것(Claude Code 는 파일 크기와 수정 시각, Cursor 는 대화의 마지막 수정
 시각과 말풍선 수)과 견주어, 다를 때만 다시 읽는다.
 .TP
@@ -75,10 +84,10 @@ DB 의 경로와 크기, 전문 검색 토크나이저, 에이전트별 세션·
 .TP
 대화가 고쳐졌다
 전에 적은 메시지가 새 메시지의 앞부분이 아니면 (Cursor 에서 메시지를 고치거나 체크포인트로 되돌린 경우) 적어 둔
-메시지를 먼저 옛 버전으로 보관하고 바꾼다. 옛 버전은 \fBshow \-\-versions\fR 로 보고 \fBshow \-\-version\fR \fIn\fR 으로
+메시지를 먼저 옛 버전으로 보관하고 바꾼다. 옛 버전은 \fBshow \-\-history\fR 로 보고 \fBshow \-\-old\fR \fIn\fR 으로
 그린다. \fBls\fR 는 이런 세션에 \fB[\fR\fIn\fR\fB old]\fR 를 붙인다. 옛 버전은 검색하지 않는다. Claude Code 파일은
 늘어나기만 하므로 버전이 생기지 않는다: 되감기(앞의 프롬프트로 돌아가 다시 묻기)는 같은 파일에 가지를 더한다.
-\fBchatlog\fR 은 가지를 모두 적어 두고, \fBshow\fR 는 \fB\-\-branches\fR 가 아니면 버려진 가지를 숨긴다. \fBsearch\fR 는
+\fBchatlog\fR 은 가지를 모두 적어 두고, \fBshow\fR 는 \fB\-a\fR 가 아니면 버려진 가지를 숨긴다. \fBsearch\fR 는
 모든 가지에서 찾는다.
 .TP
 대화가 지워졌다
@@ -88,29 +97,30 @@ DB 에는 남는다. \fBimport\fR 가 사라진 때를 적고, \fBls\fR 는 \fB[
 .PP
 말풍선 수와 마지막 수정 시각이 그대로인 변경(Cursor)은 알아채지 못한다. \fBimport \-\-force\fR 는 모두 다시 읽는다.
 .SH 원본 파일을 바로 읽기
-\fBls\fR, \fBsearch\fR, \fBshow\fR, \fBinfo\fR 는 보통 \fBimport\fR 가 채운 DB 를 읽는다. \fB\-\-direct\fR 나
-\fB\-\-claude\fR · \fB\-\-cursor\fR 를 주면 대신 에이전트의 원본 파일을 그 자리에서 메모리 안의 DB 로 읽고, 아무것도
-저장하지 않는다. \fBimport\fR 가 필요 없고 늘 지금 상태를 보지만, 실행마다 파일을 다시 읽고, 에이전트가 이미 지운
-세션은 없다.
+\fBls\fR, \fBsearch\fR, \fBshow\fR, \fBinfo\fR 는 원본 파일을 주지 않으면 보관소를 읽는다. \fB\-\-live\fR 는 에이전트의
+기본 위치를, \fB\-\-claude\fR · \fB\-\-cursor\fR 는 그 사본 어디든 (예: 백업 디렉터리) 읽는다. \fBimport\fR 가 필요
+없고 파일의 지금 상태를 본다.
 .PP
-이때 세션 번호는 파일을 읽는 순서에서 나오므로 파일이 그대로면 실행마다 같다. 세션 id 의 앞부분이 더 안정된
-이름이다. 세션 id 를 준 \fBshow\fR 는 맞는 Claude Code 파일 하나만 읽는다. \fBsearch\fR 는 낱말을 모두 담지 않은
-Claude Code 파일을 파싱하기 전에 건너뛴다. 전문 검색 색인 없이 부분 문자열로 찾고, \fB\-\-fts\fR 이면 먼저 메모리에
-색인을 만든다.
+파일은 \fI~/.cache/chatlog\fR 에 소스 묶음마다 하나씩 두는 캐시를 거쳐 읽는다. 캐시는 보관소와 같은 모양이다.
+명령마다 먼저 캐시를 맞춘다: 파일이 바뀐 세션만 다시 읽고, Cursor 의 데이터는 파일이 그대로면 아예 읽지 않는다.
+보관소와 달리 캐시는 파일을 그대로 따른다: 바뀐 세션은 옛 버전을 남기지 않고 바꾸고, 사라진 세션은 지운다.
+원본 파일은 읽기만 하고, 쓰는 것은 캐시뿐이다. 30일 동안 쓰지 않은 캐시는 지우고, 읽을 수 없는 캐시는 다시
+만든다. \fBimport\fR, \fBrm\fR, \fBbackup\fR 은 캐시를 받지 않는다. \fBshow\fR 는 세션을 어느 파일에서 읽었는지 적는다.
 .PP
-\fB\-\-db\fR 와 함께 줄 수 없다.
+세션이 캐시에 있는 동안 세션 번호는 그대로다. \fB\-\-db\fR 와 함께 줄 수 없고, \fB\-\-live\fR 는 \fB\-\-claude\fR ·
+\fB\-\-cursor\fR 와 함께 줄 수 없다.
 .SH 옵션
 .SS 모든 명령
 .TP
 \fB\-\-db\fR \fI파일\fR
-DB. 기본은 \fB$CHATLOG_DB\fR, 없으면 \fI~/.local/share/chatlog/chatlog.db\fR.
+보관소. 기본은 \fB$CHATLOG_DB\fR, 없으면 \fI~/.local/share/chatlog/chatlog.db\fR.
 .SS ls, search, show, info
 .TP
-\fB\-\-direct\fR
-DB 대신 기본 위치의 원본 파일을 읽는다 (\fB원본 파일을 바로 읽기\fR 절).
+\fB\-\-live\fR
+보관소 대신 Claude Code 와 Cursor 의 기본 위치에 있는 원본 파일을 읽는다 (\fB원본 파일을 바로 읽기\fR 절).
 .TP
 \fB\-\-claude\fR \fI디렉터리\fR, \fB\-\-cursor\fR \fI디렉터리\fR
-DB 대신 이 원본 파일을 \fBimport\fR 처럼 읽는다. \fB\-\-direct\fR 를 겸하고, 준 것만 읽는다. 여러 번 줄 수 있다.
+보관소 대신 이 원본 파일을 읽는다. 경로는 \fBimport\fR 와 같이 받고, 준 것만 읽는다. 여러 번 줄 수 있다.
 .TP
 \fB\-\-color\fR \fI언제\fR
 \fBauto\fR (기본: 터미널이고 \fBNO_COLOR\fR 가 없으면 색), \fBalways\fR, \fBnever\fR.
@@ -129,18 +139,12 @@ Cursor 대화를 \fI디렉터리\fR 에서 읽는다: Cursor 의 \fIUser\fR 디�
 \fB\-\-force\fR
 바뀌지 않은 세션도 모두 다시 읽는다.
 .TP
-\fB\-\-no\-raw\fR
-원본 레코드를 남기지 않고 정규화한 글만 남긴다. DB 가 작아지고, \fBshow \-\-raw\fR 는 정규화한 메시지를 낸다.
-.TP
-\fB\-\-host\fR \fI이름\fR
-세션을 가져온 호스트로 이 컴퓨터의 짧은 호스트 이름 대신 \fI이름\fR 을 적는다.
-.TP
 \fB\-q\fR, \fB\-\-quiet\fR
 잘못된 일이 없으면 아무것도 내지 않는다.
 .TP
 \fB\-\-backup\fR
 DB 가 있으면 소스를 읽기 전에 \fBbackup\fR 처럼 백업한다. 옛 DB 를 올리기 전에 뜨므로 옛 모양이 남는다.
-\fB\-\-to\fR · \fB\-\-keep\fR 이 쓰인다.
+\fBbackup\fR 의 기본 위치에 두고 최근 10개를 남긴다. 다르게 하려면 \fBbackup\fR 을 쓴다.
 .SS backup
 .TP
 \fB\-\-to\fR \fI디렉터리\fR
@@ -187,7 +191,7 @@ DB 가 있으면 소스를 읽기 전에 \fBbackup\fR 처럼 백업한다. 옛 D
 \fB\-\-thinking\fR
 에이전트의 생각도 찾는다.
 .TP
-\fB\-s\fR, \fB\-\-sessions\fR
+\fB\-l\fR, \fB\-\-sessions\fR
 메시지 대신 맞는 세션을 세션별 맞은 개수와 함께 낸다.
 .TP
 \fB\-\-fts\fR
@@ -198,8 +202,11 @@ DB 가 있으면 소스를 읽기 전에 \fBbackup\fR 처럼 백업한다. 옛 D
 결과를 많아야 \fI개수\fR 개 낸다 (기본 50, 0 이면 모두).
 .TP
 \fB\-\-porcelain\fR
-탭으로 나눈 색 없는 줄: 세션 번호, 메시지 번호, 시각, 역할, 한 줄로 편 글. \fB\-s\fR 와 함께면 세션 번호, 맞은 수, 제목.
+탭으로 나눈 색 없는 줄: 세션 번호, 메시지 번호, 시각, 역할, 한 줄로 편 글. \fB\-l\fR 과 함께면 세션 번호, 맞은 수, 제목.
 .SS show
+.TP
+\fB\-a\fR, \fB\-\-all\fR
+기본으로 숨기는 것을 모두 보인다: 생각, 끼워 넣은 메시지, 서브에이전트의 메시지, 버려진 가지, 도구 출력 전체.
 .TP
 \fB\-\-thinking\fR
 에이전트의 생각을 흐리게, \fB\(**\fR 표시와 함께 보인다.
@@ -210,25 +217,16 @@ DB 가 있으면 소스를 읽기 전에 \fBbackup\fR 처럼 백업한다. 옛 D
 \fB\-\-full\fR
 도구 출력을 앞 여섯 줄이 아니라 모두 보인다.
 .TP
-\fB\-\-meta\fR
-에이전트가 내 쪽에 끼워 넣은 메시지(안내, 명령 출력)를 흐리게 보인다.
-.TP
-\fB\-\-sidechain\fR
-Claude Code 가 같은 파일에 남긴 서브에이전트의 메시지를 보인다.
-.TP
 \fB\-\-raw\fR
 머리말 뒤에 원본 레코드를 한 줄에 JSON 하나씩 낸다.
 .TP
 \fB\-\-no\-pager\fR
 페이저 없이 표준 출력으로 낸다.
 .TP
-\fB\-\-branches\fR
-되감기로 버려진 가지도 표시 사이에 보인다.
+\fB\-\-history\fR
+보관소가 세션에 남긴 옛 버전을 오래된 것부터 번호를 붙여 낸다.
 .TP
-\fB\-\-versions\fR
-세션에 보관된 옛 버전을 오래된 것부터 번호를 붙여 낸다.
-.TP
-\fB\-\-version\fR \fIn\fR
+\fB\-\-old\fR \fIn\fR
 지금 메시지 대신 옛 버전 \fIn\fR 을 그린다.
 .SS rm
 .TP
@@ -238,12 +236,15 @@ Claude Code 가 같은 파일에 남긴 서브에이전트의 메시지를 보�
 \fB\-y\fR, \fB\-\-yes\fR
 묻지 않는다. 표준 입력이 터미널이 아니면 있어야 한다.
 .TP
-\fB\-n\fR, \fB\-\-dry\-run\fR
+\fB\-\-dry\-run\fR
 지울 것을 보이기만 하고 지우지 않는다.
 .SH 파일
 .TP
 \fI~/.local/share/chatlog/chatlog.db\fR
-기본 DB.
+기본 보관소.
+.TP
+\fI~/.cache/chatlog/src\-*.db\fR
+원본 파일의 캐시 (\fB$XDG_CACHE_HOME\fR 가 있으면 \fB$XDG_CACHE_HOME\fI/chatlog\fR). 지워도 된다.
 .TP
 \fI~/.claude/projects/*/*.jsonl\fR
 Claude Code 세션 (\fB$CLAUDE_CONFIG_DIR\fR 가 있으면 \fB$CLAUDE_CONFIG_DIR\fI/projects\fR). \fI<세션>/subagents/\fR 의
@@ -259,7 +260,7 @@ macOS 의 Cursor 데이터 (다른 OS 는 \fI~/.config/Cursor/User/\fR): \fIglob
 성공. \fBsearch\fR 는 하나라도 찾았을 때.
 .TP
 \fB1\fR
-\fBsearch\fR 가 찾은 것이 없다. \fBshow\fR 가 그런 세션이나 버전을 찾지 못했거나 세션 여럿에 맞았다. \fBrm\fR 에
+\fBsearch\fR 가 찾은 것이 없다. \fBshow\fR 가 그런 세션이나 옛 버전을 찾지 못했거나 세션 여럿에 맞았다. \fBrm\fR 에
 아니라고 답했다. 파일이 \fBchatlog\fR DB 가 아니다. \fBbackup\fR 이 실패했다 (아무것도 남기지 않는다).
 .TP
 \fB2\fR
@@ -275,6 +276,9 @@ macOS 의 Cursor 데이터 (다른 OS 는 \fI~/.config/Cursor/User/\fR): \fIglob
 \fBCLAUDE_CONFIG_DIR\fR
 Claude Code 가 데이터를 두는 곳 (\fI~/.claude\fR 가 아니면).
 .TP
+\fBXDG_CACHE_HOME\fR
+캐시를 두는 곳 (\fI~/.cache\fR 가 아니면).
+.TP
 \fBNO_COLOR\fR
 있으면 \fB\-\-color auto\fR 는 색을 쓰지 않는다.
 .TP
@@ -287,14 +291,16 @@ chatlog import                         # 두 에이전트, 기본 위치
 chatlog import \-\-db ~/Dropbox/chatlog.db \-\-claude ~/old\-mac/.claude/projects
 chatlog ls \-\-agent cursor \-\-project my\-app \-n 20
 chatlog search rsync 옵션
-chatlog search \-s \-\-since 2026\-11\-01 migration
+chatlog search \-l \-\-since 2026\-11\-01 migration
 chatlog search \-\-fts \(aqdocker NOT compose\(aq
 chatlog show 42
-chatlog show \-\-versions 42; chatlog show \-\-version 1 42
+chatlog show \-a 42
+chatlog show \-\-history 42; chatlog show \-\-old 1 42
 chatlog ls \-\-gone; chatlog rm \-\-gone
 chatlog backup \-\-to ~/Dropbox/chatlog\-backups \-\-keep 30
 chatlog import \-q \-\-backup                 # cron 으로 매일 등
-chatlog search \-\-direct rsync               # import 없이 원본에서
+chatlog search \-\-live rsync                 # import 없이 지금의 원본에서
+chatlog ls \-\-claude /Volumes/backup/.claude/projects migration
 chatlog show \-\-claude ~/.claude/projects 3fa7e2fe
 chatlog show                           # fzf 로 고른다
 sqlite3 ~/.local/share/chatlog/chatlog.db \(aqselect agent, count(*) from sessions group by 1\(aq
