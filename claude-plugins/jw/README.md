@@ -7,6 +7,7 @@
 | `/jw:handoff [move\|fork\|fresh\|here] [<브랜치>] [--agent claude\|cursor] [--base <ref>] [--in-stack\|--new-worktree] [--start plan\|build] [추가 지시]` | 대화로 정한 작업을 이어 갈 자리와 맥락을 정해 넘긴다: 지금 세션을 브랜치 워크트리로 **옮기기**, 대화를 **포크**하거나 작업 지시서를 쓴 **새 세션**(Claude 또는 Cursor)을 브랜치 워크트리에 열기, 지금 워크트리에서 대화만 비우고 지시서로 **다시 시작**하기. 모델도 대화를 보고 부르며, 실행 전에 확인을 받는다 |
 | `/jw:pr-review-handle [PR…] [--all] [--stack [--range]] [--max] [-- 추가 지시]` | PR 에 달린 리뷰(Copilot·사람)를 설명하고, 코드와 대조해 판정하고, 원인을 따져 수정 계획(개별 수정, 근거가 있을 때만 공통 원인·구조 개선)과 배경 원리를 설명한다 |
 | `/jw:pr-review-apply [수정 단위\|지적…] [--no-push] [--no-reply]` | pr-review-handle 의 수정 계획을 구현·커밋·푸시하고, 스레드마다 답글을 달고 해결 처리한다. 사용자만 부른다 |
+| `/jw:chatlog <찾을 것> [--live\|--db <파일>] [조건]` | 지난 에이전트 대화(Claude Code, Cursor 앱, Cursor CLI)에서 정한 것과 한 일을 찾아 읽는다. 세션 → 그 안의 자리(`@seq`) → 그 둘레만 읽는 순서로 문맥을 아끼고, 지금 대화는 `--exclude <세션 id>` 로 뺀다 (스킬 본문의 `${CLAUDE_SESSION_ID}` 를 Claude Code 가 값으로 바꿔 넣는다). 읽기만 하고 `import` 는 묻고 한다. 모델도 대화를 보고 부른다 |
 
 ## 구성
 
@@ -415,6 +416,7 @@ ln -s "$(pwd)"/claude-plugins/jw/bin/{worktree-handoff,pr-review-fetch,pr-review
 
 ## 바뀐 것
 
+- **0.15.0**: 스킬 `chatlog` 를 더했다. 명령은 이 플러그인이 아니라 dotfiles 가 설치하는 `~/.jongwan/bin/chatlog` 이고 ([`docs/chatlog.md`](../../docs/chatlog.md)), PATH 에 없으면 스킬은 그렇다고 알리고 멈춘다. 스킬이 쓰는 `show --around` · `search -C` · `--exclude` 같은 옵션은 같은 변경에서 `chatlog` 에 더했다.
 - **0.14.2**: `--open tmux` 가 그 워크트리의 윈도우를 찾을 때 워크트리 경로 목록을 `wtr ls` 대신 `git worktree list` 에서 받는다. git 이 아는 사실이라 `wtr` 를 거칠 까닭이 없다 (목록은 같고 순서만 다르다. 고르는 규칙은 순서를 보지 않는다). 동작은 그대로다.
 - **0.14.1**: `--open tmux` 가 런처 줄을 앞에 공백을 두고 입력한다. 앞이 공백인 줄을 히스토리에 적지 않는 셸에서 임시 런처의 경로가 히스토리에 남지 않는다.
 - **0.14.0**: 워크트리를 찾고 만드는 일을 dotfiles 의 워크트리 도구 `wtr` 에 맡긴다. `bin/branch-worktree` 는 없어졌다 (`find` → `wtr find`, `ensure` → `wtr add`). 그래서 **`wtr` 가 PATH 에 있어야 한다**: 없으면 `plan` 이 그렇다고 알리고 `move` · `fork` · `fresh` 는 멈춘다 (git 으로 직접 만들지 않는다. `here` 는 된다). 설정의 `root` · `create` 는 읽지 않는다: 만들 자리와 셋업 명령은 `git config wtr.root` · `wtr.setup` 이다. 기본 자리가 `~/.local/share/worktree-handoff/worktrees` 에서 `~/.local/share/wtr/worktrees` 로 바뀌었다 (이미 있는 워크트리는 어디에 있든 그대로 찾는다). 디렉토리가 사라진 워크트리는 prune 하라며 멈추지 않고 다시 만든다. 이미 베이스에 들어 있는 브랜치는 스택으로 치지 않는다. 막힌 이유는 `wtr` 의 말 그대로(영어) 나온다.
