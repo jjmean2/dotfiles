@@ -1,5 +1,5 @@
 #!/bin/bash
-# test/chatlog-mirror/run — chatlog-mirror (home/dot_jongwan/bin) 를 가짜 Claude Code 기록과 가짜 Cursor 데이터로 확인한다.
+# test/chatlog-mirror/run — chatlog-mirror (home/dot_jongwan/bin) 를 가짜 Claude Code 기록과 가짜 Cursor (앱·CLI) 데이터로 확인한다.
 #
 #   test/chatlog-mirror/run        실패한 항목이 있으면 종료 코드 1
 #
@@ -85,7 +85,7 @@ if [ $RC = 2 ] && has_err "contain each other"; then ok "복제본을 원본 안
 c --claude "$T/none" "$D"
 if [ $RC = 1 ] && has_err "no such directory"; then ok "없는 소스는 알린다"; else no "없는 소스" "$RC $ERR"; fi
 c "$D"
-if [ $RC = 1 ] && has_err "found neither"; then ok "기본 위치에 아무것도 없으면 알린다"; else no "기본 소스" "$RC $ERR"; fi
+if [ $RC = 1 ] && has_err "found none of"; then ok "기본 위치에 아무것도 없으면 알린다"; else no "기본 소스" "$RC $ERR"; fi
 
 # --- 처음 복제 -----------------------------------------------------------------------
 fp0=$(fingerprint "$T/src")
@@ -140,6 +140,55 @@ then ok "CHATLOG_MIRROR 와 기본 위치 (있는 것만)"; else no "기본 위�
 c --cursor "$CU" "$T/drive/only"
 if [ -d "$T/drive/only/cursor" ] && [ ! -e "$T/drive/only/claude" ]; then ok "소스를 하나라도 주면 준 것만"; else no "준 것만" "$(ls "$T/drive/only")"; fi
 
+# --- Cursor CLI -----------------------------------------------------------------------
+# ~/.cursor 꼴: chats/<해시>/<UUID>/{meta.json, prompt_history.json, store.db}. 내용은 지어냈다.
+# 첫 대화는 cursor-agent 가 쓰는 중인 꼴 (WAL 모드, 내용이 -wal 에만), 둘째는 서브에이전트, 셋째는 메시지 없는 대화
+CC=$T/cli/.cursor
+python3 - "$CC/chats/0123abcd" <<'PY'
+import json, os, sqlite3, sys
+h = sys.argv[1]
+def meta(u, **kw):
+    os.makedirs(os.path.join(h, u))
+    with open(os.path.join(h, u, "meta.json"), "w") as f:
+        json.dump(dict(kw, schemaVersion=1), f)
+meta("u1", cwd="/Users/me/app", title="CLI 대화", hasConversation=True)
+open(os.path.join(h, "u1", "prompt_history.json"), "w").write('["질문"]')
+meta("u2", isSubagent=True, hasConversation=True)
+meta("u3", cwd="/Users/me/app", hasConversation=False)
+s = sqlite3.connect(os.path.join(h, "u2", "store.db"))
+s.execute("CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)"); s.commit(); s.close()
+c = sqlite3.connect(os.path.join(h, "u1", "store.db"))
+c.execute("CREATE TABLE blobs (id TEXT PRIMARY KEY, data BLOB)")
+c.execute("CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT)")
+c.commit()
+c.execute("PRAGMA journal_mode=WAL"); c.execute("PRAGMA wal_autocheckpoint=0")
+c.execute("INSERT INTO blobs VALUES ('b1', ?)", (json.dumps({"role": "user", "content": "WAL 에만 있는 메시지"}),))
+c.commit()
+os._exit(0)
+PY
+DC=$T/drive/cli
+fpc=$(fingerprint "$T/cli")
+c --cursor-cli "$CC" "$DC"
+S1=$DC/cursor-cli/chats/0123abcd/u1
+if [ $RC = 0 ] && has_err "cursor-cli: 1 copied, 0 unchanged chats" && [ -f "$S1/meta.json" ] && [ -f "$S1/store.db" ]
+then ok "Cursor CLI: ~/.cursor 를 줘도 chats 를 같은 자리에 복제한다"; else no "cli 복제" "$RC $ERR $(fingerprint "$DC")"; fi
+if [ ! -e "$S1/store.db-wal" ] && [ "$(q "$S1/store.db" 'PRAGMA journal_mode')" = delete ] \
+  && [ "$(q "$S1/store.db" "select json_extract(data,'\$.content') from blobs")" = "WAL 에만 있는 메시지" ]
+then ok "Cursor CLI: store.db 사본은 -wal 의 내용까지 담은 파일 하나"; else no "cli store 사본" "$(ls "$S1")"; fi
+if [ ! -e "$S1/prompt_history.json" ] && [ ! -e "$DC/cursor-cli/chats/0123abcd/u2" ] && [ ! -e "$DC/cursor-cli/chats/0123abcd/u3" ]
+then ok "Cursor CLI: 서브에이전트·메시지 없는 대화·prompt_history.json 은 복사하지 않는다"; else no "cli 고르기" "$(fingerprint "$DC")"; fi
+if [ "$(fingerprint "$T/cli")" = "$fpc" ]; then ok "Cursor CLI: 원본(-wal · -shm 포함)은 바뀌거나 생기지 않는다"; else no "cli 원본 바뀜" "$(diff <(echo "$fpc") <(fingerprint "$T/cli"))"; fi
+c --cursor-cli "$CC/chats" "$DC"
+if [ $RC = 0 ] && has_err "cursor-cli: 0 copied, 1 unchanged chats"; then ok "Cursor CLI: 그대로면 복사하지 않는다 (chats 를 바로 줘도 같은 자리)"; else no "cli 다시" "$ERR"; fi
+printf '{"schemaVersion":1,"cwd":"/Users/me/app","title":"바뀐 제목","hasConversation":true}' >"$CC/chats/0123abcd/u1/meta.json"
+c --cursor-cli "$CC" "$DC"
+if has_err "cursor-cli: 1 copied" && grep -q "바뀐 제목" "$S1/meta.json"; then ok "Cursor CLI: meta.json 이 바뀌면 다시 복사한다"; else no "cli meta" "$ERR"; fi
+c --cursor-cli "$T/none" "$DC"
+if [ $RC = 1 ] && has_err "no such directory"; then ok "Cursor CLI: 없는 소스는 알린다"; else no "cli 없는 소스" "$RC $ERR"; fi
+mkdir -p "$HOME/.cursor" && cp -R "$CC/chats" "$HOME/.cursor/"
+CHATLOG_MIRROR=$T/drive/env2 python3 "$C" -q
+if [ -f "$T/drive/env2/cursor-cli/chats/0123abcd/u1/store.db" ]; then ok "Cursor CLI: 기본 위치 ~/.cursor/chats"; else no "cli 기본 위치" "$(fingerprint "$T/drive/env2")"; fi
+
 # --- 사용법과 man 페이지 -------------------------------------------------------------
 opts=$(grep -oE 'add_argument\("(-[a-z]|--[a-z-]+)"' "$C" | sed 's/.*("//; s/"$//' | sort -u)
 missing=""
@@ -154,8 +203,9 @@ if [ -z "$missing" ] && [ -n "$opts" ]; then ok "옵션이 사용법·man 페이
 else no "빠진 옵션" "$missing"; fi
 sections() { grep -c '^\.SH' "$1"; }
 if [ "$(sections "$MAN_EN")" = "$(sections "$MAN_KO")" ]; then ok "man 두 판의 절 수가 같다"; else no "man 절 수" "$(sections "$MAN_EN") vs $(sections "$MAN_KO")"; fi
-if command -v man >/dev/null 2>&1 && command -v groff >/dev/null 2>&1; then
-  w=$( { LANG=C man --warnings -l "$MAN_EN" >/dev/null; } 2>&1)
+if command -v groff >/dev/null 2>&1; then
+  # man --warnings 는 man-db 에만 있다 (macOS 의 man 은 모른다). groff 를 바로 불러 어디서나 같게 본다
+  w=$( { groff -k -ww -z -man -Tutf8 "$MAN_EN" >/dev/null; } 2>&1)
   if [ -z "$w" ]; then ok "man 영어판이 경고 없이 그려진다"; else no "man 영어판 경고" "$w"; fi
 fi
 
