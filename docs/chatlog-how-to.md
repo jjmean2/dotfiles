@@ -152,7 +152,7 @@ $ chatlog search -C 1 rsync
 
 ### OR · NOT · 구절로 찾기
 
-`--fts` 는 낱말을 SQLite 전문 검색 질의로 그대로 넘긴다. 각 항은 세 글자 이상이어야 한다.
+`--fts` 는 낱말을 SQLite 전문 검색 질의로 그대로 넘긴다. 각 항은 세 글자 이상이어야 한다. 칠하는 곳과 자르는 위치도 SQLite 가 맞았다고 표시한 곳을 따른다 (`NOT` 뒤 낱말은 칠하지 않는다).
 
 ```sh
 chatlog search --fts 'docker NOT compose'

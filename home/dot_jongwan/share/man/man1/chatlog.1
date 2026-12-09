@@ -282,6 +282,7 @@ List the matching sessions, with the number of matches in each, instead of the m
 \fB\-\-fts\fR
 Pass the words to SQLite's full\-text search as one FTS5 query, so that \fBOR\fR, \fBNOT\fR, \fB"phrases"\fR
 and \fBprefix*\fR work. With the default trigram tokenizer each term needs at least three characters.
+The highlighting follows the query: SQLite marks what matched, so operators and \fBNOT\fR terms are not colored.
 .TP
 \fB\-n\fR, \fB\-\-limit\fR \fIcount\fR
 Show at most \fIcount\fR results (default 50; 0 for all).

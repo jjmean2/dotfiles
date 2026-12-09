@@ -249,6 +249,7 @@ DB 가 있으면 소스를 읽기 전에 \fBbackup\fR 처럼 백업한다. 옛 D
 \fB\-\-fts\fR
 낱말을 FTS5 질의 하나로 SQLite 전문 검색에 그대로 넘긴다. \fBOR\fR, \fBNOT\fR, \fB"구절"\fR, \fB접두*\fR 가 된다.
 기본 trigram 토크나이저에서는 각 항이 세 글자 이상이어야 한다.
+칠하는 곳도 질의를 따른다. SQLite 가 맞은 곳을 표시하므로 연산자와 \fBNOT\fR 뒤 낱말은 칠하지 않는다.
 .TP
 \fB\-n\fR, \fB\-\-limit\fR \fI개수\fR
 결과를 많아야 \fI개수\fR 개 낸다 (기본 50, 0 이면 모두).
