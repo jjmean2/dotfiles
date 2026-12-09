@@ -29,6 +29,9 @@ Claude Code 와 Cursor 의 대화 기록을 SQLite 파일 하나에 한 가지 �
 | 전문 검색은 FTS5 `trigram` 토크나이저 | 구현하며 정함. 한국어는 낱말에 조사가 붙어 공백 단위 토큰으로는 잘 맞지 않는다. 세 글자보다 짧은 낱말은 LIKE 로 찾는다. trigram 이 없는 SQLite(3.34 전)는 unicode61, FTS5 가 없으면 LIKE 만 |
 | 같은 세션을 다시 가져오면 통째로 바꾼다. 바뀌었는지는 Claude 는 파일 크기·mtime, Cursor 는 `lastUpdatedAt`·말풍선 수로 본다 | 구현하며 정함. 세션 안에서 메시지 단위로 맞추는 것보다 단순하고, 세션 하나는 크지 않다 |
 | 소스가 지워져도 DB 의 세션은 지우지 않는다 | 구현하며 정함. 지워지기 전에 남겨 두는 것이 목적이다 |
+| Claude 가지는 DB 에 모두 두고, 렌더할 때 버려진 가지를 숨긴다 (`show --branches` 로 보인다) | 사용자 결정 (2026-12-09). 아래 "원본이 바뀔 때" |
+| 덮어쓰기로 사라질 내용은 옛 버전으로 보관한다 (이어 붙기만 했으면 보관하지 않는다) | 사용자 승인 (2026-12-09) |
+| 원본이 사라진 세션은 표시만 하고 (`[gone]`, `--gone`), 지우는 것은 `rm` 으로 손으로 | 사용자 승인 (2026-12-09) |
 | JSON 출력은 없다. 스크립트용은 `--porcelain` (탭 구분) 과 DB 를 `sqlite3` 로 직접 묻는 것 | 저장소의 다른 도구(wtr, git-shelf, decaffeinate)와 같게 |
 
 "구현하며 정함" 은 사용자가 따로 답하지 않은 항목이다. 바꾸려면 여기를 고친다.
@@ -51,15 +54,49 @@ Claude Code 와 Cursor 의 대화 기록을 SQLite 파일 하나에 한 가지 �
   지워지면 바뀐다. 오래 쓸 이름은 세션 id 앞부분이다.
 - 원본 모드는 에이전트가 지운 세션을 볼 수 없다. 남겨 두려면 `import` 를 쓴다.
 
+## 원본이 바뀔 때
+
+2026-12-09 에 더했다. `import` 는 세션마다 서명(`source_sig`: Claude 는 파일 크기·mtime, Cursor 는 `lastUpdatedAt`·말풍선 수)을
+견주어 다를 때만 다시 읽고, 다시 읽은 세션은 메시지를 통째로 바꾼다 (세션 번호는 그대로).
+
+| 원본에서 | DB 에서 |
+|---|---|
+| 대화가 이어졌다 | 통째로 바꾼다. 앞의 메시지가 그대로라 보관하지 않는다 |
+| 새 대화 | 더한다 (메시지가 없으면 건너뛴다) |
+| 대화가 고쳐졌다 (Cursor 의 메시지 수정·체크포인트 되돌리기) | 적어 둔 메시지가 새 메시지의 앞부분이 아니면 먼저 `session_versions` · `archived_messages` 로 옮기고 바꾼다 |
+| 되감기 (Claude) | 원본 파일에 가지가 덧붙는다. 이어 붙은 것이라 보관 없이 바꾸고, 가지는 렌더할 때 가린다 |
+| 대화가 지워졌다 | 그대로 둔다. `source_missing_at` 에 사라진 때를 적는다. 원본이 돌아오면 지운다 |
+
+- 앞부분 비교는 메시지의 (역할, 종류, 도구 이름, 글) 로 한다. 파서가 바뀌어 같은 원본에서 글이 달리 나오면 (`--force`)
+  버전이 하나 생긴다.
+- 옛 버전은 검색 색인에 넣지 않는다 (`show --versions`, `show --version N` 으로만 본다).
+- 사라짐 표시는 이번에 import 하는 소스의 범위(`source_path` 가 그 디렉터리 아래이거나 그 Cursor DB)에 든 세션에만 한다.
+  소스 디렉터리가 없거나 Cursor DB 를 열지 못했으면 아무것도 표시하지 않는다 (외장 디스크를 빼 둔 것을 지운 것으로 보지 않게).
+- 감지하지 못하는 것: Cursor 에서 말풍선 수와 `lastUpdatedAt` 이 그대로인 채 내용만 바뀐 것. `import --force` 로 다시 읽는다.
+- `rm` 은 세션과 그 메시지·옛 버전을 지운다. 파일 크기는 `VACUUM` 해야 준다.
+
+### Claude 가지
+
+Claude Code 의 대화는 줄의 순서가 아니라 `uuid` → `parentUuid` 트리다. 되감기(Esc Esc 로 앞 프롬프트로 돌아가 다시 묻기)는
+옛 가지를 지우지 않고 같은 부모 아래 새 프롬프트를 덧붙인다. import 는 메시지마다 `uuid` 와 "메시지를 낸 가장 가까운 조상"
+(`parent_uuid`) 을 적는다. 그 사이의 attachment · system 줄은 건너뛰고, 압축 경계는 `logicalParentUuid` 로 잇는다.
+
+렌더할 때(`branch_view`): 한 부모 아래 **사용자 프롬프트**가 둘 이상이면 되감기로 본다. 마지막 메시지로 이어지는 프롬프트를
+남기고 나머지 프롬프트와 그 자손을 버려진 가지로 숨긴다. 병렬 도구 호출도 트리를 가른다 (도구 결과의 부모가 자기 호출 줄이다.
+실제 기록에서 확인했다) — 그 자식은 프롬프트가 아니라서 가지로 보지 않는다. `uuid` 가 없거나 트리가 끊겼으면 가리지 않는다.
+되감기의 실제 기록 모양은 확인하지 못했고 테스트는 이 이해대로 만든 것이다.
+
 ## DB
 
 ```
 meta(key, value)                      schema_version, tokenizer, created_at
 sessions(id, agent, session_key, host, project_path, title, started_at, ended_at,
-         git_branch, model, message_count, source_path, source_sig, imported_at)
+         git_branch, model, message_count, source_path, source_sig, imported_at, source_missing_at)
          UNIQUE(agent, session_key)
-messages(id, session_id, seq, ts, role, kind, tool_name, text, is_error, sidechain, raw)
+messages(id, session_id, seq, ts, role, kind, tool_name, text, is_error, sidechain, raw, uuid, parent_uuid)
 messages_fts(text)                    FTS5, content=messages. 트리거가 messages 와 맞춘다
+session_versions(id, session_id, archived_at, source_sig, title, started_at, ended_at, message_count)
+archived_messages(id, version_id, <messages 와 같은 칸>)
 ```
 
 - `agent`: `claude` | `cursor`. `session_key`: Claude 는 세션 UUID(파일 이름), Cursor 는 composerId (옛 채팅은 `chat:<tabId>`).
@@ -68,7 +105,10 @@ messages_fts(text)                    FTS5, content=messages. 트리거가 messa
 - 시각은 모두 UTC ISO 8601 (`…Z`). 표시할 때 현지 시간으로 바꾼다.
 - `host`: import 한 머신의 짧은 호스트 이름 (`--host` 로 바꾼다). 여러 머신의 기록을 한 DB 에 모을 때 가린다.
 - 세션 키가 에이전트 안에서 고유하므로, 다른 머신에서 가져온 세션이 겹치지 않는다.
-- 스키마를 바꾸면 `SCHEMA_VERSION` 을 올리고 옛 DB 를 옮기는 코드를 `DB._init` 에 더한다. 더 새 스키마의 DB 는 열지 않는다.
+- 스키마를 바꾸면 `SCHEMA_VERSION` 을 올리고 옛 DB 를 옮기는 코드를 `DB._upgrade` 에 더한다. 옛 DB 는 어느 명령으로 열든
+  그 자리에서 올린다. 더 새 스키마의 DB 는 열지 않는다.
+- v1 → v2 (2026-12-09): 위 칸과 표를 더하고, Claude 세션의 `source_sig` 를 지운다. 다음 import 가 원본이 남은 세션을 다시 읽어
+  `uuid` 를 채운다 (보관 버전은 생기지 않는다). 원본이 없는 세션은 `uuid` 없이 남아 가지를 가리지 않는다.
 
 ## 소스 읽기
 
