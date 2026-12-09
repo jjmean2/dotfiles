@@ -10,7 +10,7 @@ chatlog \- keep Claude Code, Cursor and Cursor CLI conversations in one SQLite f
 \fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-cursor\-cli\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
 \fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fIwords\fR...]
 \fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fImessage filters\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
-\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fB\-\-from\fR \fIseq\fR] [\fB\-\-to\fR \fIseq\fR] [\fB\-\-around\fR \fIseq\fR [\fB\-C\fR \fIn\fR]] [\fB\-\-seq\fR] [\fIsession\fR]
+\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fB\-\-from\fR \fIseq\fR] [\fB\-\-to\fR \fIseq\fR] [\fB\-\-around\fR \fIseq\fR [\fB\-C\fR \fIn\fR]] [\fB\-\-seq\fR] [\fB\-\-markdown\fR \fIwhen\fR] [\fIsession\fR]
 \fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...]
 \fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
 \fBchatlog backup\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-to\fR \fIdir\fR] [\fB\-\-keep\fR \fIn\fR] [\fB\-q\fR]
@@ -311,6 +311,13 @@ Print the original records, one JSON object per line, after the header.
 .TP
 \fB\-\-no\-pager\fR
 Write straight to standard output.
+.TP
+\fB\-\-markdown\fR \fIwhen\fR
+Draw the markdown in the agent's answers: tables with box lines, wrapping inside a cell to fit the screen;
+headings, bold, italics, inline code and links as text styles, with their marks removed; list bullets;
+code blocks as written. \fBauto\fR (the default) draws on a terminal and leaves the text as written
+when the output goes to a pipe or a file; \fBalways\fR or \fBnever\fR. Without color only tables,
+bullets and rules are drawn, and the other marks are kept. The width is the terminal's (\fBCOLUMNS\fR).
 .TP
 \fB\-\-history\fR
 List the old versions the archive kept for the session, numbered from the oldest.

@@ -29,6 +29,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 
 PROG = "chatlog"
@@ -1758,6 +1759,224 @@ def tool_summary(name: str, text: str) -> str:
     return one_line(jdump(v), 100)
 
 
+# --- 마크다운 렌더 (show --markdown) ----------------------------------------------------
+# 답의 마크다운을 터미널에서 읽기 좋게 그린다: 표는 선으로 잇고 칸 안에서 줄을 바꾸며, 제목·굵게·기울임·
+# 인라인 코드·링크는 글자 모양으로 바꾸고 표지(#, **, ` 등)를 지운다. 코드 블록은 글자 그대로 두고 울타리만 흐리게.
+# 색이 꺼져 있으면 표지를 지우지 않는다 (모양 없이 표지만 지우면 정보를 잃는다). 표·목록 점·가로줄은 그린다.
+
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
+MD_INLINE = re.compile(
+    r"\\(?P<esc>[\\`*_{}\[\]()#+\-.!|~<>])"
+    r"|(?P<tick>`+)(?P<code>.+?)(?P=tick)"
+    r"|\*\*(?P<b1>\S(?:.*?\S)?)\*\*"
+    r"|(?<!\w)__(?P<b2>\S(?:.*?\S)?)__(?!\w)"
+    r"|(?<![\w*])\*(?P<i1>[^\s*](?:.*?[^\s*])?)\*(?![\w*])"
+    r"|(?<![\w_])_(?P<i2>[^\s_](?:.*?[^\s_])?)_(?![\w_])"
+    r"|~~(?P<s>\S(?:.*?\S)?)~~"
+    r"|\[(?P<lt>[^\]]+)\]\((?P<lu>[^)\s]+)\)"
+    r"|<(?P<au>https?://[^>\s]+)>")
+MD_TABLE_SEP = re.compile(r"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$")
+MD_FENCE = re.compile(r"^(\s*)(`{3,}|~{3,})(.*)$")
+
+
+def char_width(c: str) -> int:
+    if unicodedata.combining(c) or c in "​‍️":
+        return 0
+    return 2 if unicodedata.east_asian_width(c) in ("W", "F") else 1
+
+
+def text_width(s: str) -> int:
+    s = ANSI_RE.sub("", s)
+    # ⚠️ 처럼 좁은 글자에 이모지 꼴 선택자(U+FE0F)가 붙으면 터미널은 두 칸으로 그린다
+    return sum(2 if s[i + 1:i + 2] == "\ufe0f" else char_width(c) for i, c in enumerate(s))
+
+
+def md_inline(text: str, st: Style, codes=()):
+    """한 줄의 인라인 마크다운을 [(글, SGR 코드 묶음)] 로 가른다. 색이 꺼져 있으면 글 그대로 한 덩이."""
+    if not st.on:
+        return [(text, ())]
+    runs, at = [], 0
+    for m in MD_INLINE.finditer(text):
+        if m.start() > at:
+            runs.append((text[at:m.start()], codes))
+        g = m.groupdict()
+        if g["esc"] is not None:
+            runs.append((g["esc"], codes))
+        elif g["code"] is not None:
+            runs.append((g["code"], codes + ("36",)))
+        elif g["b1"] is not None or g["b2"] is not None:
+            runs += md_inline(g["b1"] or g["b2"], st, codes + ("1",))
+        elif g["i1"] is not None or g["i2"] is not None:
+            runs += md_inline(g["i1"] or g["i2"], st, codes + ("3",))
+        elif g["s"] is not None:
+            runs += md_inline(g["s"], st, codes + ("9",))
+        elif g["lt"] is not None:
+            runs += md_inline(g["lt"], st, codes + ("4",))
+            if g["lt"] != g["lu"]:
+                runs.append((" (%s)" % g["lu"], codes + ("2",)))
+        else:
+            runs.append((g["au"], codes + ("4",)))
+        at = m.end()
+    if at < len(text):
+        runs.append((text[at:], codes))
+    return runs
+
+
+def runs_str(runs) -> str:
+    return "".join("\x1b[%sm%s\x1b[0m" % (";".join(c), t) if c and t else t for t, c in runs)
+
+
+def runs_width(runs) -> int:
+    return sum(text_width(t) for t, _ in runs)
+
+
+def wrap_runs(runs, width: int):
+    """덩이 목록을 화면 너비 width 에 맞게 줄로 나눈다. 빈칸에서 나누고, 한 낱말이 width 보다 길면 글자로 자른다."""
+    lines, cur, cw = [], [], 0
+    for t, c in runs:
+        for tok in re.findall(r"\s+|\S+", t):
+            tw = text_width(tok)
+            if tok.isspace():
+                if cur and cw + tw <= width:
+                    cur.append((tok, c))
+                    cw += tw
+                continue
+            if cw + tw > width and cur:
+                lines.append(cur)
+                cur, cw = [], 0
+            while tw > width:
+                piece, pw = "", 0
+                for ch in tok:
+                    if pw + char_width(ch) > width:
+                        break
+                    piece += ch
+                    pw += char_width(ch)
+                if not piece:  # 너비 1 에 넓은 글자
+                    piece, pw = tok[0], char_width(tok[0])
+                lines.append([(piece, c)])
+                tok = tok[len(piece):]
+                tw = text_width(tok)
+            if tok:
+                cur.append((tok, c))
+                cw += tw
+    if cur or not lines:
+        lines.append(cur)
+    for ln in lines:  # 줄 끝 빈칸은 버린다
+        while ln and ln[-1][0].isspace():
+            ln.pop()
+    return lines
+
+
+def md_table_row(line: str):
+    s = line.strip()
+    if s.startswith("|"):
+        s = s[1:]
+    if s.endswith("|") and not s.endswith("\\|"):
+        s = s[:-1]
+    return [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", s)]
+
+
+def md_table(lines, st: Style, width: int):
+    """마크다운 표 (머리 줄, 구분 줄, 몸 줄들) 를 상자 선으로 그린다. 넘치면 넓은 칸부터 줄여 칸 안에서 줄을 바꾼다."""
+    head = md_table_row(lines[0])
+    seps = md_table_row(lines[1])
+    n = len(head)
+    aligns = []
+    for i in range(n):
+        sp = seps[i] if i < len(seps) else ""
+        aligns.append("c" if sp.startswith(":") and sp.endswith(":") else "r" if sp.endswith(":") else "l")
+    body = []
+    for l in lines[2:]:
+        r = md_table_row(l)
+        body.append((r + [""] * n)[:n])
+    rows = [[md_inline(c, st, ("1",)) for c in head]] + [[md_inline(c, st) for c in r] for r in body]
+    widths = [max(1, max(runs_width(r[i]) for r in rows)) for i in range(n)]
+    room = width - (3 * n + 1)
+    while sum(widths) > room and max(widths) > 3:
+        widths[widths.index(max(widths))] -= 1
+    cells = [[wrap_runs(r[i], widths[i]) for i in range(n)] for r in rows]
+    edge = (lambda s: st.dim(s))
+
+    def rule(l, mid, r):
+        return edge(l + mid.join("─" * (w + 2) for w in widths) + r)
+
+    def pad(ln, w, al):
+        gap = w - runs_width(ln)
+        s = runs_str(ln)
+        if al == "r":
+            return " " * gap + s
+        if al == "c":
+            return " " * (gap // 2) + s + " " * (gap - gap // 2)
+        return s + " " * gap
+
+    out = [rule("┌", "┬", "┐")]
+    tall = any(len(c) > 1 for r in cells[1:] for c in r)
+    for k, r in enumerate(cells):
+        if k == 1:
+            out.append(rule("├", "┼", "┤"))
+        elif k > 1 and tall:
+            out.append(rule("├", "┼", "┤"))
+        for j in range(max(len(c) for c in r)):
+            parts = [pad(c[j] if j < len(c) else [], widths[i], aligns[i]) for i, c in enumerate(r)]
+            out.append(edge("│") + edge("│").join(" " + p + " " for p in parts) + edge("│"))
+    out.append(rule("└", "┴", "┘"))
+    return out
+
+
+def md_render(text: str, st: Style, width: int) -> str:
+    """마크다운 글을 터미널용으로 그린다. width 는 쓸 수 있는 화면 너비 (표를 맞추는 데만 쓴다)."""
+    lines = text.split("\n")
+    out, i, fence = [], 0, None
+    while i < len(lines):
+        l = lines[i]
+        fm = MD_FENCE.match(l)
+        if fence:
+            if fm and fm.group(2)[0] == fence[0] and len(fm.group(2)) >= len(fence) and not fm.group(3).strip():
+                fence = None
+                out.append(st.dim(l))
+            else:
+                out.append(l)
+            i += 1
+            continue
+        if fm:
+            fence = fm.group(2)
+            out.append(st.dim(l))
+            i += 1
+            continue
+        if ("|" in l and i + 1 < len(lines) and MD_TABLE_SEP.match(lines[i + 1])
+                and len(md_table_row(lines[i + 1])) == len(md_table_row(l))):
+            j = i + 2
+            while j < len(lines) and "|" in lines[j] and lines[j].strip():
+                j += 1
+            out += md_table(lines[i:j], st, width)
+            i = j
+            continue
+        hm = re.match(r"^(#{1,6})\s+(.*?)\s*#*\s*$", l)
+        lm = re.match(r"^(\s*)[-*+]\s+(?:\[([ xX])\]\s+)?(.*)$", l)
+        qm = re.match(r"^\s*>\s?(.*)$", l)
+        if re.match(r"^\s*([-*_])(\s*\1){2,}\s*$", l):
+            out.append(st.dim("─" * max(3, min(width, 80))))
+        elif hm and st.on:
+            codes = ("1", "4") if len(hm.group(1)) == 1 else ("1",)
+            out.append(runs_str(md_inline(hm.group(2), st, codes)))
+        elif lm:
+            box = {" ": "☐ ", "x": "☑ ", "X": "☑ "}.get(lm.group(2) or "", "")
+            out.append(lm.group(1) + "• " + box + runs_str(md_inline(lm.group(3), st)))
+        elif qm and st.on:
+            out.append(st.dim("│ ") + runs_str(md_inline(qm.group(1), st, ("2",))))
+        else:
+            out.append(runs_str(md_inline(l, st)))
+        i += 1
+    return "\n".join(out)
+
+
+def md_width(a) -> int:
+    """마크다운을 맞출 화면 너비: fzf 미리 보기면 그 창, 아니면 터미널 (COLUMNS), 둘 다 없으면 100."""
+    env = os.environ.get("FZF_PREVIEW_COLUMNS")
+    cols = int(env) if env and env.isdigit() else shutil.get_terminal_size((100, 24)).columns
+    return max(20, cols - 2 - (GUTTER if getattr(a, "seq", False) else 0))
+
+
 def indent(text: str, first: str, rest: str) -> str:
     lines = text.rstrip("\n").split("\n") or [""]
     return "\n".join([first + lines[0]] + [(rest + l) if l.strip() else "" for l in lines[1:]])
@@ -1896,7 +2115,10 @@ def render(db: DB, srow, a, st: Style, out, rows=None, label=None):
             if more:
                 body += "\n" + st.dim("     … +%d lines" % more)
         else:
-            body = indent(text.strip("\n"), st.yellow("⏺") + " ", "  ")
+            text = text.strip("\n")
+            if getattr(a, "md_on", False) and role == "assistant":
+                text = md_render(text, st, md_width(a))
+            body = indent(text, st.yellow("⏺") + " ", "  ")
         if gutter:
             # 메시지마다 첫 줄 앞에 @seq (show --around · --from 에 그대로 쓰는 번호), 나머지 줄은 같은 너비로 비운다
             mark = "@%d" % m["seq"]
@@ -1977,7 +2199,7 @@ def pick_session(db: DB, a):
     # 첫 칸(숨김)은 세션 id. 미리 보기는 이 DB 파일(캐시면 캐시)을 바로 읽는다 (원본에 다시 맞추지 않는다)
     feed = "\n".join("%s\t%s" % (r["session_key"], ls_line(r, st)) for r in rows)
     me = os.path.abspath(sys.argv[0])
-    preview = "%s %s show --db %s --color always --no-pager {1}" % (shquote(sys.executable), shquote(me),
+    preview = "%s %s show --db %s --color always --markdown always --no-pager {1}" % (shquote(sys.executable), shquote(me),
                                                                    shquote(db.path))
     p = subprocess.run(["fzf", "--ansi", "--no-sort", "--reverse", "--prompt", "chatlog> ", "--delimiter", "\t",
                         "--with-nth", "2..", "--preview", preview, "--preview-window", "right,60%,wrap"],
@@ -2037,6 +2259,8 @@ def cmd_show(a):
         label = "%d old version(s) kept (--history)" % len(vers)
     if rows is None:
         rows = db.con.execute("SELECT * FROM messages WHERE session_id=? ORDER BY seq", (srow["id"],)).fetchall()
+    # 마크다운은 --color 처럼 화면일 때만 그린다 (파이프·에이전트에는 원문)
+    a.md_on = a.markdown == "always" or (a.markdown == "auto" and sys.stdout.isatty())
     if a.around is not None and not any(m["seq"] == a.around for m in rows):
         die("#%d has no message @%d (its messages are @0 to @%d)" % (srow["id"], a.around, len(rows) - 1), 1)
     p = pager_out(a)
@@ -2224,7 +2448,7 @@ USAGE_EN = """usage: chatlog import [--db <file>] [--claude <dir>]... [--cursor 
        chatlog search [<target>] [<filters>] [<message filters>] [-l] [--fts] [-w <n>] [-A <n>] [-B <n>] [-C <n>]
                       [-n <count>] [--porcelain] <words>...
        chatlog show   [<target>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager]
-                      [--from <seq>] [--to <seq>] [--around <seq> [-C <n>]] [--seq] [<session>]
+                      [--from <seq>] [--to <seq>] [--around <seq> [-C <n>]] [--seq] [--markdown <when>] [<session>]
        chatlog info   [<target>]
        chatlog rm     [--db <file>] [-y] [--dry-run] [--gone] [<session>...]
        chatlog backup [--db <file>] [--to <dir>] [--keep <n>] [-q]
@@ -2275,6 +2499,10 @@ show range
     --around <seq> [-C <n>]     the message @<seq> and <n> shown messages on each side (default 5)
     --seq                       mark each message with its @seq
 
+show output
+    --markdown <when>           draw the answers' markdown: tables with lines, headings, bold, code;
+                                auto (default: on a terminal), always or never (the text as written)
+
 sessions are named by the number ls shows, or the start of their id (digits only means a number)
 
 common
@@ -2287,7 +2515,7 @@ USAGE_KO = """사용법: chatlog import [--db <파일>] [--claude <디렉터리>
         chatlog search [<대상>] [<조건>] [<메시지 조건>] [-l] [--fts] [-w <n>] [-A <n>] [-B <n>] [-C <n>]
                        [-n <개수>] [--porcelain] <낱말>...
         chatlog show   [<대상>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager]
-                       [--from <seq>] [--to <seq>] [--around <seq> [-C <n>]] [--seq] [<세션>]
+                       [--from <seq>] [--to <seq>] [--around <seq> [-C <n>]] [--seq] [--markdown <언제>] [<세션>]
         chatlog info   [<대상>]
         chatlog rm     [--db <파일>] [-y] [--dry-run] [--gone] [<세션>...]
         chatlog backup [--db <파일>] [--to <디렉터리>] [--keep <n>] [-q]
@@ -2337,6 +2565,10 @@ show 범위
     --from <seq>, --to <seq>    @<seq> 부터 @<seq> 까지만 (search 가 찾은 메시지마다 @seq 를 보인다)
     --around <seq> [-C <n>]     @<seq> 메시지와 그 앞뒤로 보이는 메시지 <n> 개씩 (기본 5)
     --seq                       메시지마다 @seq 를 붙인다
+
+show 출력
+    --markdown <언제>           답의 마크다운을 그린다: 표는 선으로, 제목·굵게·코드는 글자 모양으로.
+                                auto (기본: 터미널이면), always, never (쓰인 그대로)
 
 세션은 ls 의 번호나 세션 id 의 앞부분으로 가리킨다 (숫자만이면 번호)
 
@@ -2467,6 +2699,7 @@ def build_parser():
     s.add_argument("--around", type=int, metavar="SEQ")
     s.add_argument("--context", "-C", type=int, metavar="N")
     s.add_argument("--seq", action="store_true")
+    s.add_argument("--markdown", choices=("auto", "always", "never"), default="auto")
     s.add_argument("session", nargs="?")
 
     s = sub.add_parser("rm", add_help=False, parents=[common])
