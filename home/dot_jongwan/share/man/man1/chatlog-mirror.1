@@ -3,13 +3,13 @@
 .\" 옵션을 바꾸면 명령의 짧은 사용법(USAGE_EN, USAGE_KO)과 두 판을 같이 고친다.
 .TH CHATLOG-MIRROR 1 "2026-12-09" "dotfiles" "User Commands"
 .SH NAME
-chatlog\-mirror \- copy Claude Code and Cursor conversation records into a folder, such as a cloud drive
+chatlog\-mirror \- copy Claude Code, Cursor and Cursor CLI conversation records into a folder, such as a cloud drive
 .SH SYNOPSIS
 .nf
-\fBchatlog\-mirror\fR [\fB\-\-claude\fR \fIdir\fR] [\fB\-\-cursor\fR \fIdir\fR] [\fB\-n\fR] [\fB\-q\fR] [\fIdest\fR]
+\fBchatlog\-mirror\fR [\fB\-\-claude\fR \fIdir\fR] [\fB\-\-cursor\fR \fIdir\fR] [\fB\-\-cursor\-cli\fR \fIdir\fR] [\fB\-n\fR] [\fB\-q\fR] [\fIdest\fR]
 .fi
 .SH DESCRIPTION
-Copies the files in which Claude Code and Cursor keep their conversations into \fIdest\fR, in the same layout,
+Copies the files in which Claude Code, Cursor and the Cursor CLI keep their conversations into \fIdest\fR, in the same layout,
 so that they can be read there in place of the originals: by \fBchatlog\fR(1) on this or another computer, or
 by anything else that reads the originals. Point \fIdest\fR into a folder that iCloud Drive, OneDrive or
 Dropbox synchronizes, and run it daily.
@@ -18,7 +18,8 @@ Only files that changed since the last run are copied. Nothing is ever removed f
 deletes sessions after \fBcleanupPeriodDays\fR (30 days unless set), and their copies stay.
 .PP
 The originals are only read. Claude Code's files are copied as they are, keeping their modification time, and
-copied again if they changed while being copied. Cursor's SQLite databases are not opened where they are:
+copied again if they changed while being copied. Cursor's and the Cursor CLI's SQLite databases are not
+opened where they are:
 each one and its write\-ahead log are copied byte for byte to a temporary directory, and from that copy SQLite
 writes a single, consistent file with no write\-ahead log. Cursor may stay open.
 .PP
@@ -36,6 +37,10 @@ Cursor's chats. The other files in \fIglobalStorage\fR (extension data) are not 
 Which project each chat belongs to, and the older chat panel's history. The rest of each workspace directory
 (images, caches) is not copied.
 .TP
+\fIdest\fR\fB/cursor\-cli/chats/\fR\fIhash\fR\fB/\fR\fIchat\fR\fB/meta.json\fR, \fB.../store.db\fR
+Cursor CLI chats, one directory each. Subagent chats, chats with no messages and \fIprompt_history.json\fR are
+not copied.
+.TP
 \fIdest\fR\fB/.chatlog\-mirror.json\fR
 For each database, the size and modification time of the original when it was last copied, so that an
 unchanged database is not copied again.
@@ -52,9 +57,12 @@ Claude Code's \fIprojects\fR directory. Default: \fI~/.claude/projects\fR (\fB$C
 \fB\-\-cursor\fR \fIdir\fR
 Cursor's \fIUser\fR directory, or the directory above it. Default: \fI~/Library/Application Support/Cursor/User\fR
 on macOS, \fI~/.config/Cursor/User\fR elsewhere.
+.TP
+\fB\-\-cursor\-cli\fR \fIdir\fR
+The Cursor CLI's \fIchats\fR directory, or the directory above it. Default: \fI~/.cursor/chats\fR.
 .PP
-With neither \fB\-\-claude\fR nor \fB\-\-cursor\fR, the default places that exist are copied; with either, only what
-is given.
+With none of \fB\-\-claude\fR, \fB\-\-cursor\fR and \fB\-\-cursor\-cli\fR, the default places that exist are copied;
+with any, only what is given.
 .TP
 \fB\-n\fR, \fB\-\-dry\-run\fR
 Print what would be copied, and write nothing.
@@ -68,9 +76,9 @@ Print the short usage. \fB\-\-help\fR opens this manual.
 Read it with \fBchatlog\fR, which also only reads it:
 .PP
 .nf
-chatlog ls \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor"
-chatlog search \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor" rsync
-chatlog import \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor"
+chatlog ls \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor" \-\-cursor\-cli "$M/cursor\-cli"
+chatlog search \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor" \-\-cursor\-cli "$M/cursor\-cli" rsync
+chatlog import \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor" \-\-cursor\-cli "$M/cursor\-cli"
 .fi
 .PP
 To run it daily from \fBcron\fR(8), add a line such as

@@ -1,14 +1,16 @@
 #!/usr/bin/env python3
-# chatlog-mirror: Claude Code 와 Cursor 의 대화 기록 원본을 디렉터리 하나(클라우드 드라이브 폴더 등)에 복제한다.
+# chatlog-mirror: Claude Code, Cursor (앱), Cursor CLI 의 대화 기록 원본을 디렉터리 하나(클라우드 드라이브 폴더 등)에 복제한다.
 # 설계는 저장소의 docs/chatlog-mirror.md. 사용자 문서의 원본은 man 페이지다: ../share/man/man1/chatlog-mirror.1 (영어),
 # ../share/man/ko.UTF-8/man1/chatlog-mirror.1 (한국어). `-h` 는 아래 USAGE_EN · USAGE_KO, `--help` 는 그 man 페이지를 연다.
 # 옵션을 바꾸면 build_parser, 짧은 사용법 두 벌, man 페이지 두 벌을 같이 고친다 (test/chatlog-mirror/run 이 본다).
 #
-# 복제본은 원본과 같은 모양이라 원본 대신 읽을 수 있다 (chatlog --claude <복제본>/claude/projects --cursor <복제본>/cursor):
+# 복제본은 원본과 같은 모양이라 원본 대신 읽을 수 있다
+# (chatlog --claude <복제본>/claude/projects --cursor <복제본>/cursor --cursor-cli <복제본>/cursor-cli):
 #   <복제본>/claude/projects/<프로젝트>/<세션>.jsonl
 #   <복제본>/cursor/User/globalStorage/state.vscdb
 #   <복제본>/cursor/User/workspaceStorage/<해시>/{workspace.json,state.vscdb}
-# 원본은 읽기만 한다. Cursor 의 SQLite 는 원본을 열지 않고 (-wal 과 함께) 바이트를 임시 디렉터리에 복사해 그 사본을 열고,
+#   <복제본>/cursor-cli/chats/<해시>/<대화 UUID>/{meta.json,store.db}
+# 원본은 읽기만 한다. Cursor 의 SQLite (앱의 state.vscdb, CLI 의 store.db) 는 원본을 열지 않고 (-wal 과 함께) 바이트를 임시 디렉터리에 복사해 그 사본을 열고,
 # SQLite 백업으로 WAL 없는 파일 하나를 만들어 임시 이름으로 쓴 뒤 바꿔 넣는다 (동기화 도구가 반쯤 쓴 파일을 보지 않게).
 # 원본에서 사라진 파일은 복제본에서 지우지 않는다: Claude Code 가 오래된 세션을 지운 뒤에도 남기는 것이 목적이다.
 # 파이썬 표준 라이브러리만 쓴다 (macOS /usr/bin/python3 3.9 에서 돈다).
@@ -49,6 +51,18 @@ def default_cursor_dir() -> str:
         return os.path.expanduser("~/Library/Application Support/Cursor/User")
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(base, "Cursor", "User")
+
+
+def default_cursor_cli_dir() -> str:
+    return os.path.expanduser("~/.cursor/chats")
+
+
+def cursor_cli_dir(path: str) -> str:
+    """chats 디렉터리 대신 그 위(~/.cursor)를 줘도 chats 로 바꾼다 (chatlog 와 같은 규칙)."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if os.path.isdir(os.path.join(path, "chats")):
+        return os.path.join(path, "chats")
+    return path
 
 
 def cursor_user_dir(path: str) -> str:
@@ -236,40 +250,73 @@ def mirror_cursor(m: Mirror, src: str):
                                                     count(res), " (dry run)" if m.dry else ""))
 
 
+def is_subagent(conv: str) -> bool:
+    try:
+        with open(os.path.join(conv, "meta.json"), encoding="utf-8") as f:
+            v = json.load(f)
+    except (OSError, ValueError):
+        return False
+    return isinstance(v, dict) and bool(v.get("isSubagent"))
+
+
+def mirror_cursor_cli(m: Mirror, src: str):
+    """<src>/<해시>/<UUID>/ 가운데 store.db 가 있는 대화마다 meta.json 과 store.db 를 <복제본>/cursor-cli/chats/ 아래
+    같은 자리에. chatlog 가 읽지 않는 것(서브에이전트 대화, prompt_history.json)은 Claude 쪽처럼 두지 않는다."""
+    base = os.path.join(m.dest, "cursor-cli", "chats")
+    res = []
+    for d in sorted(glob.glob(os.path.join(glob.escape(src), "*", "*", ""))):
+        d = os.path.dirname(d)
+        if not os.path.isfile(os.path.join(d, "store.db")) or is_subagent(d):
+            continue  # 대화가 없는 것 (meta.json 만), 서브에이전트
+        rel = os.path.relpath(d, src)
+        out = os.path.join(base, rel)
+        r = [m.copy_file(os.path.join(d, "meta.json"), os.path.join(out, "meta.json"), "cursor-cli %s/meta.json" % rel)]
+        r.append(m.copy_db(os.path.join(d, "store.db"), os.path.join(out, "store.db"), "cursor-cli %s/store.db" % rel))
+        res.append("failed" if "failed" in r else "copied" if "copied" in r else "same")
+    if not m.quiet:
+        note("cursor-cli: %s chats%s" % (count(res), " (dry run)" if m.dry else ""))
+
+
+MIRRORS = {"claude": mirror_claude, "cursor": mirror_cursor, "cursor-cli": mirror_cursor_cli}
+
+
 # --- 도움말 · 인자 ----------------------------------------------------------------------
 
-USAGE_EN = """usage: chatlog-mirror [--claude <dir>] [--cursor <dir>] [-n] [-q] <dest>
+USAGE_EN = """usage: chatlog-mirror [--claude <dir>] [--cursor <dir>] [--cursor-cli <dir>] [-n] [-q] <dest>
 
-Copy Claude Code and Cursor conversation records into <dest> (a cloud drive folder, say), in the same layout,
+Copy Claude Code, Cursor and Cursor CLI conversation records into <dest> (a cloud drive folder, say), in the same layout,
 so they can be read there instead of the originals. Only what changed is copied, and nothing is removed from
 <dest>, so sessions the agents have deleted stay. The originals are only read.
 
     <dest>              where the copy goes (default $CHATLOG_MIRROR); its parent must exist
     --claude <dir>      Claude Code's projects directory (default ~/.claude/projects)
     --cursor <dir>      Cursor's User directory (default ~/Library/Application Support/Cursor/User)
-                        with either, only what is given is copied
+    --cursor-cli <dir>  the Cursor CLI's chats directory (default ~/.cursor/chats)
+                        with any of these, only what is given is copied
     -n, --dry-run       show what would be copied; copy nothing
     -q, --quiet         print nothing unless something goes wrong
     -h                  this text; --help opens the manual
 
-read the copy with: chatlog ls --claude <dest>/claude/projects --cursor <dest>/cursor
+read the copy with: chatlog ls --claude <dest>/claude/projects --cursor <dest>/cursor --cursor-cli <dest>/cursor-cli
 """
 
-USAGE_KO = """사용법: chatlog-mirror [--claude <디렉터리>] [--cursor <디렉터리>] [-n] [-q] <복제본>
+USAGE_KO = """사용법: chatlog-mirror [--claude <디렉터리>] [--cursor <디렉터리>] [--cursor-cli <디렉터리>] [-n] [-q] <복제본>
 
-Claude Code 와 Cursor 의 대화 기록을 <복제본> (예: 클라우드 드라이브 폴더) 에 같은 모양으로 복사해, 원본 대신
+Claude Code, Cursor, Cursor CLI 의 대화 기록을 <복제본> (예: 클라우드 드라이브 폴더) 에 같은 모양으로 복사해, 원본 대신
 거기서 읽을 수 있게 한다. 바뀐 것만 복사하고 <복제본> 에서는 아무것도 지우지 않으므로, 에이전트가 지운 세션도
 남는다. 원본은 읽기만 한다.
 
     <복제본>              복사할 곳 (기본 $CHATLOG_MIRROR). 그 위 디렉터리는 있어야 한다
     --claude <디렉터리>   Claude Code 의 projects 디렉터리 (기본 ~/.claude/projects)
     --cursor <디렉터리>   Cursor 의 User 디렉터리 (기본 ~/Library/Application Support/Cursor/User)
+    --cursor-cli <디렉터리>
+                          Cursor CLI 의 chats 디렉터리 (기본 ~/.cursor/chats)
                           하나라도 주면 준 것만 복사한다
     -n, --dry-run         복사할 것을 보이기만 한다
     -q, --quiet           잘못된 일이 없으면 아무것도 내지 않는다
     -h                    이 글. --help 는 설명서를 연다
 
-복제본 읽기: chatlog ls --claude <복제본>/claude/projects --cursor <복제본>/cursor
+복제본 읽기: chatlog ls --claude <복제본>/claude/projects --cursor <복제본>/cursor --cursor-cli <복제본>/cursor-cli
 """
 
 
@@ -318,6 +365,7 @@ def build_parser():
     p.add_argument("--help", dest="long_help", action="store_true")
     p.add_argument("--claude", metavar="DIR")
     p.add_argument("--cursor", metavar="DIR")
+    p.add_argument("--cursor-cli", metavar="DIR")
     p.add_argument("-n", "--dry-run", action="store_true")
     p.add_argument("-q", "--quiet", action="store_true")
     p.add_argument("dest", nargs="?")
@@ -345,21 +393,24 @@ def main(argv=None):
     if not os.path.isdir(os.path.dirname(dest)):
         die("%s does not exist (is the drive mounted?)" % os.path.dirname(dest))
 
-    if a.claude or a.cursor:
+    if a.claude or a.cursor or a.cursor_cli:
         srcs = []
-        for agent, p in (("claude", a.claude), ("cursor", a.cursor)):
+        for agent, p in (("claude", a.claude), ("cursor", a.cursor), ("cursor-cli", a.cursor_cli)):
             if p:
                 p = os.path.abspath(os.path.expanduser(p))
                 if agent == "cursor":
                     p = cursor_user_dir(p)
+                elif agent == "cursor-cli":
+                    p = cursor_cli_dir(p)
                 if not os.path.isdir(p):
                     die("no such directory: %s" % p, 1)
                 srcs.append((agent, p))
     else:
-        srcs = [(agent, p) for agent, p in (("claude", default_claude_dir()), ("cursor", default_cursor_dir()))
-                if os.path.isdir(p)]
+        defaults = (("claude", default_claude_dir()), ("cursor", default_cursor_dir()),
+                    ("cursor-cli", default_cursor_cli_dir()))
+        srcs = [(agent, p) for agent, p in defaults if os.path.isdir(p)]
         if not srcs:
-            die("found neither %s nor %s; give --claude or --cursor" % (default_claude_dir(), default_cursor_dir()), 1)
+            die("found none of %s; give --claude, --cursor or --cursor-cli" % ", ".join(p for _, p in defaults), 1)
     for agent, p in srcs:
         if inside(dest, p) or inside(p, dest):
             die("%s and the %s data at %s must not contain each other" % (dest, agent, p))
@@ -369,7 +420,7 @@ def main(argv=None):
     m = Mirror(dest, a.dry_run, a.quiet)
     try:
         for agent, p in srcs:
-            (mirror_claude if agent == "claude" else mirror_cursor)(m, p)
+            MIRRORS[agent](m, p)
     except KeyboardInterrupt:
         return 130
     finally:
