@@ -40,6 +40,9 @@ Claude Code, Cursor (앱), Cursor CLI 의 대화 기록을 SQLite 파일 하나�
 | Cursor CLI 를 에이전트 `cursor-cli` 로 따로 둔다. 소스 옵션 `--cursor-cli <디렉터리>` (기본 `~/.cursor/chats`), `--agent cursor-cli` | 사용자 요구로 읽게 하고 (2026-12-09), 따로 둘지는 구현하며 정함. 앱과 저장 위치·형식이 달라 소스 범위(`source_scope`, 사라짐 판정)를 에이전트·경로 단위로 가르는 지금 구조에 맞고, 목록에서 앱과 CLI 를 가려 볼 수 있다 |
 | Cursor CLI 는 `store.db` 의 루트 blob 이 가리키는 메시지 JSON 만 읽는다. protobuf 는 루트의 field 1 (메시지 순서) 말고는 풀지 않는다 | 구현하며 정함. 메시지 JSON 은 AI SDK 꼴이라 뜻이 분명하고, protobuf 는 스키마 없이 필드 번호로만 읽어야 해 판이 바뀌면 조용히 틀린다. 그 값으로 메시지마다의 시각과 추론 글은 잃는다 (아래 "Cursor CLI") |
 | Cursor CLI 의 서브에이전트 대화는 읽지 않는다 | 구현하며 정함. Claude 의 `subagents/` 와 같은 규칙 |
+| 에이전트가 쓰기 좋게: `show --from` · `--to` · `--around <seq> -C <n>` · `--seq`, `search -w` · `-A` · `-B` · `-C`, 조건 `--session` · `--exclude` · `--kind` · `--tool`, 사용법 스킬 `jw:chatlog` | 사용자 요구 (2026-12-09). 지금 대화를 빼는 것은 부르는 쪽이 한다: `chatlog` 는 지금 세션을 모르고, `--exclude` 는 맞는 세션이 없어도 오류가 아니다 |
+| `show -C` 와 `search -A/-B/-C` 는 보이는 메시지로 센다 (`show` 는 그 옵션대로 숨기는 것을 빼고, `search` 는 생각·meta 를 뺀다). `--from` · `--to` 와 `--around` 의 기준은 seq | 구현하며 정함. "앞뒤 3개" 가 숨긴 메시지에 먹히지 않게. 가지 판정은 자르기 전 세션 전체로 한다 |
+| `search --porcelain` 의 글은 맞은 곳 둘레로 자른다 (전에는 앞에서 200 글자). 맥락을 주면 여섯째 칸 `hit`/`context` 를 더한다 | 구현하며 정함. 맥락이 없을 때의 다섯 칸은 그대로 |
 | JSON 출력은 없다. 스크립트용은 `--porcelain` (탭 구분) 과 DB 를 `sqlite3` 로 직접 묻는 것 | 저장소의 다른 도구(wtr, git-shelf, decaffeinate)와 같게 |
 
 "구현하며 정함" 은 사용자가 따로 답하지 않은 항목이다. 바꾸려면 여기를 고친다.

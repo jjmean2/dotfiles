@@ -15,6 +15,8 @@
   - [OR · NOT · 구절로 찾기](#or--not--구절로-찾기)
 - [목록 보기](#목록-보기)
 - [대화 다시 읽기](#대화-다시-읽기)
+- [긴 대화의 일부만 읽기](#긴-대화의-일부만-읽기)
+- [에이전트가 찾게 하기 (jw:chatlog 스킬)](#에이전트가-찾게-하기-jwchatlog-스킬)
 - [import 없이 지금 기록에서 바로 보기](#import-없이-지금-기록에서-바로-보기)
 - [백업해 둔 기록·외장 디스크의 기록 보기](#백업해-둔-기록외장-디스크의-기록-보기)
 - [지워지기 전에 남기기: 정기 실행](#지워지기-전에-남기기-정기-실행)
@@ -114,6 +116,40 @@ chatlog search -l --since 2026-11-01 migration        # 11월 이후 migration �
 
 `--since` · `--until` 의 날짜는 현지 시간이다.
 
+세션과 메시지 종류로도 거른다.
+
+```sh
+chatlog search --session 12 retry                     # 12번 세션 안에서만 (여러 번 줄 수 있다)
+chatlog search --exclude 12 --exclude aaaa1111 retry  # 이 세션들은 빼고 (번호나 세션 id 앞부분)
+chatlog search --kind tool_use rsync                  # 도구 호출에서만 (text, thinking, tool_use, tool_result, meta)
+chatlog search --tool bash rsync                      # Bash 도구의 호출과 출력에서만 (대소문자 무시)
+```
+
+`--exclude` 는 맞는 세션이 없어도 오류가 아니다. 에이전트가 자기 대화를 늘 빼 두는 데 쓴다 (아래 스킬 절).
+
+### 맞은 곳 둘레 보기: `-w`, `-A` · `-B` · `-C`
+
+`-w <n>` 은 메시지에서 맞은 곳 둘레를 몇 글자 보일지 정한다 (기본 160, `0` 이면 메시지 전체).
+
+```
+$ chatlog search -w 30 아카이브
+#1 @5  2026-11-01 19:00  claude      /Users/me/dev/app  rsync 옵션 정리
+    assistant  `rsync -a` 는 아카이브 모드다.
+```
+
+`-A <n>` · `-B <n>` · `-C <n>` 은 grep 처럼 같은 세션에서 뒤 · 앞 · 앞뒤 메시지 n 개를 함께 보인다. 맞은 메시지는 `»`,
+겹친 창은 한 덩이로 합치고, 떨어진 덩이 사이에는 `--` 를 둔다. 생각과 끼워 넣은 안내(meta)는 맥락으로 세지 않는다.
+
+```
+$ chatlog search -C 1 rsync
+#1 @0  2026-11-01 19:00  claude      /Users/me/dev/app  rsync 옵션 정리
+» @0     user  rsync 옵션을 알려줘
+» @3     assistant(Bash)  {"command":"man rsync | head"}
+  @4     tool  line1 line2 line3 line4 line5 line6 line7 line8 line9 line10
+» @5     assistant  `rsync -a` 는 아카이브 모드다.
+  @6     user  sidechain 질문
+```
+
 ### OR · NOT · 구절로 찾기
 
 `--fts` 는 낱말을 SQLite 전문 검색 질의로 그대로 넘긴다. 각 항은 세 글자 이상이어야 한다.
@@ -180,6 +216,58 @@ Claude Code · /Users/me/dev/app · main · claude-test-1
 | 대화만 (도구 호출·출력 빼기) | `--no-tools` |
 | 숨긴 것을 모두 (생각, 끼워 넣은 안내, 서브에이전트, 되감기로 버린 가지, 도구 출력 전체) | `-a` |
 | 원본 레코드(JSON)까지 | `--raw` |
+
+## 긴 대화의 일부만 읽기
+
+`search` 가 보인 `@seq`(세션 안의 메시지 번호)로 그 둘레만 그린다. `--around <seq>` 는 그 메시지와 앞뒤로 보이는 메시지
+`-C <n>` 개씩 (기본 5), `--from` · `--to` 는 seq 범위다 (양끝 포함). `--seq` 는 메시지마다 번호를 왼쪽에 붙인다.
+
+```
+$ chatlog show --seq --around 3 -C 1 1
+rsync 옵션 정리
+Claude Code · /Users/me/dev/app · main · claude-test-1
+#1  aaaa1111-0000  2026-11-01 19:00 → 19:00  7 messages  @mac-mini
+
+       ── 2026-11-01 19:00 ────────────────────
+@0     > rsync 옵션을 알려줘
+
+@3     ⏺ Bash(man rsync | head)
+@4       ⎿  line1
+            line2
+            line3
+            line4
+            line5
+            line6
+            … +4 lines
+
+… 1 later message not in the range
+```
+
+- 번호는 숨긴 메시지(생각, meta 등)도 세므로 건너뛴다 (`@1`, `@2` 는 meta 와 생각이다). `-C` 는 보이는 메시지로 센다.
+- `--around` 로 가리킨 메시지는 숨기는 것이어도 보이고, 왜 숨기는 것인지 한 줄로 알린다.
+- 세션 번호는 대상마다 다르다. `search --live` 로 찾았으면 `show --live` 로 연다.
+
+```sh
+chatlog show --from 200 --to 260 --no-tools 42   # 200~260 번 메시지의 대화만
+chatlog show --from 400 42                       # 400 번부터 끝까지
+```
+
+## 에이전트가 찾게 하기 (jw:chatlog 스킬)
+
+jw 플러그인의 `chatlog` 스킬(`/jw:chatlog`)이 Claude Code 에게 이 도구를 쓰는 순서를 알려 준다. "지난번에 그 얘기 어디서
+했지" 같은 질문에 에이전트가 스스로 부른다. 스킬은 읽기 명령(`ls` · `search` · `show` · `info`)만 쓰고, `import` 는 묻고 한다.
+
+에이전트가 따르는 순서는 사람에게도 쓸모가 있다:
+
+```sh
+chatlog search --live --exclude "$CLAUDE_CODE_SESSION_ID" -l retry          # 1. 어느 세션인지 (지금 대화는 빼고)
+chatlog search --live --session 42 -w 300 -C 2 retry                        # 2. 그 세션 안 어디인지
+chatlog show --live --seq --around 120 -C 5 42                              # 3. 그 부분만 읽기
+```
+
+`$CLAUDE_CODE_SESSION_ID` 는 Claude Code 가 Bash 도구에 넘기는 지금 세션의 id 다 (세션 기록 파일의 이름과 같다).
+`chatlog` 자신은 지금 대화가 무엇인지 모른다. 스킬은 이 셸 변수 대신 스킬 본문의 `${CLAUDE_SESSION_ID}` 를 쓴다: Claude Code 가
+스킬을 읽힐 때 값으로 바꿔 넣으므로 명령에 값이 그대로 들어간다. 변수가 든 명령은 권한 검사가 미리 확인하지 못해 막힌다.
 
 ## import 없이 지금 기록에서 바로 보기
 
@@ -345,7 +433,14 @@ $ chatlog ls --porcelain
 ```
 
 칸: 번호, 에이전트, 세션 id, 시작, 끝, 호스트, 프로젝트, 메시지 수, 제목, 원본이 사라진 때, 옛 버전 수.
-`search --porcelain` 은 세션 번호, 메시지 번호, 시각, 역할, 한 줄로 편 글이다.
+`search --porcelain` 은 세션 번호, 메시지 번호, 시각, 역할, 한 줄로 편 글이다 (글은 `-w` 대로 자른다. 기본 200 글자).
+`-A` · `-B` · `-C` 를 주면 여섯째 칸이 `hit` 나 `context` 이고, 줄은 세션 순서로 나온다.
+
+```
+$ chatlog search --porcelain -B 1 아카이브
+1	4	2026-11-01T10:00:03.000Z	tool	line1 line2 line3 line4 line5 line6 line7 line8 line9 line10	context
+1	5	2026-11-01T10:00:04.000Z	assistant	`rsync -a` 는 아카이브 모드다.	hit
+```
 
 ```sh
 # 프로젝트별 세션 수

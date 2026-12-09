@@ -70,6 +70,7 @@ def default_cursor_cli_dir() -> str:
 
 # 에이전트: DB 의 sessions.agent 값 → 목록에 쓰는 이름, show 머리의 이름
 AGENTS = ("claude", "cursor", "cursor-cli")
+KINDS = ("text", "thinking", "tool_use", "tool_result", "meta")
 AGENT_NAMES = {"claude": "Claude Code", "cursor": "Cursor", "cursor-cli": "Cursor CLI"}
 
 
@@ -1425,8 +1426,23 @@ def reconcile_missing(db: DB, agent: str, path: str, seen: set) -> tuple:
 # --- 조건 (ls · search 공용) ------------------------------------------------------------
 
 
-def session_filters(a, alias="s"):
+def session_filters(a, db=None, alias="s"):
     where, args = [], []
+    refs = getattr(a, "session", None) or []
+    if refs:
+        ids = sorted({resolve_session(db, r)["id"] for r in refs})
+        where.append("%s.id IN (%s)" % (alias, ",".join("?" * len(ids))))
+        args += ids
+    for ref in getattr(a, "exclude", None) or []:
+        # 맞는 세션이 없어도 오류가 아니다 (빼려던 세션이 이 대상에 아직 없을 수 있다).
+        # 숫자만이면 ls 의 번호, 아니면 세션 id 의 앞부분 (맞는 것을 모두 뺀다)
+        ref = ref.strip()
+        if re.fullmatch(r"#?\d+", ref):
+            where.append("%s.id <> ?" % alias)
+            args.append(int(ref.lstrip("#")))
+        elif ref:
+            where.append("%s.session_key NOT LIKE ? ESCAPE '\\'" % alias)
+            args.append(like_escape(ref) + "%")
     if getattr(a, "agent", None):
         where.append("%s.agent = ?" % alias)
         args.append(a.agent)
@@ -1465,7 +1481,7 @@ def short_path(p: str | None) -> str:
 
 def cmd_ls(a):
     db = open_target(a)
-    where, args = session_filters(a)
+    where, args = session_filters(a, db)
     for w in [w for t in a.words for w in t.split()]:
         where.append("(s.title LIKE ? ESCAPE '\\' OR s.project_path LIKE ? ESCAPE '\\')")
         args += ["%" + like_escape(w) + "%"] * 2
@@ -1518,7 +1534,7 @@ def cmd_search(a):
     if not terms:
         die("give something to search for")
     db = open_target(a)
-    where, args = session_filters(a)
+    where, args = session_filters(a, db)
     use_fts = []
     use_like = []
     if a.fts:
@@ -1548,8 +1564,22 @@ def cmd_search(a):
     if a.role:
         mwhere.append("m.role = ?")
         args.append(a.role)
-    if not a.thinking:
+    if a.kind:
+        mwhere.append("m.kind = ?")
+        args.append(a.kind)
+    if a.tool:
+        mwhere.append("m.tool_name = ? COLLATE NOCASE")
+        args.append(a.tool)
+    if not a.thinking and a.kind != "thinking":
         mwhere.append("m.kind <> 'thinking'")
+    nb = a.before if a.before is not None else (a.context or 0)
+    na = a.after if a.after is not None else (a.context or 0)
+    if min(nb, na) < 0 or (a.width is not None and a.width < 0):
+        die("-A, -B, -C and -w take 0 or more")
+    ctx = any(x is not None for x in (a.after, a.before, a.context))  # -C 0 도 맥락 꼴 (grep 처럼 덩이를 가른다)
+    if a.sessions and (ctx or a.width is not None):
+        die("-l lists sessions; -A, -B, -C and -w are for messages")
+    width = a.width if a.width is not None else (200 if a.porcelain else 160)
     allw = where + mwhere
     st = Style(want_color(a.color, sys.stdout))
     hl_words = [] if a.fts else [w for t in terms for w in t.split()]
@@ -1574,24 +1604,107 @@ def cmd_search(a):
         rows = db.con.execute(sql, args + [lim]).fetchall()
     except sqlite3.OperationalError as e:
         die("bad query: %s" % e)
+    if ctx:
+        search_context(db, a, rows, nb, na, width, hl_words, st)
+        return 0 if rows else 1
     for r in rows:
         if a.porcelain:
             print("%d\t%d\t%s\t%s\t%s" % (r["session_id"], r["seq"], r["ts"] or "", r["role"],
-                                          one_line(r["text"], 200)))
+                                          snippet(r["text"] or "", hl_words, Style(False), width)))
             continue
-        agent = agent_label(r["agent"], st)
-        who = {"user": st.green("user"), "assistant": st.yellow("assistant"), "tool": st.dim("tool")}.get(r["role"], r["role"])
-        if r["kind"] == "tool_use":
-            who += st.dim("(%s)" % (r["tool_name"] or "?"))
-        print("%s %s  %s  %s  %s  %s" % (
-            st.bold("#%d" % r["session_id"]), st.dim("@%d" % r["seq"]), local_time(r["ts"] or r["s_started"]),
-            agent, st.blue(short_path(r["project_path"])), st.dim(one_line(r["title"] or "", 50))))
-        print("    %s  %s" % (who, snippet(r["text"] or "", hl_words, st)))
+        print(hit_header(r, r, st))
+        print(hit_body("    %s  " % msg_who(r, st), r["text"] or "", hl_words, st, width))
     return 0 if rows else 1
 
 
+def hit_header(r, srow, st: Style) -> str:
+    """검색 결과 한 덩이의 머리 줄: #세션 @seq 시각 에이전트 프로젝트 제목."""
+    return "%s %s  %s  %s  %s  %s" % (
+        st.bold("#%d" % r["session_id"]), st.dim("@%d" % r["seq"]), local_time(r["ts"] or srow["s_started"]),
+        agent_label(srow["agent"], st), st.blue(short_path(srow["project_path"])), st.dim(one_line(srow["title"] or "", 50)))
+
+
+def msg_who(r, st: Style) -> str:
+    who = {"user": st.green("user"), "assistant": st.yellow("assistant"), "tool": st.dim("tool")}.get(r["role"], r["role"])
+    if r["kind"] in ("tool_use", "tool_result") and r["tool_name"]:
+        who += st.dim("(%s)" % r["tool_name"])
+    elif r["kind"] in ("thinking", "meta"):
+        who += st.dim("(%s)" % r["kind"])
+    return who
+
+
+def hit_body(lead: str, text: str, words, st: Style, width: int) -> str:
+    """lead 뒤에 메시지의 조각을 붙인다. width 가 0 이면 메시지 전체를 줄바꿈째 (둘째 줄부터 들여 쓴다)."""
+    if width:
+        return lead + snippet(text, words, st, width)
+    body = highlight(text.strip("\n"), words, st)
+    return indent(body, lead, " " * 8)
+
+
+def search_context(db: DB, a, rows, nb: int, na: int, width: int, words, st: Style):
+    """찾은 메시지마다 같은 세션의 앞 nb 개, 뒤 na 개 메시지를 함께 낸다 (grep -B/-A 처럼). 맥락으로 세는 메시지는
+    생각(--thinking 이 없으면)과 끼워 넣은 메시지(meta)를 뺀 것이다. 찾은 메시지는 그런 것이어도 낸다.
+    겹치거나 맞닿은 창은 한 덩이로 합치고, 덩이 사이에 -- 를 둔다. 세션은 가장 최근에 찾은 것부터, 세션 안은 seq 순."""
+    order, by_sid = [], {}
+    for r in rows:
+        if r["session_id"] not in by_sid:
+            order.append(r["session_id"])
+            by_sid[r["session_id"]] = []
+        by_sid[r["session_id"]].append(r)
+    first = True
+    for sid in order:
+        hits = {r["seq"]: r for r in by_sid[sid]}
+        srow = by_sid[sid][0]
+        q = "SELECT * FROM messages WHERE session_id=? AND kind <> 'meta'"
+        if not a.thinking:
+            q += " AND kind <> 'thinking'"
+        ms = {m["seq"]: m for m in db.con.execute(q + " ORDER BY seq", (sid,))}
+        ms.update(hits)
+        seqs = sorted(ms)
+        pos = {x: i for i, x in enumerate(seqs)}
+        keep = set()
+        for x in hits:
+            i = pos[x]
+            keep.update(range(max(0, i - nb), min(len(seqs), i + na + 1)))
+        blocks, cur = [], []
+        for i in sorted(keep):
+            if cur and i != cur[-1] + 1:
+                blocks.append(cur)
+                cur = []
+            cur.append(i)
+        if cur:
+            blocks.append(cur)
+        for blk in blocks:
+            msgs = [ms[seqs[i]] for i in blk]
+            if a.porcelain:
+                for m in msgs:
+                    print("%d\t%d\t%s\t%s\t%s\t%s" % (sid, m["seq"], m["ts"] or "", m["role"],
+                                                      snippet(m["text"] or "", words, Style(False), width),
+                                                      "hit" if m["seq"] in hits else "context"))
+                continue
+            if not first:
+                print(st.dim("--"))
+            first = False
+            anchor = next(m for m in msgs if m["seq"] in hits)
+            print(hit_header(anchor, srow, st))
+            for m in msgs:
+                hit = m["seq"] in hits
+                lead = "%s %s  %s  " % (st.yellow("»") if hit else " ", st.dim("@%-4d" % m["seq"]), msg_who(m, st))
+                print(hit_body(lead, m["text"] or "", words if hit else [], st, width))
+
+
+def highlight(text: str, words, st: Style) -> str:
+    if not (st.on and words):
+        return text
+    pat = re.compile("|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True)), re.I)
+    return pat.sub(lambda m: st.hl(m.group(0)), text)
+
+
 def snippet(text: str, words, st: Style, width: int = 160) -> str:
+    """한 줄로 편 메시지에서 처음 맞는 낱말을 앞 1/3 쯤에 두고 width 글자를 자른다. width 가 0 이면 모두."""
     flat = re.sub(r"\s+", " ", text).strip()
+    if not width:
+        return highlight(flat, words, st)
     low = flat.lower()
     pos = -1
     for w in words:
@@ -1600,14 +1713,11 @@ def snippet(text: str, words, st: Style, width: int = 160) -> str:
             break
     if pos < 0:
         pos = 0
-    start = max(0, pos - width // 3)
+    start = max(0, min(pos - width // 3, len(flat) - width))
     piece = flat[start:start + width]
     pre = "…" if start > 0 else ""
     post = "…" if start + width < len(flat) else ""
-    if st.on and words:
-        pat = re.compile("|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True)), re.I)
-        piece = pat.sub(lambda m: st.hl(m.group(0)), piece)
-    return pre + piece + post
+    return pre + highlight(piece, words, st) + post
 
 
 # --- 하위 명령: show --------------------------------------------------------------------
@@ -1720,7 +1830,10 @@ def render(db: DB, srow, a, st: Style, out, rows=None, label=None):
     if rows is None:
         rows = db.con.execute("SELECT * FROM messages WHERE session_id=? ORDER BY seq", (srow["id"],)).fetchall()
     if a.raw:
-        # 원본 레코드 (Claude Code 는 JSONL 한 줄, Cursor 는 말풍선 하나). 없으면 (옛 DB) 정규화한 값
+        # 원본 레코드 (Claude Code 는 JSONL 한 줄, Cursor 는 말풍선 하나). 없으면 (옛 DB) 정규화한 값.
+        # 범위는 숨기는 것 없이 모든 메시지로 센다
+        rows, before, after = pick_range(rows, a)
+        range_note(w, st, before, "earlier")
         prev = None
         for m in rows:
             if m["raw"] is not None:
@@ -1729,19 +1842,28 @@ def render(db: DB, srow, a, st: Style, out, rows=None, label=None):
                 prev = m["raw"]
             else:
                 w(jdump({"role": m["role"], "kind": m["kind"], "tool_name": m["tool_name"], "text": m["text"]}) + "\n")
+        range_note(w, st, after, "later")
         return
     lines_max = 0 if a.full else 6
     last_day = None
-    lost = branch_view(rows)
+    lost = branch_view(rows)  # 가지는 범위로 자르기 전에 세션 전체로 판정한다 (잘린 트리는 판정할 수 없다)
     if lost and not a.branches:
         w(st.dim("%d messages on rewound branches hidden (-a shows them)" % len(lost)) + "\n")
-    in_lost = False
+    anchor = getattr(a, "around", None)
+    vis = []
     for m in rows:
-        if m["sidechain"] and not a.sidechain:
-            continue
+        why = hidden_why(m, a, lost)
+        if why and m["seq"] == anchor:
+            w(st.yellow("@%d is %s, normally hidden; shown because of --around" % (anchor, why)) + "\n")
+            why = None
+        if not why:
+            vis.append(m)
+    vis, before, after = pick_range(vis, a)
+    range_note(w, st, before, "earlier")
+    gutter = getattr(a, "seq", False)
+    in_lost = False
+    for m in vis:
         if m["seq"] in lost:
-            if not a.branches:
-                continue
             if not in_lost:
                 w("\n" + st.yellow("╌╌ rewound branch (not taken) ╌╌") + "\n")
                 in_lost = True
@@ -1749,36 +1871,87 @@ def render(db: DB, srow, a, st: Style, out, rows=None, label=None):
             w("\n" + st.yellow("╌╌ end of rewound branch ╌╌") + "\n")
             in_lost = False
         role, kind, text = m["role"], m["kind"], m["text"] or ""
-        if kind == "meta" and not a.meta:
-            continue
+        lead, stamp = "\n", ""
         if kind == "thinking":
-            if a.thinking:
-                w("\n" + st.dim(indent(text, "✻ ", "  ")) + "\n")
-            continue
-        if kind in ("tool_use", "tool_result") and a.no_tools:
-            continue
-        if role == "user":
+            body = st.dim(indent(text, "✻ ", "  "))
+        elif role == "user":
             day = local_time(m["ts"], "%Y-%m-%d %H:%M")
-            stamp = st.dim("── %s %s" % (day, "─" * 20)) if day != last_day else ""
+            if day != last_day:
+                stamp = st.dim("── %s %s" % (day, "─" * 20))
             last_day = day
-            w("\n" + (stamp + "\n" if stamp else ""))
             body = indent(text, "> ", "  ")
-            w((st.dim(body) if kind == "meta" else st.bold(body)) + "\n")
+            body = st.dim(body) if kind == "meta" else st.bold(body)
         elif kind == "tool_use":
-            w("\n%s %s%s\n" % (st.green("⏺"), st.bold(m["tool_name"] or "tool"),
-                               "(" + tool_summary(m["tool_name"], text) + ")"))
+            body = "%s %s%s" % (st.green("⏺"), st.bold(m["tool_name"] or "tool"),
+                                "(" + tool_summary(m["tool_name"], text) + ")")
         elif kind == "tool_result":
+            lead = ""
             lines = text.rstrip("\n").split("\n") if text.strip() else ["(no output)"]
             more = 0
             if lines_max and len(lines) > lines_max:
                 more = len(lines) - lines_max
                 lines = lines[:lines_max]
             body = indent("\n".join(lines), "  ⎿  ", "     ")
-            w((st.red(body) if m["is_error"] else st.dim(body)) + "\n")
+            body = st.red(body) if m["is_error"] else st.dim(body)
             if more:
-                w(st.dim("     … +%d lines" % more) + "\n")
+                body += "\n" + st.dim("     … +%d lines" % more)
         else:
-            w("\n" + indent(text.strip("\n"), st.yellow("⏺") + " ", "  ") + "\n")
+            body = indent(text.strip("\n"), st.yellow("⏺") + " ", "  ")
+        if gutter:
+            # 메시지마다 첫 줄 앞에 @seq (show --around · --from 에 그대로 쓰는 번호), 나머지 줄은 같은 너비로 비운다
+            mark = "@%d" % m["seq"]
+            mark = (st.yellow if m["seq"] == anchor else st.dim)(mark.ljust(GUTTER))
+            pad = " " * GUTTER
+            bl = body.split("\n")
+            body = "\n".join([mark + bl[0]] + [(pad + l) if l else "" for l in bl[1:]])
+            if stamp:
+                stamp = pad + stamp
+        w(lead + (stamp + "\n" if stamp else "") + body + "\n")
+    if in_lost:
+        w("\n" + st.yellow("╌╌ end of rewound branch ╌╌") + "\n")
+    range_note(w, st, after, "later")
+
+
+GUTTER = 7
+SHOW_CONTEXT = 5  # show --around 의 -C 기본값
+
+
+def hidden_why(m, a, lost):
+    """show 가 이 메시지를 숨기는 까닭 (보이면 None)."""
+    if m["sidechain"] and not a.sidechain:
+        return "a subagent (sidechain) message"
+    if m["seq"] in lost and not a.branches:
+        return "on a rewound branch"
+    if m["kind"] == "meta" and not a.meta:
+        return "injected context (meta)"
+    if m["kind"] == "thinking" and not a.thinking:
+        return "thinking"
+    if m["kind"] in ("tool_use", "tool_result") and a.no_tools:
+        return "a tool message"
+    return None
+
+
+def pick_range(ms, a):
+    """--from · --to (seq, 양끝 포함) 이나 --around <seq> -C <n> (그 앞뒤로 보이는 메시지 n 개씩) 로 자른다.
+    돌려주는 값은 (남긴 것, 앞에서 뺀 수, 뒤에서 뺀 수)."""
+    lo, hi, around = getattr(a, "from_seq", None), getattr(a, "to_seq", None), getattr(a, "around", None)
+    if around is not None:
+        # 세션에 있는 seq 인지는 cmd_show 가 먼저 본다. 숨겨지는 메시지여도 render 가 남겨 둔다
+        i = next(i for i, m in enumerate(ms) if m["seq"] == around)
+        n = a.context
+        j, k = max(0, i - n), min(len(ms), i + n + 1)
+        return ms[j:k], j, len(ms) - k
+    if lo is None and hi is None:
+        return ms, 0, 0
+    keep = [m for m in ms if (lo is None or m["seq"] >= lo) and (hi is None or m["seq"] <= hi)]
+    before = sum(1 for m in ms if lo is not None and m["seq"] < lo)
+    return keep, before, len(ms) - len(keep) - before
+
+
+def range_note(w, st: Style, n: int, which: str):
+    if n:
+        w(("\n" if which == "later" else "") + st.dim("… %d %s message%s not in the range" % (n, which, "" if n == 1 else "s"))
+          + ("\n" if which == "later" else "\n"))
 
 
 def pager_out(a):
@@ -1827,6 +2000,16 @@ def cmd_show(a):
     a.meta = a.sidechain = a.branches = a.all
     if a.all:
         a.thinking = a.full = True
+    if a.around is not None and (a.from_seq is not None or a.to_seq is not None):
+        die("give --around, or --from and --to, not both")
+    if a.context is not None and a.around is None:
+        die("-C counts messages around --around <seq>")
+    if a.context is None:
+        a.context = SHOW_CONTEXT
+    if a.context < 0:
+        die("-C takes 0 or more")
+    if a.history and (a.around is not None or a.from_seq is not None or a.to_seq is not None):
+        die("--history lists old versions; the range options are for rendering")
     db = open_target(a)
     ref = a.session or pick_session(db, a)
     srow = resolve_session(db, ref)
@@ -1852,6 +2035,10 @@ def cmd_show(a):
                                                                  v["message_count"])
     elif vers:
         label = "%d old version(s) kept (--history)" % len(vers)
+    if rows is None:
+        rows = db.con.execute("SELECT * FROM messages WHERE session_id=? ORDER BY seq", (srow["id"],)).fetchall()
+    if a.around is not None and not any(m["seq"] == a.around for m in rows):
+        die("#%d has no message @%d (its messages are @0 to @%d)" % (srow["id"], a.around, len(rows) - 1), 1)
     p = pager_out(a)
     if p is not None:
         import io
@@ -2034,8 +2221,10 @@ def cmd_info(a):
 
 USAGE_EN = """usage: chatlog import [--db <file>] [--claude <dir>]... [--cursor <dir>]... [--cursor-cli <dir>]... [--force] [--backup] [-q]
        chatlog ls     [<target>] [<filters>] [-n <count>] [-r] [--porcelain] [<words>...]
-       chatlog search [<target>] [<filters>] [--role <role>] [--thinking] [-l] [--fts] [-n <count>] [--porcelain] <words>...
-       chatlog show   [<target>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager] [<session>]
+       chatlog search [<target>] [<filters>] [<message filters>] [-l] [--fts] [-w <n>] [-A <n>] [-B <n>] [-C <n>]
+                      [-n <count>] [--porcelain] <words>...
+       chatlog show   [<target>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager]
+                      [--from <seq>] [--to <seq>] [--around <seq> [-C <n>]] [--seq] [<session>]
        chatlog info   [<target>]
        chatlog rm     [--db <file>] [-y] [--dry-run] [--gone] [<session>...]
        chatlog backup [--db <file>] [--to <dir>] [--keep <n>] [-q]
@@ -2067,6 +2256,24 @@ filters (ls, search)
     --agent <claude|cursor|cursor-cli>     --project <text>     --host <name>
     --since <YYYY-MM-DD>        --until <YYYY-MM-DD>
     --gone                      only sessions whose original is gone (kept in the archive)
+    --session <session>         only this session (repeatable)
+    --exclude <session>         leave this session out (repeatable; naming no session is not an error)
+
+message filters (search)
+    --role <user|assistant|tool>    --kind <text|thinking|tool_use|tool_result|meta>    --tool <name>
+    --thinking                  also search thinking (left out by default)
+
+search output
+    -w, --width <n>             show <n> characters around the first match (default 160, 200 with --porcelain;
+                                0 shows the whole message)
+    -A, --after <n>, -B, --before <n>, -C, --context <n>
+                                also show <n> messages after / before / around each match in its session, like grep;
+                                --porcelain then adds a last column, hit or context
+
+show range
+    --from <seq>, --to <seq>    only messages @<seq> to @<seq> (search shows the @seq of each match)
+    --around <seq> [-C <n>]     the message @<seq> and <n> shown messages on each side (default 5)
+    --seq                       mark each message with its @seq
 
 sessions are named by the number ls shows, or the start of their id (digits only means a number)
 
@@ -2077,8 +2284,10 @@ common
 
 USAGE_KO = """사용법: chatlog import [--db <파일>] [--claude <디렉터리>]... [--cursor <디렉터리>]... [--cursor-cli <디렉터리>]... [--force] [--backup] [-q]
         chatlog ls     [<대상>] [<조건>] [-n <개수>] [-r] [--porcelain] [<낱말>...]
-        chatlog search [<대상>] [<조건>] [--role <역할>] [--thinking] [-l] [--fts] [-n <개수>] [--porcelain] <낱말>...
-        chatlog show   [<대상>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager] [<세션>]
+        chatlog search [<대상>] [<조건>] [<메시지 조건>] [-l] [--fts] [-w <n>] [-A <n>] [-B <n>] [-C <n>]
+                       [-n <개수>] [--porcelain] <낱말>...
+        chatlog show   [<대상>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager]
+                       [--from <seq>] [--to <seq>] [--around <seq> [-C <n>]] [--seq] [<세션>]
         chatlog info   [<대상>]
         chatlog rm     [--db <파일>] [-y] [--dry-run] [--gone] [<세션>...]
         chatlog backup [--db <파일>] [--to <디렉터리>] [--keep <n>] [-q]
@@ -2110,6 +2319,24 @@ Claude Code, Cursor, Cursor CLI 의 대화를 SQLite 파일 하나(보관소)에
     --agent <claude|cursor|cursor-cli>     --project <글자>     --host <이름>
     --since <YYYY-MM-DD>        --until <YYYY-MM-DD>
     --gone                      원본이 사라진 세션만 (보관소에는 남아 있다)
+    --session <세션>            이 세션만 (여러 번 줄 수 있다)
+    --exclude <세션>            이 세션을 뺀다 (여러 번 줄 수 있다. 맞는 세션이 없어도 오류가 아니다)
+
+메시지 조건 (search)
+    --role <user|assistant|tool>    --kind <text|thinking|tool_use|tool_result|meta>    --tool <이름>
+    --thinking                  생각도 찾는다 (기본은 뺀다)
+
+search 출력
+    -w, --width <n>             처음 맞는 곳 둘레의 <n> 글자를 보인다 (기본 160, --porcelain 은 200.
+                                0 이면 메시지 전체)
+    -A, --after <n>, -B, --before <n>, -C, --context <n>
+                                찾은 메시지마다 같은 세션에서 뒤 / 앞 / 앞뒤 <n> 개 메시지도 보인다 (grep 처럼).
+                                --porcelain 은 끝에 hit 이나 context 칸을 더한다
+
+show 범위
+    --from <seq>, --to <seq>    @<seq> 부터 @<seq> 까지만 (search 가 찾은 메시지마다 @seq 를 보인다)
+    --around <seq> [-C <n>]     @<seq> 메시지와 그 앞뒤로 보이는 메시지 <n> 개씩 (기본 5)
+    --seq                       메시지마다 @seq 를 붙인다
 
 세션은 ls 의 번호나 세션 id 의 앞부분으로 가리킨다 (숫자만이면 번호)
 
@@ -2178,6 +2405,8 @@ def build_parser():
     filt.add_argument("--since")
     filt.add_argument("--until")
     filt.add_argument("--gone", action="store_true")
+    filt.add_argument("--session", action="append", metavar="SESSION")
+    filt.add_argument("--exclude", action="append", metavar="SESSION")
 
     # 조회의 대상이 원본일 때 (캐시를 거친다). 없으면 --db 의 보관소
     target = Parser(add_help=False)
@@ -2213,6 +2442,13 @@ def build_parser():
     s.add_argument("--thinking", action="store_true")
     s.add_argument("-l", "--sessions", action="store_true")
     s.add_argument("--fts", action="store_true")
+    s.add_argument("--kind", choices=KINDS)
+    s.add_argument("--tool", metavar="NAME")
+    # 긴 이름을 앞에 둔다 (test/chatlog/run 의 옵션 검사가 첫 이름을 읽는다)
+    s.add_argument("--width", "-w", type=int, metavar="N")
+    s.add_argument("--after", "-A", type=int, metavar="N")
+    s.add_argument("--before", "-B", type=int, metavar="N")
+    s.add_argument("--context", "-C", type=int, metavar="N")
     s.add_argument("-n", "--limit", type=int, default=50)
     s.add_argument("--porcelain", action="store_true")
     s.add_argument("query", nargs="*")
@@ -2226,6 +2462,11 @@ def build_parser():
     s.add_argument("--no-pager", action="store_true")
     s.add_argument("--history", action="store_true")
     s.add_argument("--old", type=int, metavar="N")
+    s.add_argument("--from", type=int, dest="from_seq", metavar="SEQ")
+    s.add_argument("--to", type=int, dest="to_seq", metavar="SEQ")
+    s.add_argument("--around", type=int, metavar="SEQ")
+    s.add_argument("--context", "-C", type=int, metavar="N")
+    s.add_argument("--seq", action="store_true")
     s.add_argument("session", nargs="?")
 
     s = sub.add_parser("rm", add_help=False, parents=[common])
