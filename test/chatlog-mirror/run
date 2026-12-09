@@ -1,0 +1,163 @@
+#!/bin/bash
+# test/chatlog-mirror/run — chatlog-mirror (home/dot_jongwan/bin) 를 가짜 Claude Code 기록과 가짜 Cursor 데이터로 확인한다.
+#
+#   test/chatlog-mirror/run        실패한 항목이 있으면 종료 코드 1
+#
+# Cursor 가 켜져 있는 꼴은 WAL 모드 DB 에 쓰고 닫지 않은 채 끝내 (마지막 변경이 -wal 에만 있고 -shm 이 있다) 만든다.
+# 원본을 바꾸지 않았는지는 원본 디렉터리 아래 모든 파일의 이름·크기·수정 시각을 앞뒤로 견주어 본다.
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+C=$ROOT/home/dot_jongwan/bin/executable_chatlog-mirror
+MAN_EN=$ROOT/home/dot_jongwan/share/man/man1/chatlog-mirror.1
+MAN_KO=$ROOT/home/dot_jongwan/share/man/ko.UTF-8/man1/chatlog-mirror.1
+T=$(mktemp -d "${TMPDIR:-/tmp}/chatlogmirrortest.XXXXXX"); T=$(cd "$T" && pwd -P)
+trap '/bin/rm -rf "$T"' EXIT
+pass=0; fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/       | /'; }
+
+unset LC_ALL LC_MESSAGES CHATLOG_MIRROR CLAUDE_CONFIG_DIR XDG_CONFIG_HOME
+export LANG=C HOME=$T/home
+mkdir -p "$HOME"
+
+OUT=""; ERR=""; RC=0
+c() { OUT=$(python3 "$C" "$@" 2>"$T/err"); RC=$?; ERR=$(cat "$T/err"); }
+has_err() { case $ERR in *"$1"*) return 0 ;; esac; return 1; }
+fingerprint() { python3 - "$1" <<'PY'
+import os, sys
+for d, _, fs in sorted(os.walk(sys.argv[1])):
+    for f in sorted(fs):
+        st = os.stat(os.path.join(d, f))
+        print(os.path.relpath(os.path.join(d, f), sys.argv[1]), st.st_size, st.st_mtime_ns)
+PY
+}
+q() { python3 -c 'import sqlite3,sys; c=sqlite3.connect(sys.argv[1]); print(c.execute(sys.argv[2]).fetchone()[0])' "$@"; }
+
+# --- 가짜 자료 -----------------------------------------------------------------------
+CL=$T/src/claude/projects
+CU=$T/src/Cursor/User
+mkdir -p "$CL/-Users-me-app/aaaa1111/subagents" "$CL/-Users-me-web"
+printf '{"type":"user","message":{"content":"첫 질문"}}\n' >"$CL/-Users-me-app/aaaa1111.jsonl"
+printf '{"type":"user","message":{"content":"sub"}}\n' >"$CL/-Users-me-app/aaaa1111/subagents/agent-1.jsonl"
+printf '{"type":"user","message":{"content":"웹"}}\n' >"$CL/-Users-me-web/bbbb2222.jsonl"
+printf 'notes\n' >"$CL/-Users-me-web/notes.txt"
+touch -t 202601020304 "$CL/-Users-me-app/aaaa1111.jsonl"
+python3 - "$CU" <<'PY'
+import json, os, sqlite3, sys
+u = sys.argv[1]
+os.makedirs(os.path.join(u, "globalStorage"))
+os.makedirs(os.path.join(u, "workspaceStorage", "abc123", "images"))
+os.makedirs(os.path.join(u, "workspaceStorage", "def456"))
+open(os.path.join(u, "globalStorage", "storage.json"), "w").write("{}")
+open(os.path.join(u, "workspaceStorage", "abc123", "workspace.json"), "w").write('{"folder": "file:///Users/me/web"}')
+open(os.path.join(u, "workspaceStorage", "abc123", "images", "big.png"), "w").write("x" * 1000)
+open(os.path.join(u, "workspaceStorage", "def456", "workspace.json"), "w").write('{"folder": "file:///Users/me/app"}')
+w = sqlite3.connect(os.path.join(u, "workspaceStorage", "abc123", "state.vscdb"))
+w.execute("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)")
+w.execute("INSERT INTO ItemTable VALUES ('composer.composerData', ?)", (json.dumps({"allComposers": [{"composerId": "comp-1"}]}),))
+w.commit(); w.close()
+g = sqlite3.connect(os.path.join(u, "globalStorage", "state.vscdb"))
+g.execute("CREATE TABLE cursorDiskKV (key TEXT PRIMARY KEY, value BLOB)")
+g.execute("INSERT INTO cursorDiskKV VALUES ('composerData:comp-1', ?)", (json.dumps({"name": "처음 제목"}),))
+g.commit()
+# Cursor 가 켜져 있는 꼴: WAL 모드, 마지막 변경은 -wal 에만
+g.execute("PRAGMA journal_mode=WAL"); g.execute("PRAGMA wal_autocheckpoint=0")
+g.execute("UPDATE cursorDiskKV SET value=? WHERE key='composerData:comp-1'", (json.dumps({"name": "WAL 제목"}),))
+g.commit()
+os._exit(0)
+PY
+mkdir -p "$T/drive"
+D=$T/drive/mirror
+SRC=(--claude "$CL" --cursor "$T/src/Cursor")
+
+# --- 사용법 ---------------------------------------------------------------------------
+c -h
+if [ $RC = 0 ] && case $OUT in *"usage: chatlog-mirror"*) true ;; *) false ;; esac; then ok "-h 는 영어 사용법"; else no "-h" "$OUT$ERR"; fi
+OUT=$(LANG=ko_KR.UTF-8 python3 "$C" -h 2>&1)
+if case $OUT in *"사용법: chatlog-mirror"*) true ;; *) false ;; esac; then ok "ko 로캘에서 -h 는 한국어"; else no "-h ko" "$OUT"; fi
+c
+if [ $RC = 2 ]; then ok "복제본 없이는 사용법과 종료 코드 2"; else no "인자 없음 rc=$RC"; fi
+c --bogus "$D"
+if [ $RC = 2 ]; then ok "모르는 옵션은 종료 코드 2"; else no "모르는 옵션 rc=$RC"; fi
+c "${SRC[@]}" "$T/nowhere/mirror"
+if [ $RC = 2 ] && has_err "does not exist" && [ ! -e "$T/nowhere" ]; then ok "복제본의 위 디렉터리가 없으면 만들지 않고 멈춘다"; else no "위 디렉터리" "$RC $ERR"; fi
+c --claude "$CL" "$CL/-Users-me-app/m"
+if [ $RC = 2 ] && has_err "contain each other"; then ok "복제본을 원본 안에 두지 않는다"; else no "원본 안" "$RC $ERR"; fi
+c --claude "$T/none" "$D"
+if [ $RC = 1 ] && has_err "no such directory"; then ok "없는 소스는 알린다"; else no "없는 소스" "$RC $ERR"; fi
+c "$D"
+if [ $RC = 1 ] && has_err "found neither"; then ok "기본 위치에 아무것도 없으면 알린다"; else no "기본 소스" "$RC $ERR"; fi
+
+# --- 처음 복제 -----------------------------------------------------------------------
+fp0=$(fingerprint "$T/src")
+c "${SRC[@]}" -n "$D"
+if [ $RC = 0 ] && [ ! -e "$D" ] && has_err "would copy claude -Users-me-app/aaaa1111.jsonl" && has_err "would copy cursor chats"
+then ok "-n 은 보여 주기만 한다"; else no "-n" "$RC $ERR $(ls "$T/drive")"; fi
+c "${SRC[@]}" "$D"
+if [ $RC = 0 ] && has_err "claude: 2 copied, 0 unchanged" && has_err "cursor: chats copied, workspaces 2 copied, 0 unchanged"
+then ok "복제: Claude 세션 2, Cursor 대화와 워크스페이스 2"; else no "복제" "$RC $ERR"; fi
+if cmp -s "$CL/-Users-me-app/aaaa1111.jsonl" "$D/claude/projects/-Users-me-app/aaaa1111.jsonl" \
+  && [ "$(fingerprint "$CL" | grep aaaa1111.jsonl | cut -d' ' -f3)" = "$(fingerprint "$D/claude/projects" | grep aaaa1111.jsonl | cut -d' ' -f3)" ]
+then ok "Claude 파일은 같은 자리에 같은 내용과 수정 시각으로"; else no "Claude 사본" "$(fingerprint "$D")"; fi
+if [ ! -e "$D/claude/projects/-Users-me-app/aaaa1111/subagents" ] && [ ! -e "$D/claude/projects/-Users-me-web/notes.txt" ]
+then ok "세션 JSONL 이 아닌 것은 복사하지 않는다"; else no "다른 파일" "$(fingerprint "$D")"; fi
+G=$D/cursor/User/globalStorage/state.vscdb
+if [ -f "$G" ] && [ ! -e "$G-wal" ] && [ ! -e "$G-shm" ] && [ "$(q "$G" 'PRAGMA journal_mode')" = delete ]
+then ok "Cursor DB 사본은 WAL 없는 파일 하나"; else no "Cursor 사본 모양" "$(ls "$D/cursor/User/globalStorage")"; fi
+if [ "$(q "$G" "select json_extract(value,'\$.name') from cursorDiskKV")" = "WAL 제목" ]; then ok "-wal 에만 있는 변경도 사본에 든다"; else no "WAL 변경" "$(q "$G" 'select value from cursorDiskKV')"; fi
+if [ ! -e "$D/cursor/User/globalStorage/storage.json" ] && [ ! -e "$D/cursor/User/workspaceStorage/abc123/images" ] \
+  && [ -f "$D/cursor/User/workspaceStorage/abc123/workspace.json" ] && [ -f "$D/cursor/User/workspaceStorage/abc123/state.vscdb" ] \
+  && [ -f "$D/cursor/User/workspaceStorage/def456/workspace.json" ] && [ ! -e "$D/cursor/User/workspaceStorage/def456/state.vscdb" ]
+then ok "Cursor 는 대화 DB 와 워크스페이스의 workspace.json · state.vscdb 만"; else no "Cursor 고르기" "$(fingerprint "$D/cursor")"; fi
+if [ "$(fingerprint "$T/src")" = "$fp0" ]; then ok "원본은 하나도 바뀌거나 생기지 않는다 (-shm · -wal 포함)"; else no "원본 바뀜" "$(diff <(echo "$fp0") <(fingerprint "$T/src"))"; fi
+if ! ls -A "$D" "$D"/*/* "$D"/cursor/User/* 2>/dev/null | grep -q '\.tmp$'; then ok "임시 파일이 남지 않는다"; else no "임시 파일" "$(fingerprint "$D")"; fi
+
+# --- 다시 복제 -----------------------------------------------------------------------
+c "${SRC[@]}" "$D"
+if [ $RC = 0 ] && has_err "claude: 0 copied, 2 unchanged" && has_err "chats unchanged, workspaces 0 copied, 2 unchanged" && ! has_err "copied claude"
+then ok "바뀐 것이 없으면 복사하지 않는다"; else no "다시" "$ERR"; fi
+printf '{"type":"user","message":{"content":"이어서"}}\n' >>"$CL/-Users-me-web/bbbb2222.jsonl"
+rm "$CL/-Users-me-app/aaaa1111.jsonl"
+python3 - "$CU/globalStorage/state.vscdb" <<'PY'
+import json, sqlite3, sys
+g = sqlite3.connect(sys.argv[1])
+g.execute("UPDATE cursorDiskKV SET value=? WHERE key='composerData:comp-1'", (json.dumps({"name": "새 제목"}),))
+g.commit(); g.close()
+PY
+c "${SRC[@]}" -q "$D"
+if [ $RC = 0 ] && [ -z "$ERR" ]; then ok "-q 는 조용하다"; else no "-q" "$ERR"; fi
+if cmp -s "$CL/-Users-me-web/bbbb2222.jsonl" "$D/claude/projects/-Users-me-web/bbbb2222.jsonl"; then ok "이어 쓴 세션은 다시 복사한다"; else no "이어 쓰기"; fi
+if [ -f "$D/claude/projects/-Users-me-app/aaaa1111.jsonl" ]; then ok "원본에서 지운 세션은 복제본에 남는다"; else no "지운 세션"; fi
+if [ "$(q "$G" "select json_extract(value,'\$.name') from cursorDiskKV")" = "새 제목" ]; then ok "Cursor 대화가 바뀌면 다시 복제한다"; else no "Cursor 갱신"; fi
+rm "$G"
+c "${SRC[@]}" "$D"
+if [ -f "$G" ] && has_err "chats copied"; then ok "사본이 없어졌으면 원본이 그대로여도 다시 만든다"; else no "사본 없음" "$ERR"; fi
+
+# --- 기본 위치, 환경 변수 --------------------------------------------------------------
+mkdir -p "$HOME/.claude/projects" && cp -R "$CL/." "$HOME/.claude/projects/"
+CHATLOG_MIRROR=$T/drive/env python3 "$C" -q
+if [ -f "$T/drive/env/claude/projects/-Users-me-web/bbbb2222.jsonl" ] && [ ! -e "$T/drive/env/cursor" ]
+then ok "CHATLOG_MIRROR 와 기본 위치 (있는 것만)"; else no "기본 위치" "$(fingerprint "$T/drive/env")"; fi
+c --cursor "$CU" "$T/drive/only"
+if [ -d "$T/drive/only/cursor" ] && [ ! -e "$T/drive/only/claude" ]; then ok "소스를 하나라도 주면 준 것만"; else no "준 것만" "$(ls "$T/drive/only")"; fi
+
+# --- 사용법과 man 페이지 -------------------------------------------------------------
+opts=$(grep -oE 'add_argument\("(-[a-z]|--[a-z-]+)"' "$C" | sed 's/.*("//; s/"$//' | sort -u)
+missing=""
+for o in $opts; do
+  esc=$(printf '%s' "$o" | sed 's/-/\\\\-/g')
+  python3 "$C" -h | grep -q -- "$o" || missing="$missing usage_en:$o"
+  LANG=ko_KR.UTF-8 python3 "$C" -h | grep -q -- "$o" || missing="$missing usage_ko:$o"
+  grep -q -- "$esc" "$MAN_EN" || missing="$missing man_en:$o"
+  grep -q -- "$esc" "$MAN_KO" || missing="$missing man_ko:$o"
+done
+if [ -z "$missing" ] && [ -n "$opts" ]; then ok "옵션이 사용법·man 페이지 두 벌에 모두 있다 ($(printf '%s\n' "$opts" | wc -l | tr -d ' ')개)"
+else no "빠진 옵션" "$missing"; fi
+sections() { grep -c '^\.SH' "$1"; }
+if [ "$(sections "$MAN_EN")" = "$(sections "$MAN_KO")" ]; then ok "man 두 판의 절 수가 같다"; else no "man 절 수" "$(sections "$MAN_EN") vs $(sections "$MAN_KO")"; fi
+if command -v man >/dev/null 2>&1 && command -v groff >/dev/null 2>&1; then
+  w=$( { LANG=C man --warnings -l "$MAN_EN" >/dev/null; } 2>&1)
+  if [ -z "$w" ]; then ok "man 영어판이 경고 없이 그려진다"; else no "man 영어판 경고" "$w"; fi
+fi
+
+printf '\n%d ok, %d failed\n' "$pass" "$fail"
+[ "$fail" = 0 ]

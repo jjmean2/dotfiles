@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+# chatlog-mirror: Claude Code 와 Cursor 의 대화 기록 원본을 디렉터리 하나(클라우드 드라이브 폴더 등)에 복제한다.
+# 설계는 저장소의 docs/chatlog-mirror.md. 사용자 문서의 원본은 man 페이지다: ../share/man/man1/chatlog-mirror.1 (영어),
+# ../share/man/ko.UTF-8/man1/chatlog-mirror.1 (한국어). `-h` 는 아래 USAGE_EN · USAGE_KO, `--help` 는 그 man 페이지를 연다.
+# 옵션을 바꾸면 build_parser, 짧은 사용법 두 벌, man 페이지 두 벌을 같이 고친다 (test/chatlog-mirror/run 이 본다).
+#
+# 복제본은 원본과 같은 모양이라 원본 대신 읽을 수 있다 (chatlog --claude <복제본>/claude/projects --cursor <복제본>/cursor):
+#   <복제본>/claude/projects/<프로젝트>/<세션>.jsonl
+#   <복제본>/cursor/User/globalStorage/state.vscdb
+#   <복제본>/cursor/User/workspaceStorage/<해시>/{workspace.json,state.vscdb}
+# 원본은 읽기만 한다. Cursor 의 SQLite 는 원본을 열지 않고 (-wal 과 함께) 바이트를 임시 디렉터리에 복사해 그 사본을 열고,
+# SQLite 백업으로 WAL 없는 파일 하나를 만들어 임시 이름으로 쓴 뒤 바꿔 넣는다 (동기화 도구가 반쯤 쓴 파일을 보지 않게).
+# 원본에서 사라진 파일은 복제본에서 지우지 않는다: Claude Code 가 오래된 세션을 지운 뒤에도 남기는 것이 목적이다.
+# 파이썬 표준 라이브러리만 쓴다 (macOS /usr/bin/python3 3.9 에서 돈다).
+from __future__ import annotations
+
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+
+PROG = "chatlog-mirror"
+STATE = ".chatlog-mirror.json"  # 복제본 안: Cursor DB 마다 지난번에 복사한 원본의 크기·수정 시각
+
+
+def note(msg: str) -> None:
+    sys.stderr.write("%s: %s\n" % (PROG, msg))
+
+
+def die(msg: str, code: int = 2):
+    note(msg)
+    sys.exit(code)
+
+
+def default_claude_dir() -> str:
+    cfg = os.environ.get("CLAUDE_CONFIG_DIR") or os.path.expanduser("~/.claude")
+    return os.path.join(cfg, "projects")
+
+
+def default_cursor_dir() -> str:
+    if sys.platform == "darwin":
+        return os.path.expanduser("~/Library/Application Support/Cursor/User")
+    base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+    return os.path.join(base, "Cursor", "User")
+
+
+def cursor_user_dir(path: str) -> str:
+    """User 디렉터리 대신 그 위(Cursor/)를 줘도 User 디렉터리로 바꾼다 (chatlog 와 같은 규칙)."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if os.path.isdir(os.path.join(path, "User")):
+        return os.path.join(path, "User")
+    return path
+
+
+def file_stat(path: str):
+    try:
+        st = os.stat(path)
+        return [st.st_size, st.st_mtime_ns]
+    except OSError:
+        return None
+
+
+class Mirror:
+    def __init__(self, dest: str, dry: bool, quiet: bool):
+        self.dest = dest
+        self.dry = dry
+        self.quiet = quiet
+        self.failed = 0
+        self.tmpdir = None
+        self.state = {}
+        try:
+            with open(os.path.join(dest, STATE)) as f:
+                self.state = json.load(f)
+        except (OSError, ValueError):
+            pass
+
+    def say(self, msg: str):
+        if not self.quiet:
+            note(msg)
+
+    def fail(self, msg: str):
+        self.failed += 1
+        note(msg)
+
+    def tmp(self) -> str:
+        if self.tmpdir is None:
+            self.tmpdir = tempfile.mkdtemp(prefix=PROG + ".")
+        return self.tmpdir
+
+    def close(self):
+        if self.tmpdir:
+            shutil.rmtree(self.tmpdir, ignore_errors=True)
+        if not self.dry and self.state:
+            write_atomic(os.path.join(self.dest, STATE), json.dumps(self.state, indent=1, sort_keys=True).encode())
+
+    # --- 보통 파일 (Claude JSONL, workspace.json) ---
+    def copy_file(self, src: str, dst: str, label: str) -> str:
+        """바뀌었으면 (크기·수정 시각이 다르면) 복사한다. 수정 시각을 원본과 같게 둔다. 돌려주는 값: copied | same | failed."""
+        st = file_stat(src)
+        if st is None:
+            return "same"
+        if file_stat(dst) == st:
+            return "same"
+        if self.dry:
+            self.say("would copy %s" % label)
+            return "copied"
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = tmp_name(dst)
+        try:
+            for attempt in range(5):
+                before = file_stat(src)
+                shutil.copyfile(src, tmp)
+                if file_stat(src) == before:
+                    break
+                time.sleep(0.2 * (attempt + 1))  # 에이전트가 쓰는 중: 다 쓸 때까지 다시
+            os.utime(tmp, ns=(before[1], before[1]))
+            os.replace(tmp, dst)
+        except OSError as e:
+            remove_quietly(tmp)
+            self.fail("cannot copy %s (%s)" % (src, e))
+            return "failed"
+        self.say("copied %s" % label)
+        return "copied"
+
+    # --- Cursor 의 SQLite ---
+    def copy_db(self, src: str, dst: str, label: str) -> str:
+        """src (와 src-wal) 를 WAL 없는 SQLite 파일 하나로 dst 에 복제한다. 원본은 SQLite 로 열지 않는다.
+        원본의 크기·수정 시각이 지난번과 같고 dst 가 있으면 건너뛴다."""
+        sig = [file_stat(src), file_stat(src + "-wal")]
+        if sig[0] is None:
+            return "same"
+        key = os.path.relpath(dst, self.dest)
+        if self.state.get(key) == sig and os.path.exists(dst):
+            return "same"
+        if self.dry:
+            self.say("would copy %s" % label)
+            return "copied"
+        snap = os.path.join(self.tmp(), "%d.vscdb" % len(os.listdir(self.tmp())))
+        stable = False
+        try:
+            for attempt in range(5):
+                before = [file_stat(src), file_stat(src + "-wal")]
+                shutil.copyfile(src, snap)
+                if before[1] is not None:
+                    shutil.copyfile(src + "-wal", snap + "-wal")
+                elif os.path.exists(snap + "-wal"):
+                    os.remove(snap + "-wal")
+                if [file_stat(src), file_stat(src + "-wal")] == before:
+                    stable = True
+                    break
+                time.sleep(0.2 * (attempt + 1))
+        except OSError as e:
+            self.fail("cannot read %s (%s)" % (src, e))
+            return "failed"
+        if not stable:
+            note("%s kept changing while it was copied; mirroring the last copy" % src)
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        tmp = tmp_name(dst)
+        try:
+            s = sqlite3.connect(snap)
+            d = sqlite3.connect(tmp)
+            with d:
+                s.backup(d)
+            d.execute("PRAGMA journal_mode=DELETE")  # 복제본은 파일 하나 (-wal 없이)
+            d.close()
+            s.close()
+            os.replace(tmp, dst)
+        except (sqlite3.Error, OSError) as e:
+            for f in (tmp, tmp + "-wal", tmp + "-shm", tmp + "-journal"):
+                remove_quietly(f)
+            self.fail("cannot copy %s (%s)" % (src, e))
+            return "failed"
+        finally:
+            for f in (snap, snap + "-wal", snap + "-shm"):
+                remove_quietly(f)
+        self.state[key] = before
+        self.say("copied %s" % label)
+        return "copied"
+
+
+def tmp_name(dst: str) -> str:
+    return os.path.join(os.path.dirname(dst), ".%s.%d.tmp" % (os.path.basename(dst), os.getpid()))
+
+
+def remove_quietly(path: str):
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def write_atomic(path: str, data: bytes):
+    tmp = tmp_name(path)
+    with open(tmp, "wb") as f:
+        f.write(data)
+    os.replace(tmp, path)
+
+
+def count(results) -> str:
+    c = sum(1 for r in results if r == "copied")
+    return "%d copied, %d unchanged" % (c, sum(1 for r in results if r == "same"))
+
+
+def mirror_claude(m: Mirror, src: str):
+    """<src>/<프로젝트>/<세션>.jsonl 을 <복제본>/claude/projects/ 아래 같은 자리에. 서브에이전트 기록 등 다른 것은 두지 않는다."""
+    base = os.path.join(m.dest, "claude", "projects")
+    res = []
+    for f in sorted(glob.glob(os.path.join(glob.escape(src), "*", "*.jsonl"))):
+        rel = os.path.relpath(f, src)
+        res.append(m.copy_file(f, os.path.join(base, rel), "claude " + rel))
+    if not m.quiet:
+        note("claude: %s session files%s" % (count(res), " (dry run)" if m.dry else ""))
+
+
+def mirror_cursor(m: Mirror, src: str):
+    """globalStorage/state.vscdb 와, 워크스페이스마다 workspace.json · state.vscdb 만. 나머지(확장 데이터, 캐시)는 두지 않는다."""
+    base = os.path.join(m.dest, "cursor", "User")
+    g = m.copy_db(os.path.join(src, "globalStorage", "state.vscdb"),
+                  os.path.join(base, "globalStorage", "state.vscdb"), "cursor chats")
+    res = []
+    for w in sorted(glob.glob(os.path.join(glob.escape(src), "workspaceStorage", "*", ""))):
+        h = os.path.basename(os.path.dirname(w))
+        d = os.path.join(base, "workspaceStorage", h)
+        r = [m.copy_file(os.path.join(w, "workspace.json"), os.path.join(d, "workspace.json"), "cursor workspace %s" % h),
+             m.copy_db(os.path.join(w, "state.vscdb"), os.path.join(d, "state.vscdb"), "cursor workspace %s db" % h)]
+        res.append("failed" if "failed" in r else "copied" if "copied" in r else "same")
+    if not m.quiet:
+        note("cursor: chats %s, workspaces %s%s" % ({"copied": "copied", "same": "unchanged", "failed": "failed"}[g],
+                                                    count(res), " (dry run)" if m.dry else ""))
+
+
+# --- 도움말 · 인자 ----------------------------------------------------------------------
+
+USAGE_EN = """usage: chatlog-mirror [--claude <dir>] [--cursor <dir>] [-n] [-q] <dest>
+
+Copy Claude Code and Cursor conversation records into <dest> (a cloud drive folder, say), in the same layout,
+so they can be read there instead of the originals. Only what changed is copied, and nothing is removed from
+<dest>, so sessions the agents have deleted stay. The originals are only read.
+
+    <dest>              where the copy goes (default $CHATLOG_MIRROR); its parent must exist
+    --claude <dir>      Claude Code's projects directory (default ~/.claude/projects)
+    --cursor <dir>      Cursor's User directory (default ~/Library/Application Support/Cursor/User)
+                        with either, only what is given is copied
+    -n, --dry-run       show what would be copied; copy nothing
+    -q, --quiet         print nothing unless something goes wrong
+    -h                  this text; --help opens the manual
+
+read the copy with: chatlog ls --claude <dest>/claude/projects --cursor <dest>/cursor
+"""
+
+USAGE_KO = """사용법: chatlog-mirror [--claude <디렉터리>] [--cursor <디렉터리>] [-n] [-q] <복제본>
+
+Claude Code 와 Cursor 의 대화 기록을 <복제본> (예: 클라우드 드라이브 폴더) 에 같은 모양으로 복사해, 원본 대신
+거기서 읽을 수 있게 한다. 바뀐 것만 복사하고 <복제본> 에서는 아무것도 지우지 않으므로, 에이전트가 지운 세션도
+남는다. 원본은 읽기만 한다.
+
+    <복제본>              복사할 곳 (기본 $CHATLOG_MIRROR). 그 위 디렉터리는 있어야 한다
+    --claude <디렉터리>   Claude Code 의 projects 디렉터리 (기본 ~/.claude/projects)
+    --cursor <디렉터리>   Cursor 의 User 디렉터리 (기본 ~/Library/Application Support/Cursor/User)
+                          하나라도 주면 준 것만 복사한다
+    -n, --dry-run         복사할 것을 보이기만 한다
+    -q, --quiet           잘못된 일이 없으면 아무것도 내지 않는다
+    -h                    이 글. --help 는 설명서를 연다
+
+복제본 읽기: chatlog ls --claude <복제본>/claude/projects --cursor <복제본>/cursor
+"""
+
+
+def help_lang() -> str:
+    v = os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or ""
+    return "ko" if v == "ko" or v.startswith("ko_") or v.startswith("ko.") else "en"
+
+
+def usage(stream=sys.stdout):
+    stream.write(USAGE_KO if help_lang() == "ko" else USAGE_EN)
+
+
+def manual():
+    """--help: 이 스크립트 옆의 ../share/man 에서 로캘에 맞는 판을 연다 (decaffeinate · chatlog 와 같은 규칙)."""
+    d = os.path.join(os.path.dirname(os.path.realpath(sys.argv[0])), "..", "share", "man")
+    ko = os.path.join(d, "ko.UTF-8", "man1", PROG + ".1")
+    en = os.path.join(d, "man1", PROG + ".1")
+    page = None
+    if help_lang() == "ko" and os.path.isfile(ko):
+        page = ko
+    elif os.path.isfile(en):
+        page = en
+    elif shutil.which("man") and subprocess.run(["man", "-w", PROG], stdout=subprocess.DEVNULL,
+                                                stderr=subprocess.DEVNULL).returncode == 0:
+        page = PROG
+    if not page or not shutil.which("man"):
+        note("the manual is not installed; showing the short usage")
+        usage()
+        return
+    if sys.stdout.isatty():
+        subprocess.run(["man", page])
+    else:
+        r = subprocess.run(["man", page], stdout=subprocess.PIPE)
+        out = re.sub(rb"(?:[\x00-\x7f]|[\xc0-\xff][\x80-\xbf]+)\x08", b"", r.stdout)
+        sys.stdout.write(out.decode("utf-8", "replace"))
+
+
+class Parser(argparse.ArgumentParser):
+    def error(self, message):
+        die("%s (see %s -h)" % (message, PROG))
+
+
+def build_parser():
+    p = Parser(prog=PROG, add_help=False)
+    p.add_argument("-h", dest="short_help", action="store_true")
+    p.add_argument("--help", dest="long_help", action="store_true")
+    p.add_argument("--claude", metavar="DIR")
+    p.add_argument("--cursor", metavar="DIR")
+    p.add_argument("-n", "--dry-run", action="store_true")
+    p.add_argument("-q", "--quiet", action="store_true")
+    p.add_argument("dest", nargs="?")
+    return p
+
+
+def inside(path: str, parent: str) -> bool:
+    path, parent = os.path.realpath(path), os.path.realpath(parent)
+    return path == parent or path.startswith(parent.rstrip(os.sep) + os.sep)
+
+
+def main(argv=None):
+    a = build_parser().parse_args(sys.argv[1:] if argv is None else argv)
+    if a.long_help:
+        manual()
+        return 0
+    if a.short_help:
+        usage()
+        return 0
+    dest = a.dest or os.environ.get("CHATLOG_MIRROR")
+    if not dest:
+        usage(sys.stderr)
+        return 2
+    dest = os.path.abspath(os.path.expanduser(dest))
+    if not os.path.isdir(os.path.dirname(dest)):
+        die("%s does not exist (is the drive mounted?)" % os.path.dirname(dest))
+
+    if a.claude or a.cursor:
+        srcs = []
+        for agent, p in (("claude", a.claude), ("cursor", a.cursor)):
+            if p:
+                p = os.path.abspath(os.path.expanduser(p))
+                if agent == "cursor":
+                    p = cursor_user_dir(p)
+                if not os.path.isdir(p):
+                    die("no such directory: %s" % p, 1)
+                srcs.append((agent, p))
+    else:
+        srcs = [(agent, p) for agent, p in (("claude", default_claude_dir()), ("cursor", default_cursor_dir()))
+                if os.path.isdir(p)]
+        if not srcs:
+            die("found neither %s nor %s; give --claude or --cursor" % (default_claude_dir(), default_cursor_dir()), 1)
+    for agent, p in srcs:
+        if inside(dest, p) or inside(p, dest):
+            die("%s and the %s data at %s must not contain each other" % (dest, agent, p))
+
+    if not a.dry_run:
+        os.makedirs(dest, exist_ok=True)
+    m = Mirror(dest, a.dry_run, a.quiet)
+    try:
+        for agent, p in srcs:
+            (mirror_claude if agent == "claude" else mirror_cursor)(m, p)
+    except KeyboardInterrupt:
+        return 130
+    finally:
+        m.close()
+    return 1 if m.failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,111 @@
+.\" chatlog-mirror(1) 한국어판. 영어판은 ../../man1/chatlog-mirror.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/chatlog-mirror/run 이 본다).
+.\" 옵션을 바꾸면 명령의 짧은 사용법(USAGE_EN, USAGE_KO)과 두 판을 같이 고친다.
+.TH CHATLOG-MIRROR 1 "2026-12-09" "dotfiles" "User Commands"
+.SH 이름
+chatlog\-mirror \- Claude Code 와 Cursor 의 대화 기록을 클라우드 드라이브 같은 폴더에 복제한다
+.SH 사용법
+.nf
+\fBchatlog\-mirror\fR [\fB\-\-claude\fR \fI디렉터리\fR] [\fB\-\-cursor\fR \fI디렉터리\fR] [\fB\-n\fR] [\fB\-q\fR] [\fI복제본\fR]
+.fi
+.SH 설명
+Claude Code 와 Cursor 가 대화를 두는 파일을 \fI복제본\fR 에 같은 모양으로 복사해, 원본 대신 거기서 읽을 수 있게 한다:
+이 컴퓨터나 다른 컴퓨터의 \fBchatlog\fR(1), 또는 원본을 읽는 무엇이든. \fI복제본\fR 을 iCloud Drive, OneDrive,
+Dropbox 가 동기화하는 폴더에 두고 하루 한 번 돌린다.
+.PP
+지난번 뒤로 바뀐 파일만 복사한다. \fI복제본\fR 에서는 아무것도 지우지 않는다: Claude Code 는 \fBcleanupPeriodDays\fR
+(따로 정하지 않으면 30일) 가 지난 세션을 지우지만 그 사본은 남는다.
+.PP
+원본은 읽기만 한다. Claude Code 의 파일은 그대로, 수정 시각도 같게 복사하고, 복사하는 동안 바뀌었으면 다시 복사한다.
+Cursor 의 SQLite DB 는 그 자리에서 열지 않는다: DB 와 WAL 파일의 바이트를 임시 디렉터리에 복사하고, 그 사본에서 SQLite
+가 WAL 없는 일관된 파일 하나를 쓴다. Cursor 를 켜 둔 채로 돌려도 된다.
+.PP
+파일마다 같은 디렉터리에 임시 이름으로 쓴 뒤 이름을 바꾸므로, 동기화 도구가 반쯤 쓴 파일을 올리지 않는다.
+.SH 모양
+.TP
+\fI복제본\fR\fB/claude/projects/\fR\fI프로젝트\fR\fB/\fR\fI세션\fR\fB.jsonl\fR
+Claude Code 세션. 서브에이전트 기록과 다른 파일은 복사하지 않는다.
+.TP
+\fI복제본\fR\fB/cursor/User/globalStorage/state.vscdb\fR
+Cursor 의 대화. \fIglobalStorage\fR 의 다른 파일(확장 데이터)은 복사하지 않는다.
+.TP
+\fI복제본\fR\fB/cursor/User/workspaceStorage/\fR\fI해시\fR\fB/workspace.json\fR, \fB.../state.vscdb\fR
+대화가 어느 프로젝트의 것인지, 그리고 옛 채팅 패널의 기록. 워크스페이스 디렉터리의 나머지(이미지, 캐시)는 복사하지 않는다.
+.TP
+\fI복제본\fR\fB/.chatlog\-mirror.json\fR
+DB 마다 지난번에 복사할 때 원본의 크기와 수정 시각. 그대로인 DB 는 다시 복사하지 않는다.
+.SH 옵션
+.TP
+\fI복제본\fR
+복사할 곳. 기본은 \fB$CHATLOG_MIRROR\fR. 없으면 만들지만 그 위 디렉터리는 있어야 한다 (연결하지 않은 드라이브를 빈
+곳으로 착각하지 않게). 소스 안에 있거나 소스를 안에 담을 수 없다.
+.TP
+\fB\-\-claude\fR \fI디렉터리\fR
+Claude Code 의 \fIprojects\fR 디렉터리. 기본은 \fI~/.claude/projects\fR (\fB$CLAUDE_CONFIG_DIR\fR 가 있으면 \fB$CLAUDE_CONFIG_DIR\fI/projects\fR).
+.TP
+\fB\-\-cursor\fR \fI디렉터리\fR
+Cursor 의 \fIUser\fR 디렉터리나 그 위. 기본은 macOS 에서 \fI~/Library/Application Support/Cursor/User\fR,
+다른 OS 에서 \fI~/.config/Cursor/User\fR.
+.PP
+\fB\-\-claude\fR · \fB\-\-cursor\fR 가 없으면 있는 기본 위치를 복사하고, 하나라도 있으면 준 것만 복사한다.
+.TP
+\fB\-n\fR, \fB\-\-dry\-run\fR
+복사할 것을 보이기만 하고 아무것도 쓰지 않는다.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+잘못된 일이 없으면 아무것도 내지 않는다.
+.TP
+\fB\-h\fR
+짧은 사용법을 낸다. \fB\-\-help\fR 는 이 설명서를 연다.
+.SH 복제본 쓰기
+\fBchatlog\fR 로 읽는다. \fBchatlog\fR 도 복제본을 읽기만 한다:
+.PP
+.nf
+chatlog ls \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor"
+chatlog search \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor" rsync
+chatlog import \-\-claude "$M/claude/projects" \-\-cursor "$M/cursor"
+.fi
+.PP
+\fBcron\fR(8) 으로 매일 돌리려면 \fBcrontab \-e\fR 에
+\fB23 3 * * * ~/.jongwan/bin/chatlog\-mirror \-q "$HOME/Library/CloudStorage/OneDrive\-Personal/chatlog\-mirror"\fR
+같은 줄을 넣는다. macOS 가 \fBcron\fR 의 폴더 접근을 막으면 시스템 설정의 전체 디스크 접근 권한에 \fI/usr/sbin/cron\fR 을 넣는다.
+.PP
+쓰는 컴퓨터와 읽는 컴퓨터 모두에서 폴더를 내려받은 채로 둔다 (iCloud Drive: "다운로드 유지", OneDrive: "항상 이 장치에
+유지"). 아니면 파일이 자리표시자뿐일 수 있다. Cursor 의 대화 DB 는 수백 MB 까지 커질 수 있고, 바뀔 때마다 통째로 올라간다.
+.SH 파일
+.TP
+\fI~/Library/Mobile Documents/com~apple~CloudDocs/\fR
+macOS 의 iCloud Drive.
+.TP
+\fI~/Library/CloudStorage/\fR
+최근 macOS 의 OneDrive, Dropbox, Google Drive (\fIOneDrive\-Personal\fR, \fIDropbox\fR, ...).
+.SH 종료 코드
+.TP
+\fB0\fR
+성공.
+.TP
+\fB1\fR
+소스가 없거나, 복사하지 못한 파일이 있다 (나머지는 복사했다).
+.TP
+\fB2\fR
+사용법이 틀렸거나 \fI복제본\fR 의 위 디렉터리가 없다.
+.SH 환경 변수
+.TP
+\fBCHATLOG_MIRROR\fR
+\fI복제본\fR 을 주지 않았을 때의 복제본.
+.TP
+\fBCLAUDE_CONFIG_DIR\fR
+Claude Code 가 데이터를 두는 곳 (\fI~/.claude\fR 가 아니면).
+.TP
+\fBLANG\fR, \fBLC_MESSAGES\fR, \fBLC_ALL\fR
+\fBLC_ALL\fR, \fBLC_MESSAGES\fR, \fBLANG\fR 가운데 처음 값이 있는 것이 \fB\-h\fR · \fB\-\-help\fR 의 언어를 정한다:
+\fBko\fR 로 시작하면 한국어, 아니면 영어.
+.SH 예
+.nf
+chatlog\-mirror "$HOME/Library/Mobile Documents/com~apple~CloudDocs/chatlog\-mirror"
+export CHATLOG_MIRROR=~/Library/CloudStorage/OneDrive\-Personal/chatlog\-mirror
+chatlog\-mirror \-n
+chatlog\-mirror \-q                       # cron 으로 매일 등
+chatlog\-mirror \-\-claude /Volumes/old/.claude/projects /Volumes/backup/old\-mac
+.fi
+.SH 함께 보기
+\fBchatlog\fR(1), \fBrsync\fR(1), \fBsqlite3\fR(1)
