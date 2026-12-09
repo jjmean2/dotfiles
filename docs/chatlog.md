@@ -1,15 +1,16 @@
 # chatlog: 에이전트 대화 기록을 모아 두고 찾는 도구
 
-Claude Code 와 Cursor 의 대화 기록을 SQLite 파일 하나에 한 가지 꼴로 복사해 두고, 찾고, 에이전트 CLI 처럼 그려 보는
+Claude Code, Cursor (앱), Cursor CLI 의 대화 기록을 SQLite 파일 하나에 한 가지 꼴로 복사해 두고, 찾고, 에이전트 CLI 처럼 그려 보는
 명령 하나 (macOS 기준, Linux 에서도 돈다). 명령은 `home/dot_jongwan/bin/executable_chatlog` → `~/.jongwan/bin/chatlog`.
 
-2026-12-08 에 설계하고 구현했고, 2026-12-09 에 보관소·캐시 구조로 다듬었다. 이 문서가 설계의 명세다. 사용법의 원본은 man 페이지다
+2026-12-08 에 설계하고 구현했고, 2026-12-09 에 보관소·캐시 구조로 다듬고 Cursor CLI 를 더했다. 이 문서가 설계의 명세다. 사용법의 원본은 man 페이지다
 (`home/dot_jongwan/share/man/man1/chatlog.1`, 한국어판 `…/ko.UTF-8/man1/chatlog.1`). 테스트는 `test/chatlog/run`.
 
 ## 왜 만드나
 
 - Claude Code 는 `cleanupPeriodDays` (기본 30일) 가 지난 세션 파일을 지운다. 지난 대화를 다시 보려면 따로 남겨야 한다.
 - Cursor 는 대화를 SQLite 의 key/value 표에 JSON 으로 둔다. 파일을 열어 읽을 수는 있지만 찾기도 읽기도 어렵다.
+  Cursor CLI 는 앱과 다른 곳에 다른 꼴(대화마다 blob 저장소)로 둔다.
 - 두 에이전트를 오가며 일하면 "그 얘기를 어디서 했더라" 를 한 곳에서 찾고 싶다. 머신을 바꿔도 가져가고 싶다.
 
 ## 정한 것
@@ -17,12 +18,12 @@ Claude Code 와 Cursor 의 대화 기록을 SQLite 파일 하나에 한 가지 �
 | 결정 | 근거 |
 |---|---|
 | 기록을 복사·정규화해 DB 에 넣는 것, 에이전트 종류와 프로젝트 경로를 레코드에 적는 것 | 사용자 요구 |
-| DB 위치와 소스 위치를 옵션으로 (`--db`, `--claude`, `--cursor`) | 사용자 요구 |
+| DB 위치와 소스 위치를 옵션으로 (`--db`, `--claude`, `--cursor`, `--cursor-cli`) | 사용자 요구 |
 | DB 파일을 다른 컴퓨터로 옮길 수 있게 | 사용자 요구. 저널 모드 DELETE 로 써서 `-wal` 이 남지 않는다. 파일 하나만 복사하면 된다 |
 | DB 를 지정해 검색·조회, 대화를 골라 CLI 처럼 그려 보기 | 사용자 요구 (`search`, `ls`, `show`) |
 | import 없이 원본 파일에서 바로 검색·렌더. 에이전트의 기본 위치뿐 아니라 그 백업 디렉터리에서도 | 사용자 요구 |
 | 원본(기본 위치든 복제한 곳이든)은 읽기만 하고 바꾸지 않는다 | 사용자 요구 (2026-12-09). Cursor 도 원본을 SQLite 로 열지 않는다. 아래 "소스 읽기" |
-| 보관소(import DB)와 원본 조회를 같은 명령으로, 대상은 옵션으로 고른다: `--db` 는 보관소, `--live` · `--claude` · `--cursor` 는 원본. 원본 조회는 원본을 따라가는 캐시를 거친다 | 사용자 결정 (2026-12-09, 설계 B1). 아래 "원본을 대상으로 (캐시)" |
+| 보관소(import DB)와 원본 조회를 같은 명령으로, 대상은 옵션으로 고른다: `--db` 는 보관소, `--live` · `--claude` · `--cursor` · `--cursor-cli` 는 원본. 원본 조회는 원본을 따라가는 캐시를 거친다 | 사용자 결정 (2026-12-09, 설계 B1). 아래 "원본을 대상으로 (캐시)" |
 | 옵션 정리: `show -a`(숨긴 것 모두)가 `--meta` · `--sidechain` · `--branches` 를 대신, `--versions` · `--version N` → `--history` · `--old N`, `search -s` → `-l`, `rm -n` 없앰, `import` 의 `--host` · `--no-raw` · `--to` · `--keep` 없앰, `ls <낱말>` 과 짧은 id 칸 | UX 점검 뒤 사용자 승인 (2026-12-09) |
 | macOS 기준 | 사용자 결정. Cursor 의 기본 위치만 OS 마다 다르다 |
 | 이름은 `chatlog`, 하위 명령 `import · ls · search · show · info · rm · backup` | 구현하며 정함 |
@@ -36,6 +37,9 @@ Claude Code 와 Cursor 의 대화 기록을 SQLite 파일 하나에 한 가지 �
 | 덮어쓰기로 사라질 내용은 옛 버전으로 보관한다 (이어 붙기만 했으면 보관하지 않는다) | 사용자 승인 (2026-12-09) |
 | 원본이 사라진 세션은 표시만 하고 (`[gone]`, `--gone`), 지우는 것은 `rm` 으로 손으로 | 사용자 승인 (2026-12-09) |
 | 백업 명령 `backup` 과 `import --backup` (기본은 끔) | 사용자 결정 (2026-12-09). 아래 "백업" |
+| Cursor CLI 를 에이전트 `cursor-cli` 로 따로 둔다. 소스 옵션 `--cursor-cli <디렉터리>` (기본 `~/.cursor/chats`), `--agent cursor-cli` | 사용자 요구로 읽게 하고 (2026-12-09), 따로 둘지는 구현하며 정함. 앱과 저장 위치·형식이 달라 소스 범위(`source_scope`, 사라짐 판정)를 에이전트·경로 단위로 가르는 지금 구조에 맞고, 목록에서 앱과 CLI 를 가려 볼 수 있다 |
+| Cursor CLI 는 `store.db` 의 루트 blob 이 가리키는 메시지 JSON 만 읽는다. protobuf 는 루트의 field 1 (메시지 순서) 말고는 풀지 않는다 | 구현하며 정함. 메시지 JSON 은 AI SDK 꼴이라 뜻이 분명하고, protobuf 는 스키마 없이 필드 번호로만 읽어야 해 판이 바뀌면 조용히 틀린다. 그 값으로 메시지마다의 시각과 추론 글은 잃는다 (아래 "Cursor CLI") |
+| Cursor CLI 의 서브에이전트 대화는 읽지 않는다 | 구현하며 정함. Claude 의 `subagents/` 와 같은 규칙 |
 | JSON 출력은 없다. 스크립트용은 `--porcelain` (탭 구분) 과 DB 를 `sqlite3` 로 직접 묻는 것 | 저장소의 다른 도구(wtr, git-shelf, decaffeinate)와 같게 |
 
 "구현하며 정함" 은 사용자가 따로 답하지 않은 항목이다. 바꾸려면 여기를 고친다.
@@ -49,7 +53,7 @@ Claude Code 와 Cursor 의 대화 기록을 SQLite 파일 하나에 한 가지 �
 
 | | 보관소 (archive) | 캐시 (cache) |
 |---|---|---|
-| 고르는 법 | `--db <파일>` (기본 `$CHATLOG_DB`, `~/.local/share/chatlog/chatlog.db`) | `--live` (기본 위치), `--claude <디렉터리>` · `--cursor <디렉터리>` |
+| 고르는 법 | `--db <파일>` (기본 `$CHATLOG_DB`, `~/.local/share/chatlog/chatlog.db`) | `--live` (기본 위치), `--claude <디렉터리>` · `--cursor <디렉터리>` · `--cursor-cli <디렉터리>` |
 | 채우는 것 | `import` | 조회 명령이 실행마다 원본에 맞춘다 |
 | 원본이 고쳐지면 | 옛 버전을 남기고 바꾼다 | 바꾼다 |
 | 원본이 사라지면 | 남기고 `[gone]` 표시 | 지운다 |
@@ -61,9 +65,10 @@ Claude Code 와 Cursor 의 대화 기록을 SQLite 파일 하나에 한 가지 �
   만든다. 같은 소스면 순서나 끝의 `/` 가 달라도 같은 캐시라 세션 번호가 실행마다 같다.
 - 맞추기: Claude 는 파일마다 크기·mtime 이 다를 때만 다시 읽는다. Cursor 는 읽는 파일 전부(`globalStorage/state.vscdb`, `-wal`,
   `workspaceStorage/*/workspace.json` · `state.vscdb`)의 크기·mtime 서명이 그대로면 복사도 파싱도 하지 않는다 (`meta` 에 소스별로 적는다).
+  Cursor CLI 는 대화마다 `meta.json` · `store.db` · `-wal` 의 크기·mtime 이 다를 때만 복사해 다시 읽는다.
 - 캐시는 버려도 되는 파일이다: 스키마가 다르거나 읽을 수 없으면 지우고 다시 만든다. 30일 동안 쓰지 않은 캐시는 다음에 캐시를 쓸 때 지운다.
   쓸 때마다 mtime 을 만진다.
-- `--db` 와 원본 옵션은 함께 줄 수 없다. `--live` 와 `--claude` · `--cursor` 도 함께 줄 수 없다 (무엇을 읽는지 헷갈리지 않게).
+- `--db` 와 원본 옵션은 함께 줄 수 없다. `--live` 와 `--claude` · `--cursor` · `--cursor-cli` 도 함께 줄 수 없다 (무엇을 읽는지 헷갈리지 않게).
 - fzf 고르기의 미리 보기는 `--db <캐시>` 로 캐시를 바로 읽는다 (미리 볼 때마다 원본에 맞추지 않는다). 캐시를 `--db` 로 읽는 것은 된다.
 - `show` 는 캐시에서 그리면 머리말에 어느 원본에서 읽었는지 적고, `info` 는 원본과 캐시 경로를 낸다.
 - 메모리 DB 로 하던 때의 `--direct` 와 낱말·세션 id 로 파일을 미리 거르는 것은 없앴다. 캐시를 맞추는 비용은 바뀐 것만큼이다.
@@ -114,7 +119,8 @@ session_versions(id, session_id, archived_at, source_sig, title, started_at, end
 archived_messages(id, version_id, <messages 와 같은 칸>)
 ```
 
-- `agent`: `claude` | `cursor`. `session_key`: Claude 는 세션 UUID(파일 이름), Cursor 는 composerId (옛 채팅은 `chat:<tabId>`).
+- `agent`: `claude` | `cursor` | `cursor-cli`. `session_key`: Claude 는 세션 UUID(파일 이름), Cursor 는 composerId
+  (옛 채팅은 `chat:<tabId>`), Cursor CLI 는 대화 디렉터리 이름(UUID). `source_path` 는 Cursor CLI 면 대화 디렉터리다.
 - `role`: `user` | `assistant` | `tool`. `kind`: `text` | `thinking` | `tool_use` | `tool_result` | `meta`.
   `tool_use` 의 `text` 는 도구 입력의 JSON 이다.
 - 시각은 모두 UTC ISO 8601 (`…Z`). 표시할 때 현지 시간으로 바꾼다.
@@ -150,14 +156,47 @@ macOS `~/Library/Application Support/Cursor/User/` (다른 OS `~/.config/Cursor/
   - `bubbleId:<composerId>:<bubbleId>`: 말풍선 하나. `type` 1 사용자 · 2 어시스턴트, `text` (비면 `richText` 의 Lexical JSON),
     `thinking.text`, `toolFormerData` (`name`, `rawArgs`, `result`, `status`).
 - `workspaceStorage/<해시>/`: `workspace.json` 의 `folder` (file URI) 가 프로젝트 경로, 그 `state.vscdb` 의 `ItemTable`
-  `composer.composerData` 의 `allComposers[].composerId` 가 그 프로젝트의 대화다. 더 옛 판의 채팅
+  `composer.composerData` 의 `allComposers[].composerId` 가 그 프로젝트의 대화다. 새 판은 대화 머리를 전역 DB 의 `composerHeaders` 표로
+  옮겼다 (`ItemTable` 의 `composer.composerHeaders.migratedToTable`). 그 `workspaceId` 가 워크스페이스 해시일 것으로 보고 이것으로도
+  프로젝트를 찾는다 (추정이다: 실제 DB 에서 본 값은 `empty-window` 뿐이었다. 맞는 디렉터리가 없으면 비워 둔다). 더 옛 판의 채팅
   (`workbench.panel.aichat.view.aichat.chatdata`) 도 여기서 읽는다.
 - 원본은 SQLite 로 열지 않는다. `mode=ro` 로 열어도 WAL 모드 DB 옆에 `-shm` · `-wal` 을 만들고 남겨 (복사해 둔 백업 디렉터리에서
   확인했다) 읽기만 한다는 요구를 어기고, 쓸 수 없는 곳에서는 열지도 못한다. `immutable=1` 은 아무것도 만들지 않지만 `-wal` 에만 있는
   최근 변경을 읽지 않는다. 그래서 `state.vscdb` 와 `-wal` 의 바이트를 임시 디렉터리에 복사하고 그 사본을 연다 (SQLite 가 사본의
   `-wal` 을 읽어 들인다). Cursor 가 쓰는 중이면 복사하는 동안 바뀔 수 있어, 앞뒤의 크기·mtime 이 같을 때까지 다섯 번까지 다시
   복사한다 (끝까지 바뀌면 알리고 마지막 사본을 읽는다). 요구의 "복사해서" 가 이것이다.
-- Cursor CLI (`cursor-agent`, `~/.cursor/chats/`) 는 아직 읽지 않는다.
+- 2026-12-09 에 이 맥의 실제 DB (Cursor 앱의 2025-11 대화 셋, 말풍선 739개)로 키와 필드가 위와 맞는지 확인했다. 그 뒤의 앱 판에서 새로
+  만든 대화는 확인하지 못했다 (`composerHeaders` 로 옮긴 판에서 만든 대화가 없었다).
+
+### Cursor CLI
+
+`~/.cursor/chats/<워크스페이스 해시>/<대화 UUID>/` (`cursor-agent`). 해시는 cwd 의 md5 다. 공식 형식이 아니다. 2026-12-09 에 실제 대화
+일곱 개(서브에이전트 하나)로 확인했다.
+
+- `meta.json`: `cwd`, `title`, `createdAtMs` · `updatedAtMs` (밀리초), `hasConversation`, `isSubagent`. `hasConversation` 이 거짓인
+  대화는 `store.db` 가 없다 (건너뛴다). 서브에이전트(`isSubagent`)는 `cwd` 가 없고 store 의 `subagentInfo.parentAgentId` 가 부모다.
+  읽지 않는다.
+- `store.db`: SQLite (WAL). 표 둘.
+  - `meta(key, value)`: 키 `'0'` 의 값이 JSON 의 hex 다. `agentId`, `latestRootBlobId`, `name`, `createdAt`, `lastUsedModel`,
+    `blobEncryptionKey` (키라서 `raw` 에도 남기지 않는다).
+  - `blobs(id, data)`: 내용 주소 저장소 (`id` = 내용의 sha256 hex). 메시지 blob 은 JSON `{role, content}` (Vercel AI SDK 꼴),
+    그 밖의 blob 은 protobuf 다.
+  - 루트 blob (`latestRootBlobId`) 은 protobuf 이고, field 1 (되풀이, 32바이트) 이 지금 대화의 메시지 blob id 를 순서대로 담는다.
+    다른 field 에는 워크스페이스 URI (9), 브랜치, 시간대 등이 있다. 실제 대화들에서 JSON blob 은 모두 루트에 걸려 있었다.
+- 메시지: `role` 이 `system` (시스템 프롬프트, 읽지 않는다), `user`, `assistant`, `tool`. `content` 는 문자열이나 부분 배열이다.
+  - `user`: `<timestamp>Friday, Nov 20, 2026, 11:13 AM (UTC+9)</timestamp>` 와 `<user_query>…</user_query>` 로 감싼 부분이 사용자가
+    친 것이다 (`text`, 시각은 그 태그에서 로캘을 타지 않게 직접 푼다). 나머지(`<user_info>`, `<system_reminder>`, 첨부한 스킬)는 `meta`.
+  - `assistant`: `text`, `reasoning` (실제로는 `text` 가 비고 `signature` 만 있다. 글이 있을 때만 `thinking`), `tool-call`
+    (`toolCallId`, `toolName`, `args`).
+  - `tool`: `tool-result` (`toolCallId`, `toolName`, `result` 문자열). 한 메시지에서 도구를 여럿 부르면 결과가 모두 그 뒤에 오므로,
+    `toolCallId` 로 짝지어 호출 바로 뒤에 둔다 (짝이 없으면 제자리). 실패를 가리는 필드는 보지 못해 `is_error` 는 늘 0 이다.
+- 메시지 JSON 에는 시각이 없다. 세션의 처음·마지막은 `meta.json` 의 `createdAtMs` · `updatedAtMs`, 메시지는 사용자 질문의
+  `<timestamp>` 만 시각을 갖는다. 화면용 protobuf blob 에 말풍선마다의 시각과 추론 글이 있어 보이지만 스키마가 없어 읽지 않는다.
+- 제목은 `meta.json` 의 `title` > store 의 `name` (`New Agent` 는 빼고) > 첫 사용자 질문. 모델은 `lastUsedModel`.
+- `store.db` 도 앱처럼 원본을 열지 않고 `-wal` 과 함께 바이트를 복사한 사본을 연다. 실제로 내용이 거의 모두 `-wal` 에 있는 대화가 있었다.
+- 루트를 풀지 못하면 (`meta` 행이 없다, 루트 blob 이 없거나 잘렸다) 알리고 그 대화를 건너뛴다. 사라진 것으로 보지 않는다.
+- `~/.cursor/projects/<경로>/agent-transcripts/<UUID>/<UUID>.jsonl` 에도 같은 대화의 기록이 있지만 도구 결과와 시각이 없고,
+  `.agent-data-cleanup-<날짜>` 로 정리되는 것으로 보여 읽지 않는다. `--resume` 이 쓰는 원본은 `chats/` 다.
 
 ## 그리기 (`show`)
 
@@ -210,5 +249,5 @@ Claude Code 터미널을 본떴다.
 - DB 파일 하나를 복사한다 (`chatlog import` 가 돌고 있지 않을 때). 옮긴 곳에서 `chatlog --db <파일> ...` 이나 `CHATLOG_DB`.
 - 옮긴 DB 에 그 머신의 기록을 이어서 넣어도 된다. 세션 키가 겹치지 않고, `host` 로 어느 머신의 것인지 가린다.
 - 두 DB 를 합치는 명령은 없다. 한 DB 를 정해 두고 머신마다 그 파일에 import 하거나 (동기화 폴더에 둘 때는 두 머신이 동시에
-  쓰지 않게), 다른 머신의 소스 디렉터리를 `--claude` · `--cursor` 로 준다 (import 하거나, import 없이 바로 조회).
+  쓰지 않게), 다른 머신의 소스 디렉터리를 `--claude` · `--cursor` · `--cursor-cli` 로 준다 (import 하거나, import 없이 바로 조회).
 - 다른 머신의 기록을 import 하면 `host` 는 import 한 머신의 이름이다 (예전의 `--host` 는 없앴다. 프로젝트 경로로도 대개 가려진다).

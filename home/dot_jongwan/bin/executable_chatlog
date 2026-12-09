@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-# chatlog: Claude Code · Cursor 의 대화 기록을 SQLite 파일 하나에 모아 두고, 찾고, 에이전트 CLI 처럼 그려 본다.
+# chatlog: Claude Code · Cursor (앱과 CLI) 의 대화 기록을 SQLite 파일 하나에 모아 두고, 찾고, 에이전트 CLI 처럼 그려 본다.
 # 설계는 저장소의 docs/chatlog.md.
 #
 # 사용자 문서의 원본은 man 페이지다: ../share/man/man1/chatlog.1 (영어), ../share/man/ko.UTF-8/man1/chatlog.1 (한국어).
@@ -11,8 +11,8 @@
 #
 # DB 는 두 가지다. 같은 스키마·같은 읽기 코드를 쓰고, 원본이 바뀌거나 사라졌을 때의 정책만 다르다 (DB.kind).
 #   archive  import 가 채우는 보관소 (--db). 고쳐진 세션은 옛 버전으로 남기고, 사라진 세션은 표시만 한다
-#   cache    원본 위치(--live, --claude, --cursor)를 준 조회가 쓰는 거울 (~/.cache/chatlog). 원본과 똑같이 맞춘다
-# 원본(에이전트의 기본 위치든 백업 디렉터리든)은 읽기만 한다. Cursor 의 SQLite 도 원본을 열지 않고 바이트를 복사한 사본을 연다.
+#   cache    원본 위치(--live, --claude, --cursor, --cursor-cli)를 준 조회가 쓰는 거울 (~/.cache/chatlog). 원본과 똑같이 맞춘다
+# 원본(에이전트의 기본 위치든 백업 디렉터리든)은 읽기만 한다. Cursor 의 SQLite (앱·CLI) 도 원본을 열지 않고 바이트를 복사한 사본을 연다.
 from __future__ import annotations
 
 import argparse
@@ -62,6 +62,15 @@ def default_cursor_dir() -> str:
         return os.path.expanduser("~/Library/Application Support/Cursor/User")
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
     return os.path.join(base, "Cursor", "User")
+
+
+def default_cursor_cli_dir() -> str:
+    return os.path.expanduser("~/.cursor/chats")
+
+
+# 에이전트: DB 의 sessions.agent 값 → 목록에 쓰는 이름, show 머리의 이름
+AGENTS = ("claude", "cursor", "cursor-cli")
+AGENT_NAMES = {"claude": "Claude Code", "cursor": "Cursor", "cursor-cli": "Cursor CLI"}
 
 
 # --- 출력 도우미 -----------------------------------------------------------------------
@@ -652,7 +661,9 @@ def import_claude(db: DB, path: str, host: str, force: bool, quiet: bool, seen=N
 # fullConversationHeadersOnly 의 말풍선 순서), bubbleId:<id>:<말풍선 id> 가 말풍선 하나 (type 1 사용자, 2 어시스턴트).
 # 옛 판은 말풍선을 composerData 의 conversation 에 바로 넣었다.
 # 대화가 어느 프로젝트의 것인지는 workspaceStorage/<해시>/ 에 있다: workspace.json 의 folder 와, 그 state.vscdb 의
-# ItemTable 'composer.composerData' 의 allComposers[].composerId.
+# ItemTable 'composer.composerData' 의 allComposers[].composerId. 새 판은 대화 머리를 전역 DB 의 composerHeaders 표로 옮겼다
+# (composer.composerHeaders.migratedToTable): 그 workspaceId 가 workspaceStorage 의 해시일 것으로 본다 (추정. 실제로 본 값은
+# empty-window 뿐이었다). 둘 다 읽는다.
 # 더 옛 판의 채팅(ItemTable 'workbench.panel.aichat.view.aichat.chatdata')도 읽는다.
 # 원본은 SQLite 로 열지 않는다: 읽기 전용(mode=ro)으로 열어도 WAL 모드 DB 옆에 -shm · -wal 을 만들고 남긴다 (백업 디렉터리를
 # 바꾸고, 쓸 수 없는 곳에서는 열지 못한다). 그래서 state.vscdb 와 -wal 의 바이트를 임시 디렉터리에 복사해 그 사본을 연다.
@@ -746,21 +757,43 @@ def uri_to_path(u: str) -> str:
     return u
 
 
+def workspace_folder(wdir: str):
+    """workspaceStorage/<해시>/workspace.json 의 프로젝트 경로. 없으면 None."""
+    try:
+        with open(os.path.join(wdir, "workspace.json"), encoding="utf-8") as f:
+            w = json.load(f)
+    except (OSError, ValueError):
+        return None
+    folder = w.get("folder") or w.get("workspace") or w.get("configuration") if isinstance(w, dict) else None
+    if isinstance(folder, dict):
+        folder = folder.get("path") or folder.get("fsPath")
+    return uri_to_path(folder) if isinstance(folder, str) else None
+
+
+def header_owners(g, user_dir: str) -> dict:
+    """전역 DB 의 composerHeaders 표 (새 판): composerId → 프로젝트 경로. 표가 없으면 빈 dict."""
+    try:
+        rows = g.execute("SELECT composerId, workspaceId FROM composerHeaders").fetchall()
+    except sqlite3.Error:
+        return {}
+    folders = {}
+    owner = {}
+    for cid, wid in rows:
+        if not cid or not wid or "/" in wid:
+            continue
+        if wid not in folders:
+            folders[wid] = workspace_folder(os.path.join(user_dir, "workspaceStorage", wid))
+        if folders[wid]:
+            owner[cid] = folders[wid]
+    return owner
+
+
 def cursor_workspaces(user_dir: str, tmpdir: str):
     """composerId → 프로젝트 경로, 그리고 옛 채팅·옛 composer 목록 [(프로젝트, ItemTable 값)]."""
     owner = {}
     legacy = []
     for wdir in sorted(glob.glob(os.path.join(glob.escape(user_dir), "workspaceStorage", "*"))):
-        folder = None
-        try:
-            with open(os.path.join(wdir, "workspace.json"), encoding="utf-8") as f:
-                w = json.load(f)
-            folder = w.get("folder") or w.get("workspace") or w.get("configuration")
-            if isinstance(folder, dict):
-                folder = folder.get("path") or folder.get("fsPath")
-            folder = uri_to_path(folder) if isinstance(folder, str) else None
-        except (OSError, ValueError):
-            pass
+        folder = workspace_folder(wdir)
         db = os.path.join(wdir, "state.vscdb")
         if not os.path.exists(db):
             continue
@@ -888,6 +921,8 @@ def import_cursor(db: DB, user_dir: str, host: str, force: bool, quiet: bool, se
             seen.add(None)
         done = set()
         if g is not None:
+            for cid, folder in header_owners(g, user_dir).items():
+                owner.setdefault(cid, folder)
             try:
                 rows = g.execute("SELECT key, value FROM cursorDiskKV WHERE key LIKE 'composerData:%'").fetchall()
             except sqlite3.Error:
@@ -975,21 +1010,280 @@ def import_cursor(db: DB, user_dir: str, host: str, force: bool, quiet: bool, se
     return new, upd, same, empty
 
 
+# --- Cursor CLI -------------------------------------------------------------------------
+# ~/.cursor/chats/<워크스페이스 해시 = cwd 의 md5>/<대화 UUID>/ 가 대화 하나다 (cursor-agent).
+#   meta.json   cwd, title, createdAtMs · updatedAtMs (밀리초), hasConversation, isSubagent
+#   store.db    SQLite (WAL). 표 blobs(id = 내용의 sha256 hex, data) 와 meta(key '0' = JSON 의 hex):
+#               meta 의 latestRootBlobId 가 지금 대화의 루트 blob 이다. 루트는 protobuf 이고, 그 field 1 (되풀이, 32바이트)이
+#               대화 메시지 blob 의 id 를 순서대로 담는다. 메시지 blob 은 JSON {role, content} 이다 (Vercel AI SDK 꼴):
+#               role system · user · assistant · tool, content 는 문자열이나 부분 배열
+#               (text, reasoning, tool-call {toolName, args}, tool-result {toolName, result}).
+# 루트의 다른 field 와 protobuf blob 들(화면용 기록으로 보인다)은 스키마가 없어 읽지 않는다. 그래서 메시지마다의 시각은
+# 사용자 질문에 붙은 <timestamp> 뿐이고, reasoning 은 글 없이 서명만 있다.
+# 사용자 메시지 가운데 <user_query> 안쪽이 사용자가 친 것이고, 나머지(<user_info>, <system_reminder>, 첨부한 스킬)는 meta 다.
+# 서브에이전트의 대화(meta.json 의 isSubagent)는 Claude 와 같이 읽지 않는다.
+# store.db 도 앱의 state.vscdb 처럼 원본을 열지 않고 -wal 과 함께 바이트를 복사한 사본을 연다 (snapshot).
+# 공식 형식이 아니다: 모르는 것은 건너뛰고, 원본 메시지 JSON 은 raw 에 남긴다 (store 의 meta 는 키가 들어 있어 남기지 않는다).
+
+CLI_MONTHS = {m: i for i, m in enumerate(("jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct",
+                                          "nov", "dec"), 1)}
+
+
+def cursor_cli_dir(path: str) -> str:
+    """chats 디렉터리 대신 그 위(~/.cursor)를 줘도 chats 로 바꾼다."""
+    path = os.path.abspath(os.path.expanduser(path))
+    if os.path.isdir(os.path.join(path, "chats")):
+        return os.path.join(path, "chats")
+    return path
+
+
+def cli_conversations(chats: str):
+    """chats/<해시>/<UUID>/ 가운데 store.db 가 있는 것."""
+    return sorted(d for d in glob.glob(os.path.join(glob.escape(chats), "*", "*"))
+                  if os.path.isfile(os.path.join(d, "store.db")))
+
+
+def read_json_file(path: str) -> dict:
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def pb_fields(b: bytes):
+    """protobuf 한 겹을 [(field, wire type, 값)] 으로 편다. 깨졌으면 ValueError."""
+    def varint(i):
+        r = sh = 0
+        while True:
+            if i >= len(b):
+                raise ValueError("truncated root blob")
+            x = b[i]
+            i += 1
+            r |= (x & 0x7F) << sh
+            sh += 7
+            if not x & 0x80:
+                return r, i
+    i, out = 0, []
+    while i < len(b):
+        k, i = varint(i)
+        f, wt = k >> 3, k & 7
+        if wt == 0:
+            v, i = varint(i)
+        elif wt == 2:
+            n, i = varint(i)
+            if i + n > len(b):
+                raise ValueError("truncated root blob")
+            v, i = b[i:i + n], i + n
+        elif wt == 1:
+            v, i = b[i:i + 8], i + 8
+        elif wt == 5:
+            v, i = b[i:i + 4], i + 4
+        else:
+            raise ValueError("unknown wire type %d in root blob" % wt)
+        out.append((f, wt, v))
+    return out
+
+
+def cli_timestamp(text: str):
+    """<timestamp>Wednesday, Dec 9, 2026, 11:13 AM (UTC+9)</timestamp> → ISO. 로캘을 타지 않게 직접 푼다."""
+    m = re.search(r"<timestamp>\s*(?:[A-Za-z]+,\s*)?([A-Za-z]{3})[A-Za-z]*\.?\s+(\d{1,2}),\s*(\d{4}),\s*"
+                  r"(\d{1,2}):(\d{2})\s*([AP]M)\s*\(UTC(?:([+-])(\d{1,2})(?::?(\d{2}))?)?\)", text)
+    if not m:
+        return None
+    mon = CLI_MONTHS.get(m.group(1).lower())
+    if not mon:
+        return None
+    h = int(m.group(4)) % 12 + (12 if m.group(6) == "PM" else 0)
+    off = 0
+    if m.group(7):
+        off = (int(m.group(8)) * 60 + int(m.group(9) or 0)) * (1 if m.group(7) == "+" else -1)
+    try:
+        t = dt.datetime(int(m.group(3)), mon, int(m.group(2)), h, int(m.group(5)),
+                        tzinfo=dt.timezone(dt.timedelta(minutes=off)))
+    except ValueError:
+        return None
+    return to_iso(t.timestamp())
+
+
+def cli_user_text(s: Session, text: str, raw: str):
+    q = re.search(r"<user_query>\n?(.*?)\n?</user_query>", text, re.S)
+    if q:
+        s.add("user", "text", q.group(1), cli_timestamp(text), raw=raw)
+    else:
+        s.add("user", "meta", text.strip(), raw=raw)
+
+
+def cli_result(s: Session, p: dict, raw: str):
+    res = p.get("result", p.get("output"))
+    if not isinstance(res, str):
+        res = jdump(res) if res is not None else ""
+    s.add("tool", "tool_result", res, tool_name=p.get("toolName"), raw=raw)
+
+
+def cli_message(s: Session, m: dict, results: dict):
+    """results: toolCallId → (tool-result 부분, 그 메시지의 raw). 한 메시지에서 도구를 여럿 부르면 결과가 모두 뒤의 tool
+    메시지에 오므로, 호출마다 바로 뒤에 그 결과를 둔다 (Claude 의 기록처럼 읽히게). 놓은 결과는 results 에서 뺀다."""
+    role, content = m.get("role"), m.get("content")
+    if role == "system":
+        return
+    raw = jdump(m)
+    parts = [{"type": "text", "text": content}] if isinstance(content, str) else content
+    if not isinstance(parts, list):
+        return
+    for p in parts:
+        if not isinstance(p, dict):
+            continue
+        t = p.get("type")
+        if role == "user":
+            if t == "text" and isinstance(p.get("text"), str):
+                cli_user_text(s, p["text"], raw)
+            elif t in ("image", "file"):
+                s.add("user", "text", "[%s]" % t, raw=raw)
+        elif role == "assistant":
+            if t == "text":
+                s.add("assistant", "text", (p.get("text") or "").strip("\n"), raw=raw)
+            elif t == "reasoning" and p.get("text"):
+                s.add("assistant", "thinking", p["text"], raw=raw)
+            elif t == "tool-call":
+                args = p.get("args", p.get("input"))
+                s.add("assistant", "tool_use", jdump(args if args is not None else {}), tool_name=p.get("toolName"),
+                      raw=raw)
+                r = results.pop(p.get("toolCallId"), None) if p.get("toolCallId") else None
+                if r is not None:
+                    cli_result(s, r[0], r[1])
+        elif role == "tool" and t == "tool-result":
+            cid = p.get("toolCallId")
+            if not cid or results.pop(cid, None) is not None:  # 호출이 꺼내 가지 않았으면 (짝이 없으면) 제자리에
+                cli_result(s, p, raw)
+
+
+def parse_cursor_cli(conv: str, meta: dict, con) -> Session:
+    """대화 디렉터리 하나. con 은 store.db 사본의 연결. 루트를 풀지 못하면 ValueError."""
+    r = con.execute("SELECT value FROM meta WHERE key='0'").fetchone()
+    if not r or not r[0]:
+        raise ValueError("no meta row")
+    v = r[0].decode("utf-8", "replace") if isinstance(r[0], bytes) else str(r[0])
+    try:
+        sm = json.loads(bytes.fromhex(v).decode("utf-8"))
+    except ValueError:
+        sm = json.loads(v)  # hex 로 감싸지 않은 판이면
+    if not isinstance(sm, dict) or not sm.get("latestRootBlobId"):
+        raise ValueError("no root blob id")
+    row = con.execute("SELECT data FROM blobs WHERE id=?", (sm["latestRootBlobId"],)).fetchone()
+    if not row or row[0] is None:
+        raise ValueError("root blob missing")
+    s = Session("cursor-cli", os.path.basename(conv))
+    s.source_path = conv
+    s.project_path = meta.get("cwd")
+    title = meta.get("title") or sm.get("name")
+    s.title = title if title and title != "New Agent" else None
+    s.started_at = to_iso(meta.get("createdAtMs") or sm.get("createdAt"))
+    s.ended_at = to_iso(meta.get("updatedAtMs"))
+    if sm.get("lastUsedModel"):
+        s.model = sm["lastUsedModel"]
+    msgs = []
+    for f, wt, bid in pb_fields(bytes(row[0])):
+        if f != 1 or wt != 2:
+            continue
+        b = con.execute("SELECT data FROM blobs WHERE id=?", (bytes(bid).hex(),)).fetchone()
+        if not b or b[0] is None:
+            continue
+        try:
+            m = json.loads(bytes(b[0]).decode("utf-8"))
+        except ValueError:
+            continue
+        if isinstance(m, dict):
+            msgs.append(m)
+    # 결과를 모두 먼저 모은다. 호출이 꺼내 가지 않은 것(짝이 없는 결과)은 tool 메시지 자리에서 낸다
+    results = {}
+    for m in msgs:
+        if m.get("role") == "tool" and isinstance(m.get("content"), list):
+            for p in m["content"]:
+                if isinstance(p, dict) and p.get("type") == "tool-result" and p.get("toolCallId"):
+                    results[p["toolCallId"]] = (p, jdump(m))
+    for m in msgs:
+        cli_message(s, m, results)
+    return s
+
+
+def cursor_cli_sig(conv: str) -> str:
+    return "|".join(str(file_stat(os.path.join(conv, n))) for n in ("meta.json", "store.db", "store.db-wal"))
+
+
+def import_cursor_cli(db: DB, path: str, host: str, force: bool, quiet: bool, seen=None) -> tuple:
+    """seen 을 주면 원본에서 본 대화 키를 넣는다. 읽지 못한 대화가 있으면 None 을 넣어 사라진 세션을 가리지 않게 한다."""
+    chats = cursor_cli_dir(path)
+    if not os.path.isdir(chats):
+        note("no Cursor CLI chats under %s" % chats)
+        return 0, 0, 0, 0
+    new = upd = same = empty = 0
+    tmpdir = None
+    try:
+        for conv in cli_conversations(chats):
+            meta = read_json_file(os.path.join(conv, "meta.json"))
+            if meta.get("isSubagent"):
+                continue
+            key = os.path.basename(conv)
+            if seen is not None:
+                seen.add(key)
+            sig = cursor_cli_sig(conv)
+            old = known_sig(db, "cursor-cli", key)
+            if old == sig and not force:
+                same += 1
+                continue
+            if tmpdir is None:
+                tmpdir = tempfile.mkdtemp(prefix="chatlog-cursor-cli.")
+            con = snapshot(os.path.join(conv, "store.db"), tmpdir)
+            if con is None:
+                continue
+            try:
+                s = parse_cursor_cli(conv, meta, con)
+            except (ValueError, sqlite3.Error) as e:
+                note("cannot read %s (%s)" % (conv, e))
+                continue
+            finally:
+                con.close()
+            if not s.msgs:
+                empty += 1
+                continue
+            s.source_sig = sig
+            s.finish()
+            store_session(db, s, host)
+            if old is None:
+                new += 1
+            else:
+                upd += 1
+            if not quiet:
+                note("cursor-cli %s %s" % ("+" if old is None else "~", one_line(s.title or key, 70)))
+    finally:
+        if tmpdir:
+            shutil.rmtree(tmpdir, ignore_errors=True)
+    return new, upd, same, empty
+
+
+IMPORTERS = {"claude": import_claude, "cursor": import_cursor, "cursor-cli": import_cursor_cli}
+
+
 # --- 하위 명령: import ------------------------------------------------------------------
 
 
 def source_list(a):
-    """--claude · --cursor 로 준 소스. 둘 다 없으면 기본 위치 가운데 있는 것."""
+    """--claude · --cursor · --cursor-cli 로 준 소스. 하나도 없으면 기본 위치 가운데 있는 것."""
     srcs = []
     for p in a.claude or []:
         srcs.append(("claude", p))
     for p in a.cursor or []:
         srcs.append(("cursor", p))
+    for p in a.cursor_cli or []:
+        srcs.append(("cursor-cli", p))
     if not srcs:
-        srcs = [("claude", default_claude_dir()), ("cursor", default_cursor_dir())]
-        srcs = [x for x in srcs if os.path.exists(x[1])]
+        defaults = [("claude", default_claude_dir()), ("cursor", default_cursor_dir()),
+                    ("cursor-cli", default_cursor_cli_dir())]
+        srcs = [x for x in defaults if os.path.exists(x[1])]
         if not srcs:
-            die("found neither %s nor %s; give --claude or --cursor" % (default_claude_dir(), default_cursor_dir()), 1)
+            die("found none of %s; give --claude, --cursor or --cursor-cli" % ", ".join(x[1] for x in defaults), 1)
     return srcs
 
 
@@ -998,7 +1292,8 @@ def this_host() -> str:
 
 
 def wants_sources(a) -> bool:
-    return bool(getattr(a, "live", False) or getattr(a, "claude", None) or getattr(a, "cursor", None))
+    return bool(getattr(a, "live", False) or getattr(a, "claude", None) or getattr(a, "cursor", None)
+                or getattr(a, "cursor_cli", None))
 
 
 def open_target(a) -> DB:
@@ -1006,9 +1301,10 @@ def open_target(a) -> DB:
     if not wants_sources(a):
         return DB(a.db, create=False)
     if a.db_given:
-        die("--db names an archive; --live, --claude and --cursor read original files. Give one or the other")
-    if a.live and (a.claude or a.cursor):
-        die("--live reads the default places; give either --live or --claude/--cursor")
+        die("--db names an archive; --live, --claude, --cursor and --cursor-cli read original files. "
+            "Give one or the other")
+    if a.live and (a.claude or a.cursor or a.cursor_cli):
+        die("--live reads the default places; give either --live or --claude/--cursor/--cursor-cli")
     return open_cache(source_list(a))
 
 
@@ -1027,8 +1323,7 @@ def open_cache(srcs) -> DB:
     host = this_host()
     for agent, p in srcs:
         seen = set()
-        fn = import_claude if agent == "claude" else import_cursor
-        fn(db, p, host, False, True, seen=seen)
+        IMPORTERS[agent](db, p, host, False, True, seen=seen)
         reconcile_missing(db, agent, p, seen)
     os.utime(path)
     return db
@@ -1057,9 +1352,8 @@ def cmd_import(a):
     tot = [0, 0, 0, 0]
     gone = back = 0
     for agent, p in srcs:
-        fn = import_claude if agent == "claude" else import_cursor
         seen = set()
-        r = fn(db, p, host, a.force, a.quiet, seen=seen)
+        r = IMPORTERS[agent](db, p, host, a.force, a.quiet, seen=seen)
         tot = [x + y for x, y in zip(tot, r)]
         g, b = reconcile_missing(db, agent, p, seen)
         gone, back = gone + g, back + b
@@ -1082,6 +1376,11 @@ def source_scope(agent: str, path: str):
     if agent == "claude":
         if os.path.isfile(path):
             return "source_path = ?", [path]
+        if not os.path.isdir(path):
+            return None
+        return "source_path LIKE ? ESCAPE '\\'", [like_escape(path.rstrip("/")) + "/%"]
+    if agent == "cursor-cli":
+        path = cursor_cli_dir(path)
         if not os.path.isdir(path):
             return None
         return "source_path LIKE ? ESCAPE '\\'", [like_escape(path.rstrip("/")) + "/%"]
@@ -1191,8 +1490,14 @@ def cmd_ls(a):
 VERSIONS_SQL = "(SELECT COUNT(*) FROM session_versions v WHERE v.session_id = s.id)"
 
 
+def agent_label(agent: str, st: Style) -> str:
+    """목록의 에이전트 칸. 가장 긴 이름(cursor-cli)에 맞춰 채운다."""
+    text = "%-10s" % (agent or "?")
+    return st.magenta(text) if agent == "claude" else st.cyan(text)
+
+
 def ls_line(r, st: Style) -> str:
-    agent = st.magenta("claude") if r["agent"] == "claude" else st.cyan("cursor")
+    agent = agent_label(r["agent"], st)
     marks = ""
     keys = r.keys()
     if "source_missing_at" in keys and r["source_missing_at"]:
@@ -1274,7 +1579,7 @@ def cmd_search(a):
             print("%d\t%d\t%s\t%s\t%s" % (r["session_id"], r["seq"], r["ts"] or "", r["role"],
                                           one_line(r["text"], 200)))
             continue
-        agent = st.magenta("claude") if r["agent"] == "claude" else st.cyan("cursor")
+        agent = agent_label(r["agent"], st)
         who = {"user": st.green("user"), "assistant": st.yellow("assistant"), "tool": st.dim("tool")}.get(r["role"], r["role"])
         if r["kind"] == "tool_use":
             who += st.dim("(%s)" % (r["tool_name"] or "?"))
@@ -1323,7 +1628,8 @@ def resolve_session(db: DB, ref: str):
 
 
 TOOL_KEYS = ("command", "cmd", "file_path", "target_file", "path", "notebook_path", "pattern", "query", "url",
-             "description", "prompt", "relative_workspace_path", "target_directory", "glob_pattern")
+             "description", "prompt", "relative_workspace_path", "glob_pattern", "target_directory", "search_term",
+             "toolName")
 
 
 def tool_summary(name: str, text: str) -> str:
@@ -1393,7 +1699,7 @@ def branch_view(rows):
 
 def render(db: DB, srow, a, st: Style, out, rows=None, label=None):
     w = out.write
-    agent = "Claude Code" if srow["agent"] == "claude" else "Cursor"
+    agent = AGENT_NAMES.get(srow["agent"], srow["agent"])
     w(st.bold(srow["title"] or "(untitled)") + "\n")
     info = [agent, short_path(srow["project_path"])]
     if srow["git_branch"]:
@@ -1472,7 +1778,7 @@ def render(db: DB, srow, a, st: Style, out, rows=None, label=None):
             if more:
                 w(st.dim("     … +%d lines" % more) + "\n")
         else:
-            w("\n" + indent(text, st.yellow("⏺") + " ", "  ") + "\n")
+            w("\n" + indent(text.strip("\n"), st.yellow("⏺") + " ", "  ") + "\n")
 
 
 def pager_out(a):
@@ -1726,7 +2032,7 @@ def cmd_info(a):
 
 # --- 인자 -------------------------------------------------------------------------------
 
-USAGE_EN = """usage: chatlog import [--db <file>] [--claude <dir>]... [--cursor <dir>]... [--force] [--backup] [-q]
+USAGE_EN = """usage: chatlog import [--db <file>] [--claude <dir>]... [--cursor <dir>]... [--cursor-cli <dir>]... [--force] [--backup] [-q]
        chatlog ls     [<target>] [<filters>] [-n <count>] [-r] [--porcelain] [<words>...]
        chatlog search [<target>] [<filters>] [--role <role>] [--thinking] [-l] [--fts] [-n <count>] [--porcelain] <words>...
        chatlog show   [<target>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager] [<session>]
@@ -1734,12 +2040,12 @@ USAGE_EN = """usage: chatlog import [--db <file>] [--claude <dir>]... [--cursor 
        chatlog rm     [--db <file>] [-y] [--dry-run] [--gone] [<session>...]
        chatlog backup [--db <file>] [--to <dir>] [--keep <n>] [-q]
 
-Keep Claude Code and Cursor conversations in one SQLite file (the archive), search them, and read one back
+Keep Claude Code, Cursor and Cursor CLI conversations in one SQLite file (the archive), search them, and read one back
 the way the agent's CLI shows it. Original files are only ever read.
 
 commands
     import     copy new and changed sessions from the original files into the archive
-               (Claude Code and Cursor at their default places unless --claude/--cursor; --backup backs up first)
+               (the default places unless --claude/--cursor/--cursor-cli; --backup backs up first)
     ls         list sessions, newest first; words narrow by title or project
     search     find messages that contain every word (case-insensitive, substrings match); -l lists sessions
     show       render one session (-a: also what is hidden); with no session, pick one with fzf
@@ -1751,13 +2057,14 @@ commands
 
 target (ls, search, show, info)
     --db <file>                 an archive (default $CHATLOG_DB, else ~/.local/share/chatlog/chatlog.db)
-    --live                      the original files at Claude Code's and Cursor's default places
-    --claude <dir>, --cursor <dir>
+    --live                      the original files at the default places (~/.claude/projects,
+                                Cursor's User directory, ~/.cursor/chats)
+    --claude <dir>, --cursor <dir>, --cursor-cli <dir>
                                 these original files, such as a backup of them (repeatable)
     Original files are read through a cache in ~/.cache/chatlog that follows them; they are never changed.
 
 filters (ls, search)
-    --agent <claude|cursor>     --project <text>     --host <name>
+    --agent <claude|cursor|cursor-cli>     --project <text>     --host <name>
     --since <YYYY-MM-DD>        --until <YYYY-MM-DD>
     --gone                      only sessions whose original is gone (kept in the archive)
 
@@ -1768,7 +2075,7 @@ common
     -h               this text; --help opens the manual
 """
 
-USAGE_KO = """사용법: chatlog import [--db <파일>] [--claude <디렉터리>]... [--cursor <디렉터리>]... [--force] [--backup] [-q]
+USAGE_KO = """사용법: chatlog import [--db <파일>] [--claude <디렉터리>]... [--cursor <디렉터리>]... [--cursor-cli <디렉터리>]... [--force] [--backup] [-q]
         chatlog ls     [<대상>] [<조건>] [-n <개수>] [-r] [--porcelain] [<낱말>...]
         chatlog search [<대상>] [<조건>] [--role <역할>] [--thinking] [-l] [--fts] [-n <개수>] [--porcelain] <낱말>...
         chatlog show   [<대상>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager] [<세션>]
@@ -1776,12 +2083,12 @@ USAGE_KO = """사용법: chatlog import [--db <파일>] [--claude <디렉터리>
         chatlog rm     [--db <파일>] [-y] [--dry-run] [--gone] [<세션>...]
         chatlog backup [--db <파일>] [--to <디렉터리>] [--keep <n>] [-q]
 
-Claude Code 와 Cursor 의 대화를 SQLite 파일 하나(보관소)에 모아 두고, 찾고, 에이전트 CLI 처럼 그려 본다.
+Claude Code, Cursor, Cursor CLI 의 대화를 SQLite 파일 하나(보관소)에 모아 두고, 찾고, 에이전트 CLI 처럼 그려 본다.
 원본 파일은 읽기만 한다.
 
 명령
     import     원본 파일에서 새로 생기거나 바뀐 세션을 보관소에 복사한다
-               (--claude/--cursor 가 없으면 Claude Code 와 Cursor 의 기본 위치. --backup 은 먼저 백업한다)
+               (--claude/--cursor/--cursor-cli 가 없으면 기본 위치. --backup 은 먼저 백업한다)
     ls         세션 목록, 최근 것부터. 낱말을 주면 제목이나 프로젝트로 거른다
     search     낱말을 모두 담은 메시지를 찾는다 (대소문자 무시, 부분 문자열도 맞는다). -l 은 세션 목록
     show       세션 하나를 그린다 (-a: 숨긴 것도). 세션을 주지 않으면 fzf 로 고른다
@@ -1793,13 +2100,14 @@ Claude Code 와 Cursor 의 대화를 SQLite 파일 하나(보관소)에 모아 �
 
 대상 (ls, search, show, info)
     --db <파일>                 보관소 (기본 $CHATLOG_DB, 없으면 ~/.local/share/chatlog/chatlog.db)
-    --live                      Claude Code 와 Cursor 의 기본 위치에 있는 원본 파일
-    --claude <디렉터리>, --cursor <디렉터리>
+    --live                      기본 위치(~/.claude/projects, Cursor 의 User 디렉터리, ~/.cursor/chats)에 있는
+                                원본 파일
+    --claude <디렉터리>, --cursor <디렉터리>, --cursor-cli <디렉터리>
                                 이 원본 파일, 예를 들어 그 백업 (여러 번 줄 수 있다)
     원본 파일은 그것을 따라가는 캐시(~/.cache/chatlog)를 거쳐 읽는다. 원본은 바꾸지 않는다.
 
 조건 (ls, search)
-    --agent <claude|cursor>     --project <글자>     --host <이름>
+    --agent <claude|cursor|cursor-cli>     --project <글자>     --host <이름>
     --since <YYYY-MM-DD>        --until <YYYY-MM-DD>
     --gone                      원본이 사라진 세션만 (보관소에는 남아 있다)
 
@@ -1864,7 +2172,7 @@ def build_parser():
     common.add_argument("--help", action="store_true", dest="long_help", default=argparse.SUPPRESS)
 
     filt = Parser(add_help=False)
-    filt.add_argument("--agent", choices=("claude", "cursor"))
+    filt.add_argument("--agent", choices=AGENTS)
     filt.add_argument("--project")
     filt.add_argument("--host")
     filt.add_argument("--since")
@@ -1876,6 +2184,7 @@ def build_parser():
     target.add_argument("--live", action="store_true")
     target.add_argument("--claude", action="append", metavar="DIR")
     target.add_argument("--cursor", action="append", metavar="DIR")
+    target.add_argument("--cursor-cli", action="append", metavar="DIR")
 
     p = Parser(prog=PROG, add_help=False, parents=[common])
     sub = p.add_subparsers(dest="cmd", parser_class=Parser)
@@ -1883,6 +2192,7 @@ def build_parser():
     s = sub.add_parser("import", add_help=False, parents=[common])
     s.add_argument("--claude", action="append", metavar="DIR")
     s.add_argument("--cursor", action="append", metavar="DIR")
+    s.add_argument("--cursor-cli", action="append", metavar="DIR")
     s.add_argument("--force", action="store_true")
     s.add_argument("-q", "--quiet", action="store_true")
     s.add_argument("--backup", action="store_true")

@@ -4,23 +4,24 @@
 .\" 옵션을 바꾸면 명령의 짧은 사용법(USAGE_EN, USAGE_KO)과 두 판을 같이 고친다.
 .TH CHATLOG 1 "2026-12-09" "dotfiles" "User Commands"
 .SH NAME
-chatlog \- keep Claude Code and Cursor conversations in one SQLite file, search them, and read them back
+chatlog \- keep Claude Code, Cursor and Cursor CLI conversations in one SQLite file, search them, and read them back
 .SH SYNOPSIS
 .nf
-\fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
-\fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fIwords\fR...]
-\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
-\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fIsession\fR]
-\fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...]
+\fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-cursor\-cli\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
+\fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fIwords\fR...]
+\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
+\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fIsession\fR]
+\fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...]
 \fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
 \fBchatlog backup\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-to\fR \fIdir\fR] [\fB\-\-keep\fR \fIn\fR] [\fB\-q\fR]
 .fi
 .PP
-\fIfilters\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR] [\fB\-\-project\fR \fItext\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-\-since\fR \fIdate\fR] [\fB\-\-until\fR \fIdate\fR] [\fB\-\-gone\fR]
+\fIfilters\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR|\fBcursor\-cli\fR] [\fB\-\-project\fR \fItext\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-\-since\fR \fIdate\fR] [\fB\-\-until\fR \fIdate\fR] [\fB\-\-gone\fR]
 .SH DESCRIPTION
 Claude Code keeps each session as a JSONL file under \fI~/.claude/projects\fR and deletes it after
 \fBcleanupPeriodDays\fR (30 days unless set). Cursor keeps its chats in SQLite files under
-\fI~/Library/Application Support/Cursor/User\fR. \fBchatlog\fR copies both into one database of its own,
+\fI~/Library/Application Support/Cursor/User\fR, and the Cursor CLI (\fBcursor\-agent\fR) keeps each chat in a
+SQLite file under \fI~/.cursor/chats\fR. \fBchatlog\fR copies them all into one database of its own,
 in one shape, so that they outlive the agents' own clean\-up, can be searched together, and can be carried
 to another computer as a single file.
 .PP
@@ -34,17 +35,19 @@ move it. \fBsqlite3\fR(1) can query it directly; the tables are \fBsessions\fR, 
 index \fBmessages_fts\fR.
 .PP
 That database is the \fIarchive\fR: what \fBimport\fR has gathered, kept even after the agents delete it. The
-query commands can also be pointed at original files instead (\fB\-\-live\fR, \fB\-\-claude\fR, \fB\-\-cursor\fR),
+query commands can also be pointed at original files instead (\fB\-\-live\fR, \fB\-\-claude\fR, \fB\-\-cursor\fR,
+\fB\-\-cursor\-cli\fR),
 such as the agents' own directories or a backup of them; they then go through a cache that follows those files
 (see \fBREADING THE ORIGINAL FILES\fR). Either way the original files are only read, never changed.
 .SH COMMANDS
 .TP
 \fBimport\fR
 Read the sources and copy every session that is new or has changed since the last import; a session that
-changed is replaced whole. With no \fB\-\-claude\fR or \fB\-\-cursor\fR, reads the default locations of both
-that exist (see \fBFILES\fR); with either, reads only what is given. Sessions with no messages are skipped.
-Cursor's SQLite files (with their write\-ahead log) are copied byte for byte to a temporary directory and only
-the copy is opened, so Cursor may stay open and the source directory gains no \fI\-shm\fR or \fI\-wal\fR files.
+changed is replaced whole. With none of \fB\-\-claude\fR, \fB\-\-cursor\fR and \fB\-\-cursor\-cli\fR, reads the
+default locations that exist (see \fBFILES\fR); with any, reads only what is given. Sessions with no messages
+are skipped. Cursor's and the Cursor CLI's SQLite files (with their write\-ahead log) are copied byte for byte to a
+temporary directory and only the copy is opened, so Cursor may stay open and the source directory gains no
+\fI\-shm\fR or \fI\-wal\fR files.
 Refuses a cache as the archive.
 Creates the database and its directory when missing. Run it as often as you like, by hand or from
 \fBlaunchd\fR(8) or \fBcron\fR(8).
@@ -114,7 +117,8 @@ A change that keeps the message count and the last update time (Cursor) goes unn
 reads everything again.
 .SH READING THE ORIGINAL FILES
 \fBls\fR, \fBsearch\fR, \fBshow\fR and \fBinfo\fR read the archive unless they are given original files:
-\fB\-\-live\fR for the agents' default places, or \fB\-\-claude\fR and \fB\-\-cursor\fR for any copy of them, such as
+\fB\-\-live\fR for the agents' default places, or \fB\-\-claude\fR, \fB\-\-cursor\fR and \fB\-\-cursor\-cli\fR for any
+copy of them, such as
 a backup directory. This needs no \fBimport\fR and shows the files as they are now.
 .PP
 The files are read through a cache in \fI~/.cache/chatlog\fR, one per set of sources, of the same shape as the
@@ -126,7 +130,7 @@ for 30 days is removed, and one that cannot be read is rebuilt. \fBimport\fR, \f
 cache; \fBshow\fR notes which files a session came from.
 .PP
 Session numbers stay the same while a session stays in the cache. \fB\-\-db\fR cannot be combined with these
-options, nor \fB\-\-live\fR with \fB\-\-claude\fR or \fB\-\-cursor\fR.
+options, nor \fB\-\-live\fR with \fB\-\-claude\fR, \fB\-\-cursor\fR or \fB\-\-cursor\-cli\fR.
 .SH OPTIONS
 .SS Every command
 .TP
@@ -135,10 +139,10 @@ The archive. Defaults to \fB$CHATLOG_DB\fR, else \fI~/.local/share/chatlog/chatl
 .SS ls, search, show and info
 .TP
 \fB\-\-live\fR
-Read the original files at Claude Code's and Cursor's default places instead of the archive (see
+Read the original files at the agents' default places (see \fBFILES\fR) instead of the archive (see
 \fBREADING THE ORIGINAL FILES\fR).
 .TP
-\fB\-\-claude\fR \fIdir\fR, \fB\-\-cursor\fR \fIdir\fR
+\fB\-\-claude\fR \fIdir\fR, \fB\-\-cursor\fR \fIdir\fR, \fB\-\-cursor\-cli\fR \fIdir\fR
 Read these original files instead of the archive, taking the same paths as \fBimport\fR; only what is given is
 read. May be given more than once.
 .TP
@@ -156,6 +160,10 @@ or a single \fI.jsonl\fR file. May be given more than once.
 \fB\-\-cursor\fR \fIdir\fR
 Read Cursor chats from \fIdir\fR: Cursor's \fIUser\fR directory or the directory above it. May be given more
 than once.
+.TP
+\fB\-\-cursor\-cli\fR \fIdir\fR
+Read Cursor CLI chats from \fIdir\fR: the \fIchats\fR directory (\fI~/.cursor/chats\fR) or the directory above
+it. May be given more than once.
 .TP
 \fB\-\-force\fR
 Re\-read every session, even those that have not changed.
@@ -180,8 +188,8 @@ Print nothing unless something goes wrong.
 .SS Filters for ls and search
 When several are given, all must hold.
 .TP
-\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR
-Only sessions from this agent.
+\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR|\fBcursor\-cli\fR
+Only sessions from this agent: Claude Code, the Cursor app, or the Cursor CLI.
 .TP
 \fB\-\-project\fR \fItext\fR
 Only sessions whose project directory contains \fItext\fR.
@@ -279,6 +287,12 @@ Claude Code sessions (\fB$CLAUDE_CONFIG_DIR\fI/projects\fR when that is set). Su
 Cursor's data on macOS (\fI~/.config/Cursor/User/\fR elsewhere): \fIglobalStorage/state.vscdb\fR holds the
 chats, \fIworkspaceStorage/*/\fR tells which project each belongs to. Its format is undocumented and may
 change with Cursor; fields \fBchatlog\fR does not know are kept only in the original record.
+.TP
+\fI~/.cursor/chats/*/*/\fR
+Cursor CLI chats, one directory each: \fImeta.json\fR holds the project directory, title and times, and
+\fIstore.db\fR the messages. Subagent chats are not read. Only the messages sent to the model are stored, so
+messages other than the user's carry no time of their own, and the model's reasoning has no text. This format
+is undocumented too.
 .SH EXIT STATUS
 .TP
 \fB0\fR
@@ -312,7 +326,7 @@ The first of \fBLC_ALL\fR, \fBLC_MESSAGES\fR and \fBLANG\fR that is set chooses 
 \fB\-\-help\fR: Korean when it starts with \fBko\fR, English otherwise.
 .SH EXAMPLES
 .nf
-chatlog import                         # both agents, default places
+chatlog import                         # every agent, default places
 chatlog import \-\-db ~/Dropbox/chatlog.db \-\-claude ~/old\-mac/.claude/projects
 chatlog ls \-\-agent cursor \-\-project my\-app \-n 20
 chatlog search rsync 옵션
