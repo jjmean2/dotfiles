@@ -237,6 +237,59 @@ if [ $RC = 1 ] && case $ERR in *"matches 2"*) true ;; *) false ;; esac; then ok 
 c show --db "$DB" </dev/null
 if [ $RC = 2 ] && case $ERR in *fzf*) true ;; *) false ;; esac; then ok "터미널 밖에서 세션 없는 show 는 알린다"; else no "show 고르기" "$RC $ERR"; fi
 
+# --- show 범위 · search 조건과 맥락 (에이전트가 필요한 만큼만 읽게) ---------------------
+# aaaa 의 seq: @0 질문, @1 meta, @2 생각, @3 Bash, @4 그 결과, @5 답, @6 sidechain
+c show --db "$DB" --seq --around 3 -C 1 aaaa
+if [ $RC = 0 ] && has "@0     > rsync 옵션을 알려줘" && has "@3     ⏺ Bash(man rsync | head)" && has "@4       ⎿  line1" \
+  && ! has "아카이브 모드" && has "1 later message not in the range" && ! has "earlier"
+then ok "show --around -C: 보이는 메시지로 앞뒤를 센다, --seq 는 @seq 를 붙인다"; else no "show --around" "$OUT$ERR"; fi
+c show --db "$DB" --around 1 -C 0 aaaa
+if has "meta 안내" && has "@1 is injected context (meta), normally hidden" && ! has "rsync 옵션을 알려줘"
+then ok "show --around: 기준 메시지는 숨기는 것이어도 보인다"; else no "show --around 숨김" "$OUT"; fi
+c show --db "$DB" --from 3 --to 4 aaaa
+if has "Bash(man rsync" && has "line1" && ! has "알려줘" && ! has "아카이브 모드" && has "1 earlier message" && has "1 later message"
+then ok "show --from --to"; else no "show --from --to" "$OUT"; fi
+c show --db "$DB" --raw --from 5 --to 5 aaaa
+if [ "$(printf '%s\n' "$OUT" | grep -c '"sessionId"')" = 1 ] && has "아카이브 모드"; then ok "show --raw 에도 범위가 먹는다"; else no "raw 범위" "$OUT"; fi
+c show --db "$DB" --around 99 aaaa
+if [ $RC = 1 ] && [ -z "$OUT" ] && case $ERR in *"no message @99"*"@0 to @6"*) true ;; *) false ;; esac
+then ok "show --around: 없는 seq 는 그리기 전에 알린다"; else no "없는 seq" "$RC $OUT $ERR"; fi
+c show --db "$DB" -C 2 aaaa
+r1=$RC; c show --db "$DB" --around 3 --from 1 aaaa
+if [ $r1 = 2 ] && [ $RC = 2 ]; then ok "show: -C 는 --around 와만, --around 와 --from 은 함께 못 준다"; else no "show 범위 인자 $r1 $RC"; fi
+
+c search --db "$DB" --porcelain --session aaaa rsync
+if [ $RC = 0 ] && [ -z "$(printf '%s\n' "$OUT" | grep -v '^1	')" ]; then ok "search --session"; else no "--session" "$OUT"; fi
+c search --db "$DB" --porcelain --exclude aaaa1111-0000 rsync
+r1=$RC; o1=$OUT; c ls --db "$DB" --porcelain --exclude 1 --exclude zzzz-없는-세션
+if [ $r1 = 1 ] && [ -z "$o1" ] && [ $RC = 0 ] && ! printf '%s\n' "$OUT" | grep -q '^1	' && [ "$(lines)" -ge 2 ]
+then ok "--exclude: id 앞부분·번호로 빼고, 맞는 세션이 없어도 오류가 아니다"; else no "--exclude" "$r1 $o1 / $OUT$ERR"; fi
+c search --db "$DB" --session zzzz rsync
+if [ $RC = 1 ] && case $ERR in *"no session"*) true ;; *) false ;; esac; then ok "--session: 없는 세션은 알린다"; else no "--session 없음" "$ERR"; fi
+c search --db "$DB" --porcelain --kind tool_use rsync
+r1=$RC; o1=$OUT; c search --db "$DB" --porcelain --tool bash rsync
+if [ $r1 = 0 ] && [ "$(printf '%s\n' "$o1" | cut -f2)" = 3 ] && [ "$(printf '%s\n' "$OUT" | cut -f2)" = 3 ]
+then ok "search --kind, --tool (대소문자 무시)"; else no "--kind --tool" "$o1 / $OUT"; fi
+c search --db "$DB" --porcelain --kind thinking zebra
+if [ $RC = 0 ]; then ok "search --kind thinking 은 --thinking 없이도 찾는다"; else no "--kind thinking"; fi
+c search --db "$DB" --porcelain -w 6 아카이브
+t=$(printf '%s\n' "$OUT" | cut -f5)
+if [ "$t" = "…는 아카이브…" ]; then ok "search -w: 찾은 낱말을 앞 1/3 쯤에 두고 그만큼 자른다"; else no "-w" "$t"; fi
+c search --db "$DB" -w 0 --color never 아카이브
+if has "    assistant  \`rsync -a\` 는 아카이브 모드다." ; then ok "search -w 0: 메시지 전체"; else no "-w 0" "$OUT"; fi
+c search --db "$DB" --porcelain -B 1 아카이브
+want=$(printf '1\t4\t%s\ttool\tline1 line2 line3 line4 line5 line6 line7 line8 line9 line10\tcontext\n1\t5\t%s\tassistant\t`rsync -a` 는 아카이브 모드다.\thit' \
+  "2026-11-01T10:00:03.000Z" "2026-11-01T10:00:04.000Z")
+if [ "$OUT" = "$want" ]; then ok "search -B: 앞 메시지를 맥락으로 (생각·meta 는 세지 않는다), --porcelain 의 끝 칸 hit/context"
+else no "-B" "$(printf '%s\n--- want\n%s' "$OUT" "$want")"; fi
+c search --db "$DB" --color never -A 1 rsync
+if has "» @0     user  rsync 옵션을 알려줘" && has "» @3     assistant(Bash)" && has "  @4     tool" && has "» @5"
+then ok "search -A: 겹친 창은 한 덩이로"; else no "-A" "$OUT"; fi
+c search --db "$DB" --color never -C 0 --session aaaa --kind text rsync
+if [ "$(printf '%s\n' "$OUT" | grep -c '^--$')" = 1 ]; then ok "search -C: 떨어진 덩이 사이에 --"; else no "-- 구분" "$OUT"; fi
+c search --db "$DB" -l -C 1 rsync
+if [ $RC = 2 ]; then ok "search -l 은 -A·-B·-C·-w 와 함께 못 준다"; else no "-l -C rc=$RC"; fi
+
 # --- 기본 DB 위치, info, 옮기기 ------------------------------------------------------
 CHATLOG_DB=$T/env.db python3 "$C" import --claude "$T/claude" -q
 if [ -f "$T/env.db" ]; then ok "CHATLOG_DB 를 따른다"; else no "CHATLOG_DB"; fi

@@ -9,14 +9,16 @@ chatlog \- keep Claude Code, Cursor and Cursor CLI conversations in one SQLite f
 .nf
 \fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-cursor\-cli\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
 \fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fIwords\fR...]
-\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
-\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fIsession\fR]
+\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fImessage filters\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
+\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fB\-\-from\fR \fIseq\fR] [\fB\-\-to\fR \fIseq\fR] [\fB\-\-around\fR \fIseq\fR [\fB\-C\fR \fIn\fR]] [\fB\-\-seq\fR] [\fIsession\fR]
 \fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...]
 \fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
 \fBchatlog backup\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-to\fR \fIdir\fR] [\fB\-\-keep\fR \fIn\fR] [\fB\-q\fR]
 .fi
 .PP
-\fIfilters\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR|\fBcursor\-cli\fR] [\fB\-\-project\fR \fItext\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-\-since\fR \fIdate\fR] [\fB\-\-until\fR \fIdate\fR] [\fB\-\-gone\fR]
+\fIfilters\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR|\fBcursor\-cli\fR] [\fB\-\-project\fR \fItext\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-\-since\fR \fIdate\fR] [\fB\-\-until\fR \fIdate\fR] [\fB\-\-gone\fR] [\fB\-\-session\fR \fIsession\fR]... [\fB\-\-exclude\fR \fIsession\fR]...
+.br
+\fImessage filters\fR: [\fB\-\-role\fR \fIrole\fR] [\fB\-\-kind\fR \fIkind\fR] [\fB\-\-tool\fR \fIname\fR] [\fB\-\-thinking\fR]
 .SH DESCRIPTION
 Claude Code keeps each session as a JSONL file under \fI~/.claude/projects\fR and deletes it after
 \fBcleanupPeriodDays\fR (30 days unless set). Cursor keeps its chats in SQLite files under
@@ -60,7 +62,9 @@ title or project contains every word.
 \fBsearch\fR \fIwords\fR...
 Find messages that contain every word, ignoring case. A word matches anywhere inside the text, so Korean
 words match with their particles attached. Thinking is left out unless \fB\-\-thinking\fR.
-Prints each match under its session's number, newest first, with the matched words highlighted.
+Prints each match under its session's number and its message number (\fB@\fR\fIseq\fR), newest first, with
+the matched words highlighted. \fB\-w\fR sets how much of each message is shown, and \fB\-A\fR, \fB\-B\fR and
+\fB\-C\fR add the messages around each match. The \fIseq\fR is what \fBshow \-\-around\fR takes.
 .TP
 \fBshow\fR [\fIsession\fR]
 Render one session in the style of the agent's terminal: \fB>\fR for what you typed, \fB\(bu\fR for the
@@ -70,6 +74,7 @@ With no \fIsession\fR, opens \fBfzf\fR(1) on the list, with each session preview
 Uses \fB$CHATLOG_PAGER\fR, \fB$PAGER\fR or \fBless\fR when the output is a terminal.
 Thinking, notes the agent added on your side, subagent messages, branches a rewind abandoned (see
 \fBWHEN THE SOURCES CHANGE\fR) and all but the first lines of tool output are hidden; \fB\-a\fR shows them all.
+\fB\-\-from\fR, \fB\-\-to\fR and \fB\-\-around\fR render only part of the session (see \fBREADING PART OF A SESSION\fR).
 .TP
 \fBrm\fR [\fIsession\fR...]
 Remove sessions from the database, with their messages and old versions. Name them as \fBshow\fR does, or
@@ -115,6 +120,25 @@ the mark is cleared.
 .PP
 A change that keeps the message count and the last update time (Cursor) goes unnoticed; \fBimport \-\-force\fR
 reads everything again.
+.SH READING PART OF A SESSION
+A long session need not be read whole. Every message has a number, \fIseq\fR, counted from \fB0\fR in the
+order the session was stored; it includes hidden messages, so the numbers \fBshow\fR prints may skip.
+\fBsearch\fR prints the \fIseq\fR of each match as \fB@\fR\fIseq\fR, and \fBshow \-\-seq\fR prints it beside every message.
+.PP
+\fBshow \-\-around\fR \fIseq\fR renders that message and the \fIn\fR messages shown on each side of it
+(\fB\-C\fR \fIn\fR, default 5); it is counted in messages that would be shown, so \fB\-\-thinking\fR, \fB\-a\fR and
+\fB\-\-no\-tools\fR change which ones. The message itself is shown even when it would be hidden, with a note saying
+why. \fBshow \-\-from\fR and \fB\-\-to\fR keep the messages whose \fIseq\fR lies in that range (both ends included).
+A line above and below says how many shown messages were left out. With \fB\-\-raw\fR every record counts.
+Abandoned branches are found from the whole session before it is cut.
+.PP
+\fBsearch \-A\fR, \fB\-B\fR and \fB\-C\fR do the same around each match, like \fBgrep\fR(1): the context is
+the other messages of that session, counting neither thinking (unless \fB\-\-thinking\fR) nor notes the agent added
+on your side (\fBmeta\fR). Windows that overlap or touch are merged, and \fB\-\-\fR separates the rest. Matches are
+marked \fB\(Fc\fR.
+.PP
+Session numbers belong to the target: the archive and a cache number the same session differently. Give
+\fBshow\fR the target that \fBsearch\fR was given.
 .SH READING THE ORIGINAL FILES
 \fBls\fR, \fBsearch\fR, \fBshow\fR and \fBinfo\fR read the archive unless they are given original files:
 \fB\-\-live\fR for the agents' default places, or \fB\-\-claude\fR, \fB\-\-cursor\fR and \fB\-\-cursor\-cli\fR for any
@@ -203,6 +227,15 @@ ISO 8601 time).
 .TP
 \fB\-\-gone\fR
 Only sessions whose source has gone missing.
+.TP
+\fB\-\-session\fR \fIsession\fR
+Only this session, named as \fBshow\fR names it. May be given more than once. A name that matches no session, or
+more than one, is an error.
+.TP
+\fB\-\-exclude\fR \fIsession\fR
+Leave this session out: a number, or the start of a session id (every session it starts is left out). May be given
+more than once. A name that matches nothing is not an error, so a caller can leave out a session the target may
+not hold yet, such as the conversation it is running in.
 .SS ls
 .TP
 \fB\-n\fR, \fB\-\-limit\fR \fIcount\fR
@@ -219,8 +252,29 @@ message count, title, time the source went missing (empty if present), number of
 \fB\-\-role\fR \fBuser\fR|\fBassistant\fR|\fBtool\fR
 Only messages with this role. \fBtool\fR is tool output.
 .TP
+\fB\-\-kind\fR \fBtext\fR|\fBthinking\fR|\fBtool_use\fR|\fBtool_result\fR|\fBmeta\fR
+Only messages of this kind. \fBtool_use\fR is the tool's input as JSON; \fBmeta\fR is a note the agent added on
+your side. \fBthinking\fR implies \fB\-\-thinking\fR.
+.TP
+\fB\-\-tool\fR \fIname\fR
+Only calls to, and output of, the tool \fIname\fR (ignoring case), where the agent recorded it.
+.TP
 \fB\-\-thinking\fR
 Search the agent's thinking too.
+.TP
+\fB\-w\fR, \fB\-\-width\fR \fIn\fR
+Show \fIn\fR characters of each message, on one line, with the first match about a third of the way in
+(default 160; 200 with \fB\-\-porcelain\fR). \fB0\fR shows the whole message, keeping its lines unless
+\fB\-\-porcelain\fR.
+.TP
+\fB\-A\fR, \fB\-\-after\fR \fIn\fR
+Also show the \fIn\fR messages after each match (see \fBREADING PART OF A SESSION\fR).
+.TP
+\fB\-B\fR, \fB\-\-before\fR \fIn\fR
+Also show the \fIn\fR messages before each match.
+.TP
+\fB\-C\fR, \fB\-\-context\fR \fIn\fR
+Both; \fB\-A\fR and \fB\-B\fR take precedence. Even \fB\-C 0\fR prints the matches in blocks.
 .TP
 \fB\-l\fR, \fB\-\-sessions\fR
 List the matching sessions, with the number of matches in each, instead of the messages.
@@ -233,8 +287,10 @@ and \fBprefix*\fR work. With the default trigram tokenizer each term needs at le
 Show at most \fIcount\fR results (default 50; 0 for all).
 .TP
 \fB\-\-porcelain\fR
-Tab\-separated, uncolored: session number, message number, time, role, text on one line. With \fB\-l\fR:
-session number, matches, title.
+Tab\-separated, uncolored: session number, message number (\fIseq\fR), time, role, text on one line (cut as
+\fB\-w\fR says). With \fB\-A\fR, \fB\-B\fR or \fB\-C\fR, a sixth column says \fBhit\fR or \fBcontext\fR, and the
+lines come in session order. With \fB\-l\fR: session number, matches, title. \fB\-l\fR takes none of \fB\-w\fR,
+\fB\-A\fR, \fB\-B\fR and \fB\-C\fR.
 .SS show
 .TP
 \fB\-a\fR, \fB\-\-all\fR
@@ -261,6 +317,19 @@ List the old versions the archive kept for the session, numbered from the oldest
 .TP
 \fB\-\-old\fR \fIn\fR
 Render old version \fIn\fR instead of the current messages.
+.TP
+\fB\-\-from\fR \fIseq\fR, \fB\-\-to\fR \fIseq\fR
+Only messages \fB@\fR\fIseq\fR to \fB@\fR\fIseq\fR, both included; either may be left out.
+.TP
+\fB\-\-around\fR \fIseq\fR
+Only message \fB@\fR\fIseq\fR and the messages shown around it. Not with \fB\-\-from\fR or \fB\-\-to\fR. A
+\fIseq\fR the session does not have is an error.
+.TP
+\fB\-C\fR, \fB\-\-context\fR \fIn\fR
+With \fB\-\-around\fR: how many shown messages on each side (default 5).
+.TP
+\fB\-\-seq\fR
+Print each message's \fB@\fR\fIseq\fR in a column on the left.
 .SS rm
 .TP
 \fB\-\-gone\fR
@@ -299,7 +368,8 @@ is undocumented too.
 Success. For \fBsearch\fR, at least one match.
 .TP
 \fB1\fR
-\fBsearch\fR found nothing; \fBshow\fR found no such session or old version, or more than one session;
+\fBsearch\fR found nothing; \fBshow\fR found no such session, old version or \fB\-\-around\fR message, or more
+than one session; \fB\-\-session\fR named no session or more than one;
 \fBrm\fR was answered no; the file is not a \fBchatlog\fR database; \fBbackup\fR failed (nothing is kept).
 .TP
 \fB2\fR
@@ -342,6 +412,9 @@ chatlog search \-\-live rsync                 # no import; the original files no
 chatlog ls \-\-claude /Volumes/backup/.claude/projects migration
 chatlog show \-\-claude ~/.claude/projects 3fa7e2fe
 chatlog show                           # pick with fzf
+chatlog search \-\-exclude "$CLAUDE_CODE_SESSION_ID" \-\-live \-C 2 \-w 300 retry   # from inside Claude Code
+chatlog show \-\-live \-\-seq \-\-around 120 \-C 3 42
+chatlog show \-\-from 200 \-\-to 260 \-\-no\-tools 42
 sqlite3 ~/.local/share/chatlog/chatlog.db \(aqselect agent, count(*) from sessions group by 1\(aq
 .fi
 .SH SEE ALSO
