@@ -7,11 +7,12 @@
 chatlog \- keep Claude Code and Cursor conversations in one SQLite file, search them, and read them back
 .SH SYNOPSIS
 .nf
-\fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-no\-raw\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-q\fR]
+\fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-no\-raw\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-q\fR] [\fB\-\-backup\fR [\fB\-\-to\fR \fIdir\fR] [\fB\-\-keep\fR \fIn\fR]]
 \fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR]
 \fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-s\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
 \fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fB\-\-thinking\fR] [\fB\-\-no\-tools\fR] [\fB\-\-full\fR] [\fB\-\-meta\fR] [\fB\-\-sidechain\fR] [\fB\-\-branches\fR] [\fB\-\-raw\fR] [\fB\-\-no\-pager\fR] [\fB\-\-versions\fR | \fB\-\-version\fR \fIn\fR] [\fIsession\fR]
 \fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-n\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
+\fBchatlog backup\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-to\fR \fIdir\fR] [\fB\-\-keep\fR \fIn\fR] [\fB\-q\fR]
 \fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...]
 .fi
 .PP
@@ -62,6 +63,15 @@ Branches of a Claude Code session that a rewind abandoned are hidden (see \fBWHE
 Remove sessions from the database, with their messages and old versions. Name them as \fBshow\fR does, or
 give \fB\-\-gone\fR for every session whose source is gone. Lists them and asks first. The original files are
 not touched. The file does not shrink until it is vacuumed (\fBsqlite3\fR \fIfile\fR \fBVACUUM\fR).
+.TP
+\fBbackup\fR
+Copy the database to \fIdir\fR\fB/\fR\fIname\fR\fB\-\fR\fIYYYYMMDD\fR\fB\-\fR\fIHHMMSS\fR\fB.db\fR, where \fIname\fR is the
+database's file name without \fB.db\fR, check the copy, and print its path. The copy is made with SQLite's
+\fBVACUUM INTO\fR, so it is consistent even while an \fBimport\fR is writing, and it leaves out the free space
+that removed sessions left behind. Then only the latest \fIn\fR backups of this database are kept in
+\fIdir\fR; other files there are not touched. The database is not upgraded or otherwise changed.
+To restore, read a backup with \fB\-\-db\fR, or copy it over the database while nothing is using it.
+A sync folder (Dropbox, iCloud Drive) is a good \fIdir\fR: it then only ever sees finished files.
 .TP
 \fBinfo\fR
 Print the database's path and size, its full\-text tokenizer, and for each agent the number of sessions and
@@ -143,6 +153,20 @@ Do not keep the original records; only the normalized text. The database is smal
 .TP
 \fB\-\-host\fR \fIname\fR
 Record \fIname\fR as the host the sessions came from, instead of this computer's short host name.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+Print nothing unless something goes wrong.
+.TP
+\fB\-\-backup\fR
+Back up the database, as \fBbackup\fR does, before reading the sources, when it exists. The backup is taken
+before an old database is upgraded, so it keeps the old layout. \fB\-\-to\fR and \fB\-\-keep\fR apply.
+.SS backup
+.TP
+\fB\-\-to\fR \fIdir\fR
+Where the backups go. Default: \fIbackups\fR next to the database.
+.TP
+\fB\-\-keep\fR \fIn\fR
+Keep the latest \fIn\fR backups of this database in \fIdir\fR and remove older ones (default 10; \fB0\fR keeps all).
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print nothing unless something goes wrong.
@@ -257,7 +281,7 @@ Success. For \fBsearch\fR, at least one match.
 .TP
 \fB1\fR
 \fBsearch\fR found nothing; \fBshow\fR found no such session or version, or more than one session;
-\fBrm\fR was answered no; the file is not a \fBchatlog\fR database.
+\fBrm\fR was answered no; the file is not a \fBchatlog\fR database; \fBbackup\fR failed (nothing is kept).
 .TP
 \fB2\fR
 Bad usage, or no database at the given path.
@@ -289,6 +313,8 @@ chatlog search \-\-fts \(aqdocker NOT compose\(aq
 chatlog show 42
 chatlog show \-\-versions 42; chatlog show \-\-version 1 42
 chatlog ls \-\-gone; chatlog rm \-\-gone
+chatlog backup \-\-to ~/Dropbox/chatlog\-backups \-\-keep 30
+chatlog import \-q \-\-backup                 # e.g. daily from cron
 chatlog search \-\-direct rsync               # no import; the original files
 chatlog show \-\-claude ~/.claude/projects 3fa7e2fe
 chatlog show                           # pick with fzf
