@@ -1537,12 +1537,12 @@ def cmd_search(a):
     where, args = session_filters(a, db)
     use_fts = []
     use_like = []
+    words = []
     if a.fts:
         if db.tokenizer in (None, "none"):
             die("this database has no full-text index; search without --fts")
         use_fts = [" ".join(terms)]
     else:
-        words = []
         for t in terms:
             words.extend(t.split())
         for w in words:
@@ -1582,7 +1582,6 @@ def cmd_search(a):
     width = a.width if a.width is not None else (200 if a.porcelain else 160)
     allw = where + mwhere
     st = Style(want_color(a.color, sys.stdout))
-    hl_words = [] if a.fts else [w for t in terms for w in t.split()]
     lim = a.limit if a.limit > 0 else -1
     if a.sessions:
         sql = ("SELECT s.*, COUNT(*) AS hits, MIN(m.seq) AS first_seq FROM messages m JOIN sessions s ON s.id = m.session_id "
@@ -1604,17 +1603,96 @@ def cmd_search(a):
         rows = db.con.execute(sql, args + [lim]).fetchall()
     except sqlite3.OperationalError as e:
         die("bad query: %s" % e)
+    fts_q = use_fts[0] if use_fts else None
+    marked = {r["id"]: mark_hits(db, r["text"] or "", r["id"], fts_q, use_like, words) for r in rows}
     if ctx:
-        search_context(db, a, rows, nb, na, width, hl_words, st)
+        search_context(db, a, rows, nb, na, width, marked, st)
         return 0 if rows else 1
     for r in rows:
         if a.porcelain:
             print("%d\t%d\t%s\t%s\t%s" % (r["session_id"], r["seq"], r["ts"] or "", r["role"],
-                                          snippet(r["text"] or "", hl_words, Style(False), width)))
+                                          snippet(marked[r["id"]], Style(False), width)))
             continue
         print(hit_header(r, r, st))
-        print(hit_body("    %s  " % msg_who(r, st), r["text"] or "", hl_words, st, width))
+        print(hit_body("    %s  " % msg_who(r, st), marked[r["id"]], st, width))
     return 0 if rows else 1
+
+
+# 맞은 곳을 글 안에 표시해 두는 두 글자. 자르고 펴는 동안 함께 움직이고, 그릴 때 색으로 바뀐다.
+MARK_ON, MARK_OFF = "\x01", "\x02"
+
+
+def unmarked(text: str) -> str:
+    return text.replace(MARK_ON, "").replace(MARK_OFF, "")
+
+
+def mark_hits(db: DB, text: str, rowid: int, fts_q, like_words, fallback_words) -> str:
+    """메시지에서 맞은 곳을 MARK_ON·MARK_OFF 로 감싼다. FTS 로 찾은 부분은 SQLite 의 highlight() 가 질의를
+    해석해 표시하고 (OR·NOT·접두어*·"구"가 그대로 맞는다), LIKE 로 찾은 낱말은 대소문자 없이 글자 그대로 찾는다.
+    highlight() 를 못 쓰면 (글에 표시 글자가 이미 있는 등) 낱말을 글자 그대로 찾는 것으로 물러난다."""
+    had_marks = text != unmarked(text)
+    text = unmarked(text)
+    spans = []
+    words = list(like_words)
+    got = None
+    if fts_q and had_marks:
+        words += fallback_words
+    elif fts_q:
+        try:
+            got = db.con.execute("SELECT highlight(messages_fts, 0, ?, ?) FROM messages_fts "
+                                 "WHERE messages_fts MATCH ? AND rowid = ?", (MARK_ON, MARK_OFF, fts_q, rowid)).fetchone()
+        except sqlite3.OperationalError:
+            got = None
+        plain, sp = split_marks(got[0]) if got and got[0] is not None else (None, [])
+        if plain == text:
+            spans += sp
+        else:
+            words += fallback_words
+    for w in set(words):
+        spans += [(m.start(), m.end()) for m in re.finditer(re.escape(w), text, re.I)]
+    out, at = [], 0
+    for s0, e0 in merge_spans(spans):
+        out += [text[at:s0], MARK_ON, text[s0:e0], MARK_OFF]
+        at = e0
+    out.append(text[at:])
+    return "".join(out)
+
+
+def merge_spans(spans):
+    merged = []
+    for s0, e0 in sorted(sp for sp in spans if sp[1] > sp[0]):
+        if merged and s0 <= merged[-1][1]:
+            merged[-1][1] = max(merged[-1][1], e0)
+        else:
+            merged.append([s0, e0])
+    return merged
+
+
+def split_marks(marked: str):
+    """표시가 든 글을 (맨 글, 맞은 구간 목록) 으로 가른다."""
+    out, spans, n, start = [], [], 0, None
+    for part in re.split("([\x01\x02])", marked):
+        if part == MARK_ON:
+            start = n
+        elif part == MARK_OFF:
+            if start is not None:
+                spans.append((start, n))
+            start = None
+        elif part:
+            out.append(part)
+            n += len(part)
+    return "".join(out), spans
+
+
+def paint(text: str, spans, st: Style) -> str:
+    if not st.on:
+        return text
+    out, at = [], 0
+    for s0, e0 in spans:
+        out += [text[at:s0], st.hl(text[s0:e0])]
+        at = e0
+    out.append(text[at:])
+    return "".join(out)
 
 
 def hit_header(r, srow, st: Style) -> str:
@@ -1633,15 +1711,16 @@ def msg_who(r, st: Style) -> str:
     return who
 
 
-def hit_body(lead: str, text: str, words, st: Style, width: int) -> str:
-    """lead 뒤에 메시지의 조각을 붙인다. width 가 0 이면 메시지 전체를 줄바꿈째 (둘째 줄부터 들여 쓴다)."""
+def hit_body(lead: str, marked: str, st: Style, width: int) -> str:
+    """lead 뒤에 메시지의 조각을 붙인다. width 가 0 이면 메시지 전체를 줄바꿈째 (둘째 줄부터 들여 쓴다).
+    marked 는 mark_hits 가 맞은 곳을 표시한 글이다."""
     if width:
-        return lead + snippet(text, words, st, width)
-    body = highlight(text.strip("\n"), words, st)
+        return lead + snippet(marked, st, width)
+    body = paint(*split_marks(marked.strip("\n")), st)
     return indent(body, lead, " " * 8)
 
 
-def search_context(db: DB, a, rows, nb: int, na: int, width: int, words, st: Style):
+def search_context(db: DB, a, rows, nb: int, na: int, width: int, marked, st: Style):
     """찾은 메시지마다 같은 세션의 앞 nb 개, 뒤 na 개 메시지를 함께 낸다 (grep -B/-A 처럼). 맥락으로 세는 메시지는
     생각(--thinking 이 없으면)과 끼워 넣은 메시지(meta)를 뺀 것이다. 찾은 메시지는 그런 것이어도 낸다.
     겹치거나 맞닿은 창은 한 덩이로 합치고, 덩이 사이에 -- 를 둔다. 세션은 가장 최근에 찾은 것부터, 세션 안은 seq 순."""
@@ -1674,12 +1753,15 @@ def search_context(db: DB, a, rows, nb: int, na: int, width: int, words, st: Sty
             cur.append(i)
         if cur:
             blocks.append(cur)
+        def shown(m):  # 찾은 메시지는 맞은 곳을 표시한 글, 맥락 메시지는 맨 글
+            return marked[m["id"]] if m["seq"] in hits else unmarked(m["text"] or "")
+
         for blk in blocks:
             msgs = [ms[seqs[i]] for i in blk]
             if a.porcelain:
                 for m in msgs:
                     print("%d\t%d\t%s\t%s\t%s\t%s" % (sid, m["seq"], m["ts"] or "", m["role"],
-                                                      snippet(m["text"] or "", words, Style(False), width),
+                                                      snippet(shown(m), Style(False), width),
                                                       "hit" if m["seq"] in hits else "context"))
                 continue
             if not first:
@@ -1690,34 +1772,23 @@ def search_context(db: DB, a, rows, nb: int, na: int, width: int, words, st: Sty
             for m in msgs:
                 hit = m["seq"] in hits
                 lead = "%s %s  %s  " % (st.yellow("»") if hit else " ", st.dim("@%-4d" % m["seq"]), msg_who(m, st))
-                print(hit_body(lead, m["text"] or "", words if hit else [], st, width))
+                print(hit_body(lead, shown(m), st, width))
 
 
-def highlight(text: str, words, st: Style) -> str:
-    if not (st.on and words):
-        return text
-    pat = re.compile("|".join(re.escape(w) for w in sorted(set(words), key=len, reverse=True)), re.I)
-    return pat.sub(lambda m: st.hl(m.group(0)), text)
-
-
-def snippet(text: str, words, st: Style, width: int = 160) -> str:
-    """한 줄로 편 메시지에서 처음 맞는 낱말을 앞 1/3 쯤에 두고 width 글자를 자른다. width 가 0 이면 모두."""
-    flat = re.sub(r"\s+", " ", text).strip()
+def snippet(marked: str, st: Style, width: int = 160) -> str:
+    """한 줄로 편 메시지에서 처음 맞은 곳을 앞 1/3 쯤에 두고 width 글자를 자른다. width 가 0 이면 모두.
+    marked 는 mark_hits 가 맞은 곳을 표시한 글이다 (표시가 없으면 앞에서부터 자른다)."""
+    flat, spans = split_marks(re.sub(r"\s+", " ", marked).strip())
     if not width:
-        return highlight(flat, words, st)
-    low = flat.lower()
-    pos = -1
-    for w in words:
-        pos = low.find(w.lower())
-        if pos >= 0:
-            break
-    if pos < 0:
-        pos = 0
+        return paint(flat, spans, st)
+    pos = spans[0][0] if spans else 0
     start = max(0, min(pos - width // 3, len(flat) - width))
-    piece = flat[start:start + width]
+    end = start + width
+    piece = flat[start:end]
+    cut = [(max(s0, start) - start, min(e0, end) - start) for s0, e0 in spans if s0 < end and e0 > start]
     pre = "…" if start > 0 else ""
-    post = "…" if start + width < len(flat) else ""
-    return pre + highlight(piece, words, st) + post
+    post = "…" if end < len(flat) else ""
+    return pre + paint(piece, cut, st) + post
 
 
 # --- 하위 명령: show --------------------------------------------------------------------

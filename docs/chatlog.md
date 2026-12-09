@@ -43,6 +43,7 @@ Claude Code, Cursor (앱), Cursor CLI 의 대화 기록을 SQLite 파일 하나�
 | 에이전트가 쓰기 좋게: `show --from` · `--to` · `--around <seq> -C <n>` · `--seq`, `search -w` · `-A` · `-B` · `-C`, 조건 `--session` · `--exclude` · `--kind` · `--tool`, 사용법 스킬 `jw:chatlog` | 사용자 요구 (2026-12-09). 지금 대화를 빼는 것은 부르는 쪽이 한다: `chatlog` 는 지금 세션을 모르고, `--exclude` 는 맞는 세션이 없어도 오류가 아니다 |
 | `show -C` 와 `search -A/-B/-C` 는 보이는 메시지로 센다 (`show` 는 그 옵션대로 숨기는 것을 빼고, `search` 는 생각·meta 를 뺀다). `--from` · `--to` 와 `--around` 의 기준은 seq | 구현하며 정함. "앞뒤 3개" 가 숨긴 메시지에 먹히지 않게. 가지 판정은 자르기 전 세션 전체로 한다 |
 | `search --porcelain` 의 글은 맞은 곳 둘레로 자른다 (전에는 앞에서 200 글자). 맥락을 주면 여섯째 칸 `hit`/`context` 를 더한다 | 구현하며 정함. 맥락이 없을 때의 다섯 칸은 그대로 |
+| 맞은 곳은 SQLite FTS5 의 `highlight()` 로 표시한다 (LIKE 로 찾은 낱말만 글자 그대로). 칠하는 곳과 자르는 위치가 같은 표시를 따르고, 맥락 메시지는 칠하지도 둘레로 자르지도 않는다 (`--porcelain` 도) | 구현하며 정함. `--fts` 에서도 맞은 곳이 보이게, 연산자·`NOT` 뒤 낱말은 칠하지 않게 |
 | JSON 출력은 없다. 스크립트용은 `--porcelain` (탭 구분) 과 DB 를 `sqlite3` 로 직접 묻는 것 | 저장소의 다른 도구(wtr, git-shelf, decaffeinate)와 같게 |
 
 "구현하며 정함" 은 사용자가 따로 답하지 않은 항목이다. 바꾸려면 여기를 고친다.

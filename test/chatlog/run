@@ -275,6 +275,19 @@ if [ $RC = 0 ]; then ok "search --kind thinking 은 --thinking 없이도 찾는�
 c search --db "$DB" --porcelain -w 6 아카이브
 t=$(printf '%s\n' "$OUT" | cut -f5)
 if [ "$t" = "…는 아카이브…" ]; then ok "search -w: 찾은 낱말을 앞 1/3 쯤에 두고 그만큼 자른다"; else no "-w" "$t"; fi
+c search --db "$DB" --porcelain -w 6 --fts '아카이브 OR zzzz'
+t=$(printf '%s\n' "$OUT" | cut -f5)
+if [ "$t" = "…는 아카이브…" ]; then ok "search --fts -w: 맞은 곳 둘레를 자른다"; else no "--fts -w" "$t"; fi
+c search --db "$DB" --color always --fts '아카이브 OR zzzz'
+if has $'\033[1;31m아카이브' && ! has $'\033[1;31mOR'; then ok "search --fts: 맞은 곳을 칠하고 연산자는 안 칠한다"; else no "--fts 색" "$OUT"; fi
+c search --db "$DB" --color always --fts 'rsy*'
+if has $'\033[1;31mrsy\033[0mnc'; then ok "search --fts: 접두어* 는 맞은 만큼 칠한다"; else no "--fts 접두어" "$OUT"; fi
+c search --db "$DB" --color always --fts 'rsync NOT 알려줘'
+if has $'\033[1;31mrsync' && ! has $'\033[1;31m알려줘'; then ok "search --fts: NOT 뒤 낱말은 안 칠한다"; else no "--fts NOT" "$OUT"; fi
+c search --db "$DB" --color always -C 1 --fts '아카이브'
+if has $'\033[1;31m아카이브' && ! has $'\033[1;31mline'; then ok "search --fts -C: 찾은 메시지만 칠한다"; else no "--fts -C" "$OUT"; fi
+c search --db "$DB" --color always RSYNC 는
+if has $'\033[1;31mrsync' && has $'\033[1;31m는'; then ok "search: FTS 낱말과 LIKE 낱말을 함께 칠한다"; else no "FTS+LIKE 색" "$OUT"; fi
 c search --db "$DB" -w 0 --color never 아카이브
 if has "    assistant  \`rsync -a\` 는 아카이브 모드다." ; then ok "search -w 0: 메시지 전체"; else no "-w 0" "$OUT"; fi
 c search --db "$DB" --porcelain -B 1 아카이브
