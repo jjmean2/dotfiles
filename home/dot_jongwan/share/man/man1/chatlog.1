@@ -2,18 +2,18 @@
 .\" 한국어판은 ../ko.UTF-8/man1/chatlog.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/chatlog/run 이 본다).
 .\" `chatlog --help` 는 로캘에 맞는 판을 골라 man 에 넘긴다. `man chatlog` 은 man 이 고른다.
 .\" 옵션을 바꾸면 명령의 짧은 사용법(USAGE_EN, USAGE_KO)과 두 판을 같이 고친다.
-.TH CHATLOG 1 "2026-12-08" "dotfiles" "User Commands"
+.TH CHATLOG 1 "2026-12-09" "dotfiles" "User Commands"
 .SH NAME
 chatlog \- keep Claude Code and Cursor conversations in one SQLite file, search them, and read them back
 .SH SYNOPSIS
 .nf
-\fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-no\-raw\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-q\fR] [\fB\-\-backup\fR [\fB\-\-to\fR \fIdir\fR] [\fB\-\-keep\fR \fIn\fR]]
-\fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR]
-\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-s\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
-\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fB\-\-thinking\fR] [\fB\-\-no\-tools\fR] [\fB\-\-full\fR] [\fB\-\-meta\fR] [\fB\-\-sidechain\fR] [\fB\-\-branches\fR] [\fB\-\-raw\fR] [\fB\-\-no\-pager\fR] [\fB\-\-versions\fR | \fB\-\-version\fR \fIn\fR] [\fIsession\fR]
-\fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-n\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
+\fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
+\fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fIwords\fR...]
+\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-\-role\fR \fIrole\fR] [\fB\-\-thinking\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
+\fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fIsession\fR]
+\fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...]
+\fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
 \fBchatlog backup\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-to\fR \fIdir\fR] [\fB\-\-keep\fR \fIn\fR] [\fB\-q\fR]
-\fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-direct\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR...]
 .fi
 .PP
 \fIfilters\fR: [\fB\-\-agent\fR \fBclaude\fR|\fBcursor\fR] [\fB\-\-project\fR \fItext\fR] [\fB\-\-host\fR \fIname\fR] [\fB\-\-since\fR \fIdate\fR] [\fB\-\-until\fR \fIdate\fR] [\fB\-\-gone\fR]
@@ -27,24 +27,32 @@ to another computer as a single file.
 Each session is stored with the agent it came from, the project directory it ran in, its title, git branch,
 model, first and last time, the host it was imported on, and the file it was read from. Each message is stored
 with its role (\fBuser\fR, \fBassistant\fR, \fBtool\fR), its kind (\fBtext\fR, \fBthinking\fR, \fBtool_use\fR,
-\fBtool_result\fR, \fBmeta\fR), its text, and the original record, unless \fB\-\-no\-raw\fR.
+\fBtool_result\fR, \fBmeta\fR), its text, and the original record.
 .PP
 The database is an ordinary SQLite file written without a write\-ahead log, so copying the file is enough to
 move it. \fBsqlite3\fR(1) can query it directly; the tables are \fBsessions\fR, \fBmessages\fR and the full\-text
 index \fBmessages_fts\fR.
+.PP
+That database is the \fIarchive\fR: what \fBimport\fR has gathered, kept even after the agents delete it. The
+query commands can also be pointed at original files instead (\fB\-\-live\fR, \fB\-\-claude\fR, \fB\-\-cursor\fR),
+such as the agents' own directories or a backup of them; they then go through a cache that follows those files
+(see \fBREADING THE ORIGINAL FILES\fR). Either way the original files are only read, never changed.
 .SH COMMANDS
 .TP
 \fBimport\fR
 Read the sources and copy every session that is new or has changed since the last import; a session that
 changed is replaced whole. With no \fB\-\-claude\fR or \fB\-\-cursor\fR, reads the default locations of both
 that exist (see \fBFILES\fR); with either, reads only what is given. Sessions with no messages are skipped.
-Cursor's files are copied with SQLite's backup API before they are read, so Cursor may stay open.
+Cursor's SQLite files (with their write\-ahead log) are copied byte for byte to a temporary directory and only
+the copy is opened, so Cursor may stay open and the source directory gains no \fI\-shm\fR or \fI\-wal\fR files.
+Refuses a cache as the archive.
 Creates the database and its directory when missing. Run it as often as you like, by hand or from
 \fBlaunchd\fR(8) or \fBcron\fR(8).
 .TP
 \fBls\fR
-List sessions, newest first: number, start time, agent, message count, project and title.
-The number is what \fBshow\fR takes.
+List sessions, newest first: number, the first eight characters of the session id, start time, agent,
+message count, project and title. The number is what \fBshow\fR takes. With \fIwords\fR, only sessions whose
+title or project contains every word.
 .TP
 \fBsearch\fR \fIwords\fR...
 Find messages that contain every word, ignoring case. A word matches anywhere inside the text, so Korean
@@ -57,12 +65,13 @@ agent's replies and tool calls, and \fB\(rc\fR for the first lines of each tool'
 \fIsession\fR is a number from \fBls\fR (with or without \fB#\fR) or the start of the session id.
 With no \fIsession\fR, opens \fBfzf\fR(1) on the list, with each session previewed.
 Uses \fB$CHATLOG_PAGER\fR, \fB$PAGER\fR or \fBless\fR when the output is a terminal.
-Branches of a Claude Code session that a rewind abandoned are hidden (see \fBWHEN THE SOURCES CHANGE\fR).
+Thinking, notes the agent added on your side, subagent messages, branches a rewind abandoned (see
+\fBWHEN THE SOURCES CHANGE\fR) and all but the first lines of tool output are hidden; \fB\-a\fR shows them all.
 .TP
 \fBrm\fR [\fIsession\fR...]
 Remove sessions from the database, with their messages and old versions. Name them as \fBshow\fR does, or
 give \fB\-\-gone\fR for every session whose source is gone. Lists them and asks first. The original files are
-not touched. The file does not shrink until it is vacuumed (\fBsqlite3\fR \fIfile\fR \fBVACUUM\fR).
+not touched. Works on the archive only. The file does not shrink until it is vacuumed (\fBsqlite3\fR \fIfile\fR \fBVACUUM\fR).
 .TP
 \fBbackup\fR
 Copy the database to \fIdir\fR\fB/\fR\fIname\fR\fB\-\fR\fIYYYYMMDD\fR\fB\-\fR\fIHHMMSS\fR\fB.db\fR, where \fIname\fR is the
@@ -70,14 +79,15 @@ database's file name without \fB.db\fR, check the copy, and print its path. The 
 \fBVACUUM INTO\fR, so it is consistent even while an \fBimport\fR is writing, and it leaves out the free space
 that removed sessions left behind. Then only the latest \fIn\fR backups of this database are kept in
 \fIdir\fR; other files there are not touched. The database is not upgraded or otherwise changed.
-To restore, read a backup with \fB\-\-db\fR, or copy it over the database while nothing is using it.
+A cache is refused. To restore, read a backup with \fB\-\-db\fR, or copy it over the database while nothing is using it.
 A sync folder (Dropbox, iCloud Drive) is a good \fIdir\fR: it then only ever sees finished files.
 .TP
 \fBinfo\fR
-Print the database's path and size, its full\-text tokenizer, and for each agent the number of sessions and
+Print the archive's path and size (or the original files and their cache), the full\-text tokenizer, and for each agent the number of sessions and
 messages and the span of time they cover, the hosts they were imported on, and how many sessions are gone
 from their source and have old versions.
 .SH WHEN THE SOURCES CHANGE
+This is how the archive behaves; a cache simply follows the files (see \fBREADING THE ORIGINAL FILES\fR).
 Each \fBimport\fR compares every session with what it stored last time (the file's size and modification
 time for Claude Code; the chat's last update time and message count for Cursor) and reads it again only when
 that differs.
@@ -88,10 +98,10 @@ The session is read again and replaced whole, or added. Nothing else is kept.
 A conversation was changed
 When the messages stored before are no longer the start of the new ones (Cursor: a message edited, or the chat
 restored to a checkpoint), the stored messages are first kept as an old version, then replaced. Old versions are
-listed by \fBshow \-\-versions\fR and rendered by \fBshow \-\-version\fR \fIn\fR; \fBls\fR marks such sessions
+listed by \fBshow \-\-history\fR and rendered by \fBshow \-\-old\fR \fIn\fR; \fBls\fR marks such sessions
 \fB[\fR\fIn\fR\fB old]\fR. They are not searched. A Claude Code file only grows, so its sessions are not
 versioned: a rewind (going back to an earlier prompt and asking again) adds a branch to the same file.
-\fBchatlog\fR keeps every branch, and \fBshow\fR hides the abandoned ones unless \fB\-\-branches\fR; \fBsearch\fR
+\fBchatlog\fR keeps every branch, and \fBshow\fR hides the abandoned ones unless \fB\-a\fR; \fBsearch\fR
 finds text in all of them.
 .TP
 A conversation was deleted
@@ -103,31 +113,34 @@ the mark is cleared.
 A change that keeps the message count and the last update time (Cursor) goes unnoticed; \fBimport \-\-force\fR
 reads everything again.
 .SH READING THE ORIGINAL FILES
-\fBls\fR, \fBsearch\fR, \fBshow\fR and \fBinfo\fR normally read the database that \fBimport\fR fills.
-With \fB\-\-direct\fR, or with \fB\-\-claude\fR or \fB\-\-cursor\fR, they read the agents' own files instead,
-on the spot, into a database held in memory, and store nothing. This needs no \fBimport\fR and always shows
-the current state, but each run reads the files again, and a session the agent has already deleted is gone.
+\fBls\fR, \fBsearch\fR, \fBshow\fR and \fBinfo\fR read the archive unless they are given original files:
+\fB\-\-live\fR for the agents' default places, or \fB\-\-claude\fR and \fB\-\-cursor\fR for any copy of them, such as
+a backup directory. This needs no \fBimport\fR and shows the files as they are now.
 .PP
-Session numbers in this mode come from the order the files are read in, so they stay the same from run to
-run while the files do; the start of the session id is the steadier way to name one. \fBshow\fR with a session
-id reads only the matching Claude Code file. \fBsearch\fR skips Claude Code files that do not contain every
-word before parsing them. Without a full\-text index, \fBsearch\fR uses substring matching; with \fB\-\-fts\fR
-the index is built in memory first.
+The files are read through a cache in \fI~/.cache/chatlog\fR, one per set of sources, of the same shape as the
+archive. Before each command the cache is brought up to date: only sessions whose file changed are read again,
+and Cursor's data is not read at all while its files are unchanged. Unlike the archive, the cache follows the
+files exactly: a session that changed is replaced without keeping an old version, and one that is gone is
+removed. The original files are only read; the cache is the only thing written. A cache that has not been used
+for 30 days is removed, and one that cannot be read is rebuilt. \fBimport\fR, \fBrm\fR and \fBbackup\fR refuse a
+cache; \fBshow\fR notes which files a session came from.
 .PP
-\fB\-\-db\fR cannot be combined with these options.
+Session numbers stay the same while a session stays in the cache. \fB\-\-db\fR cannot be combined with these
+options, nor \fB\-\-live\fR with \fB\-\-claude\fR or \fB\-\-cursor\fR.
 .SH OPTIONS
 .SS Every command
 .TP
 \fB\-\-db\fR \fIfile\fR
-The database. Defaults to \fB$CHATLOG_DB\fR, else \fI~/.local/share/chatlog/chatlog.db\fR.
+The archive. Defaults to \fB$CHATLOG_DB\fR, else \fI~/.local/share/chatlog/chatlog.db\fR.
 .SS ls, search, show and info
 .TP
-\fB\-\-direct\fR
-Read the original files at their default places instead of the database (see \fBREADING THE ORIGINAL FILES\fR).
+\fB\-\-live\fR
+Read the original files at Claude Code's and Cursor's default places instead of the archive (see
+\fBREADING THE ORIGINAL FILES\fR).
 .TP
 \fB\-\-claude\fR \fIdir\fR, \fB\-\-cursor\fR \fIdir\fR
-Read these original files instead of the database, as \fBimport\fR does; implies \fB\-\-direct\fR, and only
-what is given is read. May be given more than once.
+Read these original files instead of the archive, taking the same paths as \fBimport\fR; only what is given is
+read. May be given more than once.
 .TP
 \fB\-\-color\fR \fIwhen\fR
 \fBauto\fR (the default: color on a terminal unless \fBNO_COLOR\fR is set), \fBalways\fR or \fBnever\fR.
@@ -147,19 +160,13 @@ than once.
 \fB\-\-force\fR
 Re\-read every session, even those that have not changed.
 .TP
-\fB\-\-no\-raw\fR
-Do not keep the original records; only the normalized text. The database is smaller, and
-\fBshow \-\-raw\fR prints the normalized messages instead.
-.TP
-\fB\-\-host\fR \fIname\fR
-Record \fIname\fR as the host the sessions came from, instead of this computer's short host name.
-.TP
 \fB\-q\fR, \fB\-\-quiet\fR
 Print nothing unless something goes wrong.
 .TP
 \fB\-\-backup\fR
 Back up the database, as \fBbackup\fR does, before reading the sources, when it exists. The backup is taken
-before an old database is upgraded, so it keeps the old layout. \fB\-\-to\fR and \fB\-\-keep\fR apply.
+before an old database is upgraded, so it keeps the old layout. It goes where \fBbackup\fR puts it by default,
+and the latest 10 are kept; use \fBbackup\fR for anything else.
 .SS backup
 .TP
 \fB\-\-to\fR \fIdir\fR
@@ -207,7 +214,7 @@ Only messages with this role. \fBtool\fR is tool output.
 \fB\-\-thinking\fR
 Search the agent's thinking too.
 .TP
-\fB\-s\fR, \fB\-\-sessions\fR
+\fB\-l\fR, \fB\-\-sessions\fR
 List the matching sessions, with the number of matches in each, instead of the messages.
 .TP
 \fB\-\-fts\fR
@@ -218,9 +225,13 @@ and \fBprefix*\fR work. With the default trigram tokenizer each term needs at le
 Show at most \fIcount\fR results (default 50; 0 for all).
 .TP
 \fB\-\-porcelain\fR
-Tab\-separated, uncolored: session number, message number, time, role, text on one line. With \fB\-s\fR:
+Tab\-separated, uncolored: session number, message number, time, role, text on one line. With \fB\-l\fR:
 session number, matches, title.
 .SS show
+.TP
+\fB\-a\fR, \fB\-\-all\fR
+Show everything that is hidden by default: thinking, notes, subagent messages, abandoned branches and the whole
+output of each tool.
 .TP
 \fB\-\-thinking\fR
 Show the agent's thinking, dimmed, marked \fB\(**\fR.
@@ -231,25 +242,16 @@ Leave out tool calls and their output.
 \fB\-\-full\fR
 Show the whole output of each tool, not its first six lines.
 .TP
-\fB\-\-meta\fR
-Show messages the agent added on your side of the conversation (reminders, command output), dimmed.
-.TP
-\fB\-\-sidechain\fR
-Show subagent messages that Claude Code kept in the same file.
-.TP
 \fB\-\-raw\fR
 Print the original records, one JSON object per line, after the header.
 .TP
 \fB\-\-no\-pager\fR
 Write straight to standard output.
 .TP
-\fB\-\-branches\fR
-Show the branches a rewind abandoned too, between markers.
+\fB\-\-history\fR
+List the old versions the archive kept for the session, numbered from the oldest.
 .TP
-\fB\-\-versions\fR
-List the old versions kept for the session, numbered from the oldest.
-.TP
-\fB\-\-version\fR \fIn\fR
+\fB\-\-old\fR \fIn\fR
 Render old version \fIn\fR instead of the current messages.
 .SS rm
 .TP
@@ -259,12 +261,15 @@ Also remove every session whose source is gone.
 \fB\-y\fR, \fB\-\-yes\fR
 Do not ask. Required when standard input is not a terminal.
 .TP
-\fB\-n\fR, \fB\-\-dry\-run\fR
+\fB\-\-dry\-run\fR
 List what would be removed, and remove nothing.
 .SH FILES
 .TP
 \fI~/.local/share/chatlog/chatlog.db\fR
-The default database.
+The default archive.
+.TP
+\fI~/.cache/chatlog/src\-*.db\fR
+Caches of original files (\fB$XDG_CACHE_HOME\fI/chatlog\fR when that is set). Safe to delete.
 .TP
 \fI~/.claude/projects/*/*.jsonl\fR
 Claude Code sessions (\fB$CLAUDE_CONFIG_DIR\fI/projects\fR when that is set). Subagent transcripts in
@@ -280,7 +285,7 @@ change with Cursor; fields \fBchatlog\fR does not know are kept only in the orig
 Success. For \fBsearch\fR, at least one match.
 .TP
 \fB1\fR
-\fBsearch\fR found nothing; \fBshow\fR found no such session or version, or more than one session;
+\fBsearch\fR found nothing; \fBshow\fR found no such session or old version, or more than one session;
 \fBrm\fR was answered no; the file is not a \fBchatlog\fR database; \fBbackup\fR failed (nothing is kept).
 .TP
 \fB2\fR
@@ -296,6 +301,9 @@ The pager for \fBshow\fR. \fBLESS\fR defaults to \fBFRX\fR.
 \fBCLAUDE_CONFIG_DIR\fR
 Where Claude Code keeps its data, if not \fI~/.claude\fR.
 .TP
+\fBXDG_CACHE_HOME\fR
+Where caches go, if not \fI~/.cache\fR.
+.TP
 \fBNO_COLOR\fR
 When set, \fB\-\-color auto\fR means no color.
 .TP
@@ -308,14 +316,16 @@ chatlog import                         # both agents, default places
 chatlog import \-\-db ~/Dropbox/chatlog.db \-\-claude ~/old\-mac/.claude/projects
 chatlog ls \-\-agent cursor \-\-project my\-app \-n 20
 chatlog search rsync 옵션
-chatlog search \-s \-\-since 2026\-11\-01 migration
+chatlog search \-l \-\-since 2026\-11\-01 migration
 chatlog search \-\-fts \(aqdocker NOT compose\(aq
 chatlog show 42
-chatlog show \-\-versions 42; chatlog show \-\-version 1 42
+chatlog show \-a 42
+chatlog show \-\-history 42; chatlog show \-\-old 1 42
 chatlog ls \-\-gone; chatlog rm \-\-gone
 chatlog backup \-\-to ~/Dropbox/chatlog\-backups \-\-keep 30
 chatlog import \-q \-\-backup                 # e.g. daily from cron
-chatlog search \-\-direct rsync               # no import; the original files
+chatlog search \-\-live rsync                 # no import; the original files now
+chatlog ls \-\-claude /Volumes/backup/.claude/projects migration
 chatlog show \-\-claude ~/.claude/projects 3fa7e2fe
 chatlog show                           # pick with fzf
 sqlite3 ~/.local/share/chatlog/chatlog.db \(aqselect agent, count(*) from sessions group by 1\(aq

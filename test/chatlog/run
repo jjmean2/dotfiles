@@ -16,7 +16,7 @@ pass=0; fail=0
 ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
 no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/       | /'; }
 
-unset LC_ALL LC_MESSAGES NO_COLOR CHATLOG_DB CHATLOG_PAGER CLAUDE_CONFIG_DIR XDG_DATA_HOME
+unset LC_ALL LC_MESSAGES NO_COLOR CHATLOG_DB CHATLOG_PAGER CLAUDE_CONFIG_DIR XDG_DATA_HOME XDG_CACHE_HOME
 export LANG=C TZ=UTC HOME=$T/home
 mkdir -p "$HOME"
 DB=$T/a.db
@@ -25,6 +25,17 @@ DB=$T/a.db
 OUT=""; ERR=""; RC=0
 c() { OUT=$(python3 "$C" "$@" 2>"$T/err"); RC=$?; ERR=$(cat "$T/err"); }
 has() { case $OUT in *"$1"*) return 0 ;; esac; return 1; }
+lines() { printf '%s\n' "$OUT" | grep -c .; }
+H=$(python3 -c 'import socket; print(socket.gethostname().split(".")[0])')
+# 디렉터리 아래 모든 파일의 이름·크기·수정 시각 (원본을 바꾸지 않았나 보려고)
+fingerprint() { python3 - "$1" <<'PY'
+import os, sys
+for d, _, fs in sorted(os.walk(sys.argv[1])):
+    for f in sorted(fs):
+        st = os.stat(os.path.join(d, f))
+        print(os.path.join(d, f), st.st_size, st.st_mtime_ns)
+PY
+}
 
 # --- 가짜 자료 -----------------------------------------------------------------------
 python3 - "$T" <<'PY'
@@ -118,21 +129,20 @@ c ls --bogus
 if [ $RC = 2 ]; then ok "모르는 옵션은 종료 코드 2"; else no "모르는 옵션 rc=$RC"; fi
 
 # --- import --------------------------------------------------------------------------
-c import --db "$DB" --claude "$T/claude" --cursor "$T/cursor/User" --host mac1
+c import --db "$DB" --claude "$T/claude" --cursor "$T/cursor/User"
 if [ $RC = 0 ] && case $ERR in *"4 new, 0 updated, 0 unchanged, 2 empty"*) true ;; *) false ;; esac
 then ok "import: claude 2 + cursor 2 (빈 것 2 건너뜀)"; else no "import" "$ERR"; fi
-c import --db "$DB" --claude "$T/claude" --cursor "$T/cursor/User" --host mac1
+c import --db "$DB" --claude "$T/claude" --cursor "$T/cursor/User"
 if case $ERR in *"0 new, 0 updated, 4 unchanged"*) true ;; *) false ;; esac; then ok "다시 import 하면 바뀐 것이 없다"; else no "재import" "$ERR"; fi
 printf '%s\n' '{"type":"user","cwd":"/Users/me/dev/app","timestamp":"2026-11-05T09:10:00Z","message":{"role":"user","content":"추가 질문"}}' \
   >>"$T/claude/-Users-me-dev-app/bbbb2222-0000.jsonl"
-c import --db "$DB" --claude "$T/claude" --host mac1 -q
+c import --db "$DB" --claude "$T/claude" -q
 if [ -z "$ERR" ]; then ok "-q 는 조용하다"; else no "-q" "$ERR"; fi
 c search --db "$DB" --porcelain 추가 질문
 if [ $RC = 0 ] && [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ]; then ok "바뀐 파일은 다시 읽는다 (메시지가 한 번만)"; else no "갱신" "$OUT"; fi
-c import --db "$DB" --claude "$T/claude/-Users-me-dev-app/aaaa1111-0000.jsonl" --force --no-raw --host mac1 -q
-c show --db "$DB" --raw aaaa
-if has '"kind":"text"' && ! has '"tool_use_id"'; then ok "--no-raw 면 raw 없이 저장한다 (show --raw 는 정규화된 값)"; else no "--no-raw" "$OUT"; fi
-c import --db "$DB" --claude "$T/claude" --force --host mac1 -q
+c import --db "$DB" --claude "$T/claude" --force -q
+c search --db "$DB" --porcelain 추가 질문
+if [ "$(lines)" = 1 ]; then ok "import --force 는 다시 읽되 겹치지 않는다"; else no "--force" "$OUT"; fi
 c import --db "$DB" --claude "$T/nowhere"
 if case $ERR in *"no Claude Code transcripts"*) true ;; *) false ;; esac; then ok "없는 디렉터리는 알린다"; else no "없는 디렉터리" "$ERR"; fi
 
@@ -149,10 +159,16 @@ c ls --db "$DB" --porcelain --project dev/app --since 2026-11-02
 if has bbbb2222 && ! has aaaa1111; then ok "ls --project --since"; else no "ls 조건" "$OUT"; fi
 c ls --db "$DB" --porcelain --until 2026-11-01
 if has aaaa1111 && ! has bbbb2222; then ok "ls --until 은 그날을 포함한다"; else no "ls --until" "$OUT"; fi
-c ls --db "$DB" --host mac1 --porcelain
+c ls --db "$DB" --host "$H" --porcelain
 if has aaaa1111 && has 커서; then ok "ls --host"; else no "ls --host" "$OUT"; fi
 c ls --db "$DB" -n 1 -r --porcelain
 if has "chat:t1" && [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ]; then ok "ls -n 1 -r: 가장 오래된 것 하나"; else no "ls -n -r" "$OUT"; fi
+c ls --db "$DB" --porcelain 리팩터
+if has "커서 리팩터링" && [ "$(lines)" = 1 ]; then ok "ls <낱말>: 제목으로 거른다"; else no "ls 낱말" "$OUT"; fi
+c ls --db "$DB" --porcelain "my web"
+if [ "$(lines)" = 2 ] && ! has aaaa1111; then ok "ls <낱말>: 프로젝트 경로로도, 낱말은 모두 맞아야"; else no "ls 낱말 프로젝트" "$OUT"; fi
+c ls --db "$DB"
+if has "aaaa1111  " && has "comp-1  "; then ok "ls 는 세션 id 앞 8글자를 보인다"; else no "ls id" "$OUT"; fi
 c ls --db "$DB" --color always
 if has $'\033['; then ok "--color always"; else no "color" "$OUT"; fi
 c ls --db "$DB"
@@ -171,8 +187,8 @@ c search --db "$DB" --thinking zebra
 if [ $RC = 0 ]; then ok "--thinking 이면 찾는다"; else no "--thinking" "$OUT"; fi
 c search --db "$DB" --role user kiwi
 if has "함수를 쪼개" && ! has "세 함수로"; then ok "search --role user (Cursor richText)"; else no "--role" "$OUT"; fi
-c search --db "$DB" -s kiwi
-if has "커서 리팩터링" && has "(2)"; then ok "search -s: 세션별 개수"; else no "-s" "$OUT"; fi
+c search --db "$DB" -l kiwi
+if has "커서 리팩터링" && has "(2)"; then ok "search -l: 세션별 개수"; else no "-l" "$OUT"; fi
 c search --db "$DB" --agent claude kiwi
 if [ $RC = 1 ]; then ok "search --agent"; else no "search --agent" "$OUT"; fi
 c search --db "$DB" --fts 'rsync NOT 알려줘'
@@ -194,8 +210,10 @@ then ok "show: 제목·사용자·도구·결과(6줄+나머지)·답"; else no 
 n=$(printf '%s\n' "$OUT" | grep -c '아카이브 모드다')
 if [ "$n" = 1 ]; then ok "거듭 쓴 블록은 한 번만"; else no "중복 $n"; fi
 if ! has "생각하는 중" && ! has "meta 안내" && ! has "sidechain 질문"; then ok "생각·meta·sidechain 은 기본으로 숨긴다"; else no "숨김" "$OUT"; fi
-c show --db "$DB" --thinking --meta --sidechain --full aaaa
-if has "✻ 생각하는 중" && has "meta 안내" && has "sidechain 질문" && has "line10" && ! has "+4 lines"; then ok "show --thinking --meta --sidechain --full"; else no "show 옵션" "$OUT"; fi
+c show --db "$DB" -a aaaa
+if has "✻ 생각하는 중" && has "meta 안내" && has "sidechain 질문" && has "line10" && ! has "+4 lines"; then ok "show -a: 생각·meta·sidechain·도구 출력 전체"; else no "show -a" "$OUT"; fi
+c show --db "$DB" --thinking --full aaaa
+if has "✻ 생각하는 중" && has "line10" && ! has "meta 안내"; then ok "show --thinking --full"; else no "show --thinking --full" "$OUT"; fi
 c show --db "$DB" --no-tools aaaa
 if ! has "Bash(" && ! has "line1"; then ok "show --no-tools"; else no "--no-tools" "$OUT"; fi
 id=$(python3 "$C" ls --db "$DB" --porcelain --agent cursor | grep comp-1 | cut -f1)
@@ -227,7 +245,7 @@ mkdir -p "$HOME/.claude/projects" && cp -R "$T/claude/." "$HOME/.claude/projects
 OUT=$(python3 "$C" import --db "$T/d.db" 2>&1)
 if case $OUT in *"2 new"*) true ;; *) false ;; esac; then ok "소스를 주지 않으면 있는 기본 위치를 읽는다"; else no "기본 소스" "$OUT"; fi
 c info --db "$DB"
-if has "claude     2 sessions" && has "cursor     2 sessions" && has "mac1" && has "trigram"; then ok "info"; else no "info" "$OUT"; fi
+if has "claude     2 sessions" && has "cursor     2 sessions" && has "$H" && has "trigram"; then ok "info"; else no "info" "$OUT"; fi
 cp "$DB" "$T/moved.db"
 c search --db "$T/moved.db" --porcelain kiwi
 if [ $RC = 0 ]; then ok "복사한 DB 파일 하나로 검색된다"; else no "옮긴 DB" "$OUT$ERR"; fi
@@ -235,38 +253,89 @@ printf 'not a db' >"$T/junk.db"
 c ls --db "$T/junk.db"
 if [ $RC != 0 ] && case $ERR in *"not a chatlog database"*) true ;; *) false ;; esac; then ok "chatlog DB 가 아니면 알린다"; else no "junk" "$RC $ERR"; fi
 
-# --- 원본을 바로 읽기 (DB 없이) -----------------------------------------------------
+# --- 원본 위치를 대상으로 (캐시) ---------------------------------------------------
 SRC=(--claude "$T/claude" --cursor "$T/cursor/User")
+fp0=$(fingerprint "$T/claude"; fingerprint "$T/cursor")
 c ls --porcelain "${SRC[@]}"
-if [ $RC = 0 ] && [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 4 ] && has "커서 리팩터링" && has bbbb2222; then ok "ls --claude --cursor: 원본에서 네 세션"; else no "direct ls" "$OUT$ERR"; fi
-ls1=$OUT; c ls --porcelain "${SRC[@]}"
-if [ "$(printf '%s\n' "$ls1" | cut -f1,3)" = "$(printf '%s\n' "$OUT" | cut -f1,3)" ]; then ok "원본이 그대로면 세션 번호도 같다"; else no "번호" "$ls1 vs $OUT"; fi
+if [ $RC = 0 ] && [ "$(lines)" = 4 ] && has "커서 리팩터링" && has bbbb2222; then ok "ls --claude --cursor: 원본에서 네 세션"; else no "src ls" "$OUT$ERR"; fi
+cache=$(ls "$HOME/.cache/chatlog/"src-*.db 2>/dev/null)
+if [ "$(printf '%s\n' "$cache" | grep -c .)" = 1 ]; then ok "원본은 ~/.cache/chatlog 의 캐시를 거친다"; else no "캐시 위치" "$cache"; fi
+ls1=$OUT; c ls --porcelain --cursor "$T/cursor/User" --claude "$T/claude/"
+if [ "$(printf '%s\n' "$ls1" | cut -f1,3)" = "$(printf '%s\n' "$OUT" | cut -f1,3)" ] && [ "$(ls "$HOME/.cache/chatlog" | wc -l | tr -d ' ')" = 1 ]
+then ok "같은 원본이면 (순서·끝 / 가 달라도) 같은 캐시, 같은 세션 번호"; else no "번호" "$ls1 vs $OUT"; fi
 c search --porcelain --claude "$T/claude" 아카이브 rsync
-if [ $RC = 0 ] && has "아카이브 모드" && ! has 커서; then ok "search --claude: 준 소스만 원본에서"; else no "direct search" "$OUT$ERR"; fi
+if [ $RC = 0 ] && has "아카이브 모드" && ! has 커서; then ok "search --claude: 준 소스만"; else no "src search" "$OUT$ERR"; fi
 c search --porcelain "${SRC[@]}" ab
-if [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 2 ]; then ok "원본 search: 짧은 낱말"; else no "direct 짧은" "$OUT"; fi
-c search "${SRC[@]}" -s kiwi
-if has "커서 리팩터링" && has "(2)"; then ok "원본 search -s (Cursor)"; else no "direct -s" "$OUT"; fi
+if [ "$(lines)" = 2 ]; then ok "원본 search: 짧은 낱말"; else no "src 짧은" "$OUT"; fi
+c search "${SRC[@]}" -l kiwi
+if has "커서 리팩터링" && has "(2)"; then ok "원본 search -l (Cursor)"; else no "src -l" "$OUT"; fi
 c search "${SRC[@]}" --fts 'rsync NOT 알려줘'
-if has "아카이브" && ! has "알려줘"; then ok "원본 search --fts 는 메모리에 색인을 만든다"; else no "direct fts" "$OUT$ERR"; fi
+if has "아카이브" && ! has "알려줘"; then ok "원본 search --fts"; else no "src fts" "$OUT$ERR"; fi
 c search "${SRC[@]}" 없는말xyz
-if [ $RC = 1 ]; then ok "원본 search: 없으면 종료 코드 1"; else no "direct 없음 rc=$RC"; fi
+if [ $RC = 1 ]; then ok "원본 search: 없으면 종료 코드 1"; else no "src 없음 rc=$RC"; fi
 c show "${SRC[@]}" aaaa
-if has "> rsync 옵션을 알려줘" && has "⏺ Bash(man rsync | head)"; then ok "show --claude <id 앞부분>"; else no "direct show" "$OUT$ERR"; fi
-c show "${SRC[@]}" comp-1
-if has "세 함수로 나눴습니다"; then ok "show: 원본 Cursor 세션"; else no "direct show cursor" "$OUT$ERR"; fi
+if has "> rsync 옵션을 알려줘" && has "⏺ Bash(man rsync | head)" && has "from the original files: claude"; then ok "show --claude <id 앞부분>, 원본에서 읽었다고 적는다"; else no "src show" "$OUT$ERR"; fi
 n=$(printf '%s\n' "$ls1" | grep comp-1 | cut -f1)
 c show "${SRC[@]}" "$n"
-if has "커서 리팩터링"; then ok "show: 원본 ls 의 번호로"; else no "direct show 번호" "$OUT$ERR"; fi
+if has "세 함수로 나눴습니다"; then ok "show: 원본 ls 의 번호로 Cursor 세션"; else no "src show 번호" "$OUT$ERR"; fi
 c info "${SRC[@]}"
-if has "source     claude $T/claude" && has "cursor     2 sessions" && ! has database; then ok "info: 원본 소스"; else no "direct info" "$OUT"; fi
-OUT=$(python3 "$C" ls --direct --porcelain 2>&1)
-if case $OUT in *aaaa1111*) true ;; *) false ;; esac; then ok "--direct 는 기본 위치를 읽는다"; else no "--direct" "$OUT"; fi
-c ls --direct --db "$DB"
-if [ $RC = 2 ] && case $ERR in *"one or the other"*) true ;; *) false ;; esac; then ok "--db 와 --direct 는 함께 줄 수 없다"; else no "--db+--direct" "$RC $ERR"; fi
-before=$(ls -R "$T" | wc -l)
-c search --direct rsync
-if [ "$(ls -R "$T" | wc -l)" = "$before" ] && [ ! -e "$HOME/.local/share/chatlog/chatlog.db.direct" ]; then ok "원본 모드는 파일을 남기지 않는다"; else no "남은 파일"; fi
+if has "source     claude $T/claude" && has "cache      $HOME/.cache/chatlog/src-" && has "cursor     2 sessions" && ! has database; then ok "info: 원본과 캐시"; else no "src info" "$OUT"; fi
+if [ "$(fingerprint "$T/claude"; fingerprint "$T/cursor")" = "$fp0" ]; then ok "원본 파일은 하나도 바뀌거나 생기지 않는다"; else no "원본 바뀜"; fi
+OUT=$(python3 "$C" ls --live --porcelain 2>&1)
+if case $OUT in *aaaa1111*) true ;; *) false ;; esac; then ok "--live 는 기본 위치를 읽는다"; else no "--live" "$OUT"; fi
+c ls --claude "$T/claude" --db "$DB"
+if [ $RC = 2 ] && case $ERR in *"one or the other"*) true ;; *) false ;; esac; then ok "--db 와 --claude 는 함께 줄 수 없다"; else no "--db+--claude" "$RC $ERR"; fi
+c ls --live --claude "$T/claude"
+if [ $RC = 2 ]; then ok "--live 와 --claude 는 함께 줄 수 없다"; else no "--live+--claude rc=$RC"; fi
+c rm --db "$cache" -y 1
+if [ $RC = 2 ] && case $ERR in *cache*) true ;; *) false ;; esac; then ok "rm 은 캐시를 받지 않는다"; else no "rm cache" "$RC $ERR"; fi
+c backup --db "$cache"
+if [ $RC = 2 ] && case $ERR in *cache*) true ;; *) false ;; esac; then ok "backup 은 캐시를 받지 않는다"; else no "backup cache" "$RC $ERR"; fi
+c import --db "$cache" --claude "$T/claude"
+if [ $RC = 2 ] && case $ERR in *cache*) true ;; *) false ;; esac; then ok "import 는 캐시에 넣지 않는다"; else no "import cache" "$RC $ERR"; fi
+c search --db "$cache" --porcelain kiwi
+if [ $RC = 0 ]; then ok "캐시도 --db 로 읽을 수는 있다 (fzf 미리 보기)"; else no "cache --db" "$OUT$ERR"; fi
+
+# 캐시는 원본을 그대로 따른다: 이어 쓴 것, 사라진 것, Cursor 에서 바뀐 것
+M=$T/mirror; mkdir -p "$M" && cp -R "$T/claude" "$M/claude" && cp -R "$T/cursor" "$M/cursor"
+MS=(--claude "$M/claude" --cursor "$M/cursor/User")
+c ls --porcelain "${MS[@]}"
+rm "$M/claude/-Users-me-dev-app/aaaa1111-0000.jsonl"
+printf '%s\n' '{"type":"user","cwd":"/Users/me/dev/app","timestamp":"2026-11-05T09:30:00Z","message":{"role":"user","content":"거울 질문"}}' \
+  >>"$M/claude/-Users-me-dev-app/bbbb2222-0000.jsonl"
+c ls --porcelain "${MS[@]}"
+if [ "$(lines)" = 3 ] && ! has aaaa1111 && ! has "[gone]"; then ok "캐시: 원본에서 사라진 세션은 캐시에서도 지운다"; else no "mirror gone" "$OUT"; fi
+c search --porcelain "${MS[@]}" 거울 질문
+if [ "$(lines)" = 1 ]; then ok "캐시: 바뀐 파일을 다시 읽는다"; else no "mirror 갱신" "$OUT"; fi
+c show "${MS[@]}" --history bbbb
+if [ $RC = 1 ] && ! has kept; then ok "캐시는 옛 버전을 남기지 않는다"; else no "mirror history" "$OUT$ERR"; fi
+# Cursor 가 켜져 있는 꼴: WAL 모드, 마지막 변경이 -wal 에만 있고 -shm 이 있다
+python3 - "$M/cursor/User/globalStorage/state.vscdb" <<'PY'
+import json, os, sqlite3, sys
+g = sqlite3.connect(sys.argv[1])
+g.execute("PRAGMA journal_mode=WAL"); g.execute("PRAGMA wal_autocheckpoint=0")
+k = "composerData:comp-1"
+c = json.loads(g.execute("SELECT value FROM cursorDiskKV WHERE key=?", (k,)).fetchone()[0])
+c["name"] = "WAL 에만 있는 제목"
+c["lastUpdatedAt"] += 1000
+g.execute("UPDATE cursorDiskKV SET value=? WHERE key=?", (json.dumps(c, ensure_ascii=False), k))
+g.commit()
+os._exit(0)  # 닫지 않고 끝내 -wal 을 남긴다
+PY
+if [ -s "$M/cursor/User/globalStorage/state.vscdb-wal" ]; then
+  fp1=$(fingerprint "$M/cursor")
+  c ls --porcelain "${MS[@]}" --agent cursor
+  if has "WAL 에만 있는 제목"; then ok "Cursor: -wal 에만 있는 변경도 읽는다"; else no "wal 읽기" "$OUT$ERR"; fi
+  if [ "$(fingerprint "$M/cursor")" = "$fp1" ]; then ok "Cursor: WAL 모드 원본에 -shm · -wal 을 만들거나 바꾸지 않는다"; else no "wal 원본 바뀜" "$(fingerprint "$M/cursor")"; fi
+else no "WAL 준비" "$(ls "$M/cursor/User/globalStorage")"; fi
+c ls --porcelain "${MS[@]}" --agent cursor
+if has "WAL 에만 있는 제목" && [ "$(lines)" = 2 ]; then ok "Cursor: 원본이 그대로면 다시 읽지 않고 캐시를 쓴다"; else no "cursor skip" "$OUT"; fi
+touch -t 202001010000 "$HOME/.cache/chatlog/"src-*.db
+c ls --porcelain --claude "$T/claude"
+if [ "$(ls "$HOME/.cache/chatlog" | wc -l | tr -d ' ')" = 1 ]; then ok "30일 넘게 쓰지 않은 캐시는 지운다"; else no "캐시 정리" "$(ls "$HOME/.cache/chatlog")"; fi
+printf 'junk' >"$(ls "$HOME/.cache/chatlog/"src-*.db)"
+c ls --porcelain --claude "$T/claude"
+if [ $RC = 0 ] && has aaaa1111; then ok "망가진 캐시는 다시 만든다"; else no "캐시 다시" "$OUT$ERR"; fi
 
 # --- Claude 가지 (되감기) -----------------------------------------------------------
 # p1 → a1(tool_use) ─┬→ r1(tool_result)            병렬 도구 호출: 프롬프트가 아니라 가지로 보지 않는다
@@ -311,8 +380,8 @@ c show --claude "$T/branch" dddd
 if has "첫 질문" && has "X내용" && has "Y내용" && has "첫 답" && has "다시 물은 질문" && has "새 답" && has "압축 뒤 답" \
   && ! has "버려진" && has "2 messages on rewound branches hidden"
 then ok "show: 되감기로 버려진 가지만 숨긴다 (병렬 도구 호출·압축 경계는 그대로)"; else no "가지" "$OUT$ERR"; fi
-c show --claude "$T/branch" --branches dddd
-if has "rewound branch (not taken)" && has "버려진 질문" && has "end of rewound branch" && has "다시 물은 질문"; then ok "show --branches 는 버려진 가지를 표시해 보인다"; else no "--branches" "$OUT"; fi
+c show --claude "$T/branch" -a dddd
+if has "rewound branch (not taken)" && has "버려진 질문" && has "end of rewound branch" && has "다시 물은 질문"; then ok "show -a 는 버려진 가지를 표시해 보인다"; else no "-a 가지" "$OUT"; fi
 c search --claude "$T/branch" 버려진
 if [ $RC = 0 ]; then ok "search 는 버려진 가지도 찾는다"; else no "가지 검색" "$OUT"; fi
 
@@ -341,13 +410,13 @@ then ok "import: 고쳐진 것 1 보관, 이어 쓴 것은 보관 없이, 사라
 cid=$(python3 "$C" ls --db "$V" --porcelain --agent cursor | grep comp-1 | cut -f1)
 c show --db "$V" "$cid"
 if ! has "세 함수로" && has "1 old version(s) kept"; then ok "덮어쓴 세션은 원본의 지금 상태"; else no "덮어쓰기" "$OUT"; fi
-c show --db "$V" --versions "$cid"
-if [ $RC = 0 ] && has "  1  kept" && has "5 messages"; then ok "show --versions"; else no "--versions" "$OUT$ERR"; fi
-c show --db "$V" --version 1 "$cid"
-if has "세 함수로 나눴습니다" && has "old version 1 of 1"; then ok "show --version 1 은 덮어쓰기 전 것"; else no "--version" "$OUT"; fi
-c show --db "$V" --version 2 "$cid"
+c show --db "$V" --history "$cid"
+if [ $RC = 0 ] && has "  1  kept" && has "5 messages"; then ok "show --history"; else no "--history" "$OUT$ERR"; fi
+c show --db "$V" --old 1 "$cid"
+if has "세 함수로 나눴습니다" && has "old version 1 of 1"; then ok "show --old 1 은 덮어쓰기 전 것"; else no "--old" "$OUT"; fi
+c show --db "$V" --old 2 "$cid"
 if [ $RC = 1 ]; then ok "없는 버전은 알린다"; else no "없는 버전 rc=$RC"; fi
-c show --db "$V" --versions bbbb
+c show --db "$V" --history bbbb
 if [ $RC = 1 ] && ! has kept; then ok "이어 쓰기만 한 세션은 보관 버전이 없다"; else no "이어 쓰기 보관" "$OUT$ERR"; fi
 c ls --db "$V"
 if has "[gone]" && has "[1 old]"; then ok "ls 에 [gone] · [N old] 표시"; else no "ls 표시" "$OUT"; fi
@@ -372,8 +441,8 @@ if has "gone       1 sessions" && has "versions   1 old versions of 1 sessions";
 # rm
 c rm --db "$V" --gone </dev/null
 if [ $RC = 2 ] && case $ERR in *"-y"*) true ;; *) false ;; esac; then ok "rm: 터미널 밖에서 -y 없이는 지우지 않는다"; else no "rm -y" "$RC $ERR"; fi
-c rm --db "$V" --gone -n
-if [ $RC = 0 ] && case $ERR in *"would remove 1"*) true ;; *) false ;; esac; then ok "rm -n 은 보여 주기만"; else no "rm -n" "$ERR"; fi
+c rm --db "$V" --gone --dry-run
+if [ $RC = 0 ] && case $ERR in *"would remove 1"*) true ;; *) false ;; esac; then ok "rm --dry-run 은 보여 주기만"; else no "rm --dry-run" "$ERR"; fi
 c rm --db "$V"
 if [ $RC = 2 ]; then ok "rm 은 세션이나 --gone 이 있어야 한다"; else no "rm 빈 rc=$RC"; fi
 c rm --db "$V" --gone -y
@@ -412,9 +481,9 @@ c backup --db "$T/junk.db"
 if [ $RC = 1 ] && [ ! -d "$T/backups" -o "$(ls "$T/backups" | grep -c '^junk')" = 0 ]; then ok "chatlog DB 가 아니면 백업하지 않는다"; else no "backup junk" "$RC $ERR"; fi
 c import --db "$T/fresh.db" --claude "$T/claude" --backup -q
 if [ ! -d "$T/backups" ] || [ "$(ls "$T/backups" | grep -c '^fresh')" = 0 ]; then ok "import --backup: 처음 만드는 DB 는 백업할 것이 없다"; else no "fresh backup"; fi
-c import --db "$T/fresh.db" --claude "$T/claude" --backup --to "$T/bk3" --keep 1
-if [ "$(ls "$T/bk3" | grep -c '^fresh-')" = 1 ] && case $ERR in *"backed up"*"unchanged"*) true ;; *) false ;; esac
-then ok "import --backup --to: 바꾸기 전에 백업한다"; else no "import --backup" "$(ls "$T/bk3" 2>&1) $ERR"; fi
+c import --db "$T/fresh.db" --claude "$T/claude" --backup
+if [ "$(ls "$T/backups" | grep -c '^fresh-')" = 1 ] && case $ERR in *"backed up"*"unchanged"*) true ;; *) false ;; esac
+then ok "import --backup: 바꾸기 전에 DB 옆 backups/ 로 백업한다"; else no "import --backup" "$(ls "$T/backups" 2>&1) $ERR"; fi
 
 # --- 옛 스키마(v1) DB 를 올리기 -------------------------------------------------------
 O=$T/old.db
@@ -429,8 +498,8 @@ c.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
 c.commit()
 PY
 cp "$O" "$T/old2.db"
-c import --db "$T/old2.db" --claude "$T/claude" --backup --to "$T/bkold" -q
-ov=$(python3 -c "import sqlite3,sys,glob;print(sqlite3.connect(glob.glob(sys.argv[1]+'/old2-*.db')[0]).execute(\"select value from meta where key='schema_version'\").fetchone()[0])" "$T/bkold")
+c import --db "$T/old2.db" --claude "$T/claude" --backup -q
+ov=$(python3 -c "import sqlite3,sys,glob;print(sqlite3.connect(glob.glob(sys.argv[1]+'/old2-*.db')[0]).execute(\"select value from meta where key='schema_version'\").fetchone()[0])" "$T/backups")
 if [ "$ov" = 1 ]; then ok "import --backup 은 옛 DB 를 올리기 전에 뜬다"; else no "올리기 전 백업" "$ov"; fi
 c ls --db "$O" --porcelain
 v=$(python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute(\"select value from meta where key='schema_version'\").fetchone()[0])" "$O")
