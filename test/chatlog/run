@@ -268,6 +268,142 @@ before=$(ls -R "$T" | wc -l)
 c search --direct rsync
 if [ "$(ls -R "$T" | wc -l)" = "$before" ] && [ ! -e "$HOME/.local/share/chatlog/chatlog.db.direct" ]; then ok "원본 모드는 파일을 남기지 않는다"; else no "남은 파일"; fi
 
+# --- Claude 가지 (되감기) -----------------------------------------------------------
+# p1 → a1(tool_use) ─┬→ r1(tool_result)            병렬 도구 호출: 프롬프트가 아니라 가지로 보지 않는다
+#                    └→ a2(tool_use) → r2 → a3(답) → p2(버려진 질문) → a4(버려진 답)
+#                                                 └→ p3(다시 물은 질문, 부모는 attachment 를 거쳐 a3) → a5
+# compact: a5 → 경계(system, parentUuid 없음, logicalParentUuid=a5) → p4 → a6
+python3 - "$T" <<'PY'
+import json, os, sys
+T = sys.argv[1]
+d = os.path.join(T, "branch", "-p")
+os.makedirs(d)
+b = {"cwd": "/p", "sessionId": "dddd4444"}
+def U(u, par, content, **k):
+    return dict(b, type="user", uuid=u, parentUuid=par, timestamp="2026-11-10T00:00:%02dZ" % len(recs),
+                message={"role": "user", "content": content}, **k)
+def A(u, par, block):
+    return dict(b, type="assistant", uuid=u, parentUuid=par, timestamp="2026-11-10T00:00:%02dZ" % len(recs),
+                message={"id": u, "role": "assistant", "content": [block]})
+recs = []
+for r in [
+    lambda: U("p1", None, "첫 질문"),
+    lambda: A("a1", "p1", {"type": "tool_use", "id": "t1", "name": "Read", "input": {"file_path": "x"}}),
+    lambda: A("a2", "a1", {"type": "tool_use", "id": "t2", "name": "Read", "input": {"file_path": "y"}}),
+    lambda: U("r1", "a1", [{"type": "tool_result", "tool_use_id": "t1", "content": "X내용"}]),
+    lambda: U("r2", "r1", [{"type": "tool_result", "tool_use_id": "t2", "content": "Y내용"}]),
+    lambda: A("a3", "r2", {"type": "text", "text": "첫 답"}),
+    lambda: U("p2", "a3", "버려진 질문"),
+    lambda: A("a4", "p2", {"type": "text", "text": "버려진 답"}),
+    lambda: {"type": "attachment", "uuid": "at1", "parentUuid": "a3"},
+    lambda: U("p3", "at1", "다시 물은 질문"),
+    lambda: A("a5", "p3", {"type": "text", "text": "새 답"}),
+    lambda: {"type": "system", "subtype": "compact_boundary", "uuid": "cb", "parentUuid": None, "logicalParentUuid": "a5"},
+    lambda: U("p4", "cb", "압축 뒤 질문"),
+    lambda: A("a6", "p4", {"type": "text", "text": "압축 뒤 답"}),
+]:
+    recs.append(r())
+with open(os.path.join(d, "dddd4444.jsonl"), "w") as f:
+    for r in recs:
+        f.write(json.dumps(r, ensure_ascii=False) + "\n")
+PY
+c show --claude "$T/branch" dddd
+if has "첫 질문" && has "X내용" && has "Y내용" && has "첫 답" && has "다시 물은 질문" && has "새 답" && has "압축 뒤 답" \
+  && ! has "버려진" && has "2 messages on rewound branches hidden"
+then ok "show: 되감기로 버려진 가지만 숨긴다 (병렬 도구 호출·압축 경계는 그대로)"; else no "가지" "$OUT$ERR"; fi
+c show --claude "$T/branch" --branches dddd
+if has "rewound branch (not taken)" && has "버려진 질문" && has "end of rewound branch" && has "다시 물은 질문"; then ok "show --branches 는 버려진 가지를 표시해 보인다"; else no "--branches" "$OUT"; fi
+c search --claude "$T/branch" 버려진
+if [ $RC = 0 ]; then ok "search 는 버려진 가지도 찾는다"; else no "가지 검색" "$OUT"; fi
+
+# --- 원본이 바뀌거나 사라질 때 -------------------------------------------------------
+V=$T/v.db
+mkdir -p "$T/vc" && cp -R "$T/claude/." "$T/vc/" && cp -R "$T/cursor" "$T/vcur"
+c import --db "$V" --claude "$T/vc" --cursor "$T/vcur/User" -q
+# Cursor: 말풍선을 하나 지워 (체크포인트로 되돌린 꼴) lastUpdatedAt 이 바뀐다
+python3 - "$T/vcur/User/globalStorage/state.vscdb" <<'PY'
+import json, sqlite3, sys
+g = sqlite3.connect(sys.argv[1])
+k = "composerData:comp-1"
+c = json.loads(g.execute("SELECT value FROM cursorDiskKV WHERE key=?", (k,)).fetchone()[0])
+c["fullConversationHeadersOnly"] = c["fullConversationHeadersOnly"][:2]
+c["lastUpdatedAt"] += 1000
+g.execute("UPDATE cursorDiskKV SET value=? WHERE key=?", (json.dumps(c), k))
+g.commit()
+PY
+# Claude: 이어 쓴 세션은 보관하지 않는다
+printf '%s\n' '{"type":"user","uuid":"n1","timestamp":"2026-11-05T09:20:00Z","message":{"role":"user","content":"이어 쓴 질문"}}' \
+  >>"$T/vc/-Users-me-dev-app/bbbb2222-0000.jsonl"
+rm "$T/vc/-Users-me-dev-app/aaaa1111-0000.jsonl"
+c import --db "$V" --claude "$T/vc" --cursor "$T/vcur/User"
+if case $ERR in *"2 updated"*"1 changed and kept as an old version, 1 gone from the source"*) true ;; *) false ;; esac
+then ok "import: 고쳐진 것 1 보관, 이어 쓴 것은 보관 없이, 사라진 것 1 표시"; else no "import 요약" "$ERR"; fi
+cid=$(python3 "$C" ls --db "$V" --porcelain --agent cursor | grep comp-1 | cut -f1)
+c show --db "$V" "$cid"
+if ! has "세 함수로" && has "1 old version(s) kept"; then ok "덮어쓴 세션은 원본의 지금 상태"; else no "덮어쓰기" "$OUT"; fi
+c show --db "$V" --versions "$cid"
+if [ $RC = 0 ] && has "  1  kept" && has "5 messages"; then ok "show --versions"; else no "--versions" "$OUT$ERR"; fi
+c show --db "$V" --version 1 "$cid"
+if has "세 함수로 나눴습니다" && has "old version 1 of 1"; then ok "show --version 1 은 덮어쓰기 전 것"; else no "--version" "$OUT"; fi
+c show --db "$V" --version 2 "$cid"
+if [ $RC = 1 ]; then ok "없는 버전은 알린다"; else no "없는 버전 rc=$RC"; fi
+c show --db "$V" --versions bbbb
+if [ $RC = 1 ] && ! has kept; then ok "이어 쓰기만 한 세션은 보관 버전이 없다"; else no "이어 쓰기 보관" "$OUT$ERR"; fi
+c ls --db "$V"
+if has "[gone]" && has "[1 old]"; then ok "ls 에 [gone] · [N old] 표시"; else no "ls 표시" "$OUT"; fi
+c ls --db "$V" --gone --porcelain
+if has aaaa1111 && [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ] && [ -n "$(printf '%s\n' "$OUT" | cut -f10)" ]; then ok "ls --gone"; else no "--gone" "$OUT"; fi
+c show --db "$V" aaaa
+if has "source gone since" && has "rsync 옵션을 알려줘"; then ok "사라진 원본의 세션도 DB 에서 보인다"; else no "gone show" "$OUT"; fi
+c import --db "$V" --claude "$T/elsewhere-none" -q
+c ls --db "$V" --gone --porcelain
+if [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ]; then ok "없는 소스 디렉터리로는 아무것도 사라짐 표시하지 않는다"; else no "없는 소스" "$OUT"; fi
+c import --db "$V" --cursor "$T/vcur/User" -q
+c ls --db "$V" --gone --porcelain
+if [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ]; then ok "다른 소스를 import 해도 Claude 세션을 사라짐 표시하지 않는다"; else no "범위" "$OUT"; fi
+cp "$T/claude/-Users-me-dev-app/aaaa1111-0000.jsonl" "$T/vc/-Users-me-dev-app/"
+c import --db "$V" --claude "$T/vc"
+if case $ERR in *"1 back in the source"*) true ;; *) false ;; esac; then ok "원본이 돌아오면 표시를 지운다"; else no "back" "$ERR"; fi
+rm "$T/vc/-Users-me-dev-app/aaaa1111-0000.jsonl"
+c import --db "$V" --claude "$T/vc" -q
+c info --db "$V"
+if has "gone       1 sessions" && has "versions   1 old versions of 1 sessions"; then ok "info 에 사라진 것과 보관 버전"; else no "info v2" "$OUT"; fi
+
+# rm
+c rm --db "$V" --gone </dev/null
+if [ $RC = 2 ] && case $ERR in *"-y"*) true ;; *) false ;; esac; then ok "rm: 터미널 밖에서 -y 없이는 지우지 않는다"; else no "rm -y" "$RC $ERR"; fi
+c rm --db "$V" --gone -n
+if [ $RC = 0 ] && case $ERR in *"would remove 1"*) true ;; *) false ;; esac; then ok "rm -n 은 보여 주기만"; else no "rm -n" "$ERR"; fi
+c rm --db "$V"
+if [ $RC = 2 ]; then ok "rm 은 세션이나 --gone 이 있어야 한다"; else no "rm 빈 rc=$RC"; fi
+c rm --db "$V" --gone -y
+c ls --db "$V" --porcelain
+if ! has aaaa1111 && has bbbb2222; then ok "rm --gone -y"; else no "rm --gone" "$OUT"; fi
+c rm --db "$V" -y "$cid"
+n=$(python3 -c "import sqlite3,sys;c=sqlite3.connect(sys.argv[1]);print(c.execute('select count(*) from session_versions').fetchone()[0], c.execute('select count(*) from archived_messages').fetchone()[0], c.execute('select count(*) from messages m left join sessions s on s.id=m.session_id where s.id is null').fetchone()[0])" "$V")
+if [ "$n" = "0 0 0" ]; then ok "rm 은 메시지와 보관 버전도 지운다"; else no "rm 찌꺼기" "$n"; fi
+c search --db "$V" --porcelain 세 함수로
+if [ $RC = 1 ]; then ok "지운 세션은 검색 색인에서도 빠진다"; else no "rm fts" "$OUT"; fi
+
+# --- 옛 스키마(v1) DB 를 올리기 -------------------------------------------------------
+O=$T/old.db
+python3 "$C" import --db "$O" --claude "$T/claude" -q
+python3 - "$O" <<'PY'
+import sqlite3, sys
+c = sqlite3.connect(sys.argv[1])
+for t, col in (("messages", "uuid"), ("messages", "parent_uuid"), ("sessions", "source_missing_at")):
+    c.execute("ALTER TABLE %s DROP COLUMN %s" % (t, col))
+c.execute("DROP TABLE archived_messages"); c.execute("DROP TABLE session_versions")
+c.execute("UPDATE meta SET value='1' WHERE key='schema_version'")
+c.commit()
+PY
+c ls --db "$O" --porcelain
+v=$(python3 -c "import sqlite3,sys;print(sqlite3.connect(sys.argv[1]).execute(\"select value from meta where key='schema_version'\").fetchone()[0])" "$O")
+if [ $RC = 0 ] && [ "$v" = 2 ] && has aaaa1111; then ok "v1 DB 를 열면 v2 로 올린다"; else no "upgrade" "$v $OUT$ERR"; fi
+c import --db "$O" --claude "$T/claude"
+if case $ERR in *"0 new, 2 updated"*) true ;; *) false ;; esac && ! case $ERR in *"old version"*) true ;; *) false ;; esac
+then ok "올린 뒤 import 는 Claude 세션을 다시 읽되 (가지 정보) 보관 버전을 만들지 않는다"; else no "upgrade import" "$ERR"; fi
+
 # --- 사용법과 man 페이지 -------------------------------------------------------------
 # build_parser 의 긴 옵션과 짧은 옵션이 짧은 사용법 두 벌과 man 페이지 두 벌에 모두 있는가
 opts=$(grep -oE 'add_argument\("(-[a-z]|--[a-z-]+)"' "$C" | sed 's/.*("//; s/"$//' | sort -u)
