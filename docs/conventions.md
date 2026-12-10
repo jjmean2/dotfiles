@@ -66,7 +66,13 @@ PATH 는 나중에 읽힌 것이 이기므로 같은 이름의 명령을 내놓�
 
 man 페이지는 `home/dot_jongwan/share/man/man1/` → `~/.jongwan/share/man/man1/`. `man` 이 PATH 의 `X/bin` 마다 `X/share/man` 을
 찾으므로 MANPATH 설정이 없어도 된다. `git-<이름>` 도구는 man 페이지가 있어야 `git <이름> --help` 가 된다 (git 이 `--help` 를
-명령에 넘기지 않고 man 페이지를 연다. `-h` 는 넘긴다).
+명령에 넘기지 않고 man 페이지를 연다. `-h` 와 다른 인자 뒤의 `--help` 는 넘긴다).
+
+도움말은 `git help` 의 꼴이다: `-h` 는 짧은 사용법, `--help` 는 man 페이지. 둘 다 영어판과 한국어판이 있다
+(man 은 `man1/<이름>.1` 과 `ko.UTF-8/man1/<이름>.1`). 명령은 `LC_ALL` → `LC_MESSAGES` → `LANG` 가운데 처음 값이 있는 것이
+`ko` 로 시작하면 한국어를 내고, man 페이지는 그 판의 파일을 `man` 에 넘긴다. git 이 가로채는 `git <이름> --help` 와 직접 부른
+`man <이름>` 은 `man` 의 규칙(macOS: `LANG`, 없으면 `LC_CTYPE`)을 따르고, macOS 의 `man` 은 `ko_*` 로캘에서 `ko.UTF-8` 을 찾는다.
+번역은 도움말만이고 알림과 출력은 영어다. 이 꼴인 도구: `wtr`, `git-shelf`, `git-merged`, `decaffeinate`, `chatlog`, `chatlog-mirror`.
 
 `impact-docs` 는 여기 있지 않고 Claude Code 플러그인 `lean-agent` 의 `bin/` 에 있다 (스킬도 부르고, 플러그인을 저장소로 떼어 낼 때
 같이 간다). `home/dot_jongwan/bin/symlink_impact-docs.tmpl` 이 그 파일로 심볼릭 링크만 건다.

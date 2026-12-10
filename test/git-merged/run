@@ -129,13 +129,50 @@ out=$(GIT_MERGED_PROGRESS=0 tty_out --all)
 if grep -q '^base: main @ ' <<< "$out" && grep -qx '  ✓ merged   prmain    pr #11' <<< "$out" && grep -qx '  ✗ +1       open' <<< "$out" \
    && grep -qx '7 merged · 3 not merged' <<< "$out"; then ok "tty: --all is a table with a header and counts"; else no "tty: --all is a table with a header and counts" "$out"; fi
 
-# man 페이지(git merged --help 가 연다)에 옵션이 모두 적혀 있다. 옵션은 인자를 읽는 case 문에서 뽑는다
-MAN=$ROOT/home/dot_jongwan/share/man/man1/git-merged.1
-opts=$(sed -n '/^gm_main()/,/^}/p' "$GM" | grep -oE '^ +(-[a-z-]+(=\*)?\|?)+\)' | tr -d ' )' | tr '|' '\n' | sed 's/=\*$//' | grep -v -e '^--$' -e '^--help$' -e '^-$' | sort -u)
-miss=""; for o in $opts; do grep -qF -- "$(sed 's/-/\\-/g' <<< "$o")" "$MAN" || miss+="$o "; done
-[ -n "$opts" ] && [ -z "$miss" ] && ok "man page: every option is there ($(wc -w <<< "$opts" | tr -d ' '))" || no "man page: every option is there" "missing: $miss / found: $opts"
-out=$(bash "$GM" -h); for o in $opts; do grep -qF -- "$o" <<< "$out" || miss+="$o "; done
-[ -z "$miss" ] && ok "-h: every option is there" || no "-h: every option is there" "$miss"
+# --- 도움말 ---------------------------------------------------------------------------
+# 옵션이 짧은 사용법 두 벌과 man 페이지 두 판에 모두 있다. 옵션은 인자를 읽는 case 문에서 뽑는다
+MAN_EN=$ROOT/home/dot_jongwan/share/man/man1/git-merged.1
+MAN_KO=$ROOT/home/dot_jongwan/share/man/ko.UTF-8/man1/git-merged.1
+opts=$(sed -n '/^gm_main()/,/^}/p' "$GM" | grep -oE '^ +(-[a-z-]+(=\*)?\|?)+\)' | tr -d ' )' | tr '|' '\n' | sed 's/=\*$//' | grep -v -e '^--$' -e '^-h$' -e '^--help$' -e '^-$' | sort -u)
+miss=""
+for o in $opts; do
+  grep -qF -- "$(sed 's/-/\\-/g' <<< "$o")" "$MAN_EN" || miss+="$o(man en) "
+  grep -qF -- "$(sed 's/-/\\-/g' <<< "$o")" "$MAN_KO" || miss+="$o(man ko) "
+  LC_ALL=C bash "$GM" -h | grep -qF -- "$o" || miss+="$o(-h en) "
+  LC_ALL=ko_KR.UTF-8 bash "$GM" -h | grep -qF -- "$o" || miss+="$o(-h ko) "
+done
+[ -n "$opts" ] && [ -z "$miss" ] && ok "help: every option ($(wc -w <<< "$opts" | tr -d ' ')) is in both usages and both man pages" ||
+  no "help: every option is in both usages and both man pages" "missing: $miss / found: $opts"
+[ "$(grep -c '^\.SH ' "$MAN_EN")" = "$(grep -c '^\.SH ' "$MAN_KO")" ] && ok "help: both man pages have the same number of sections" ||
+  no "help: both man pages have the same number of sections" "$(grep -c '^\.SH ' "$MAN_EN") vs $(grep -c '^\.SH ' "$MAN_KO")"
+if command -v mandoc >/dev/null 2>&1; then
+  out=$(mandoc -T lint -W warning "$MAN_EN" "$MAN_KO" 2>&1); [ -z "$out" ] && ok "help: mandoc reads both man pages without warnings" || no "help: mandoc reads both man pages without warnings" "$out"
+fi
+# -h 의 언어: LC_ALL → LC_MESSAGES → LANG 가운데 처음 값이 있는 것
+out=$(LC_ALL=C LANG=ko_KR.UTF-8 bash "$GM" -h); rc=$?
+[ "$rc" = 0 ] && grep -q '^usage: git merged' <<< "$out" && ok "help: -h is English under LC_ALL=C (even with a Korean LANG)" || no "help: -h is English under LC_ALL=C" "$rc $out"
+out=$(LC_ALL= LC_MESSAGES= LANG=ko_KR.UTF-8 bash "$GM" -h)
+grep -q '^사용법: git merged' <<< "$out" && ok "help: -h is Korean under LANG=ko_KR.UTF-8" || no "help: -h is Korean under LANG=ko_KR.UTF-8" "$out"
+out=$(LC_ALL= LC_MESSAGES=ko_KR.UTF-8 LANG=en_US.UTF-8 bash "$GM" -h)
+grep -q '^사용법: git merged' <<< "$out" && ok "help: LC_MESSAGES comes before LANG" || no "help: LC_MESSAGES comes before LANG" "$out"
+# --help 는 로캘에 맞는 판을 man 에 파일로 넘긴다 (가짜 man 이 받은 인자를 낸다)
+mkdir -p "$T/manbin"
+printf '#!/bin/sh\n[ "$1" = -w ] && exit 1\nprintf "MAN %%s\\n" "$*"\n' > "$T/manbin/man"; chmod +x "$T/manbin/man"
+out=$(PATH=$T/manbin:$PATH LC_ALL=C bash "$GM" --help)
+[ "$out" = "MAN $ROOT/home/dot_jongwan/bin/../share/man/man1/git-merged.1" ] && ok "help: --help opens the English page" || no "help: --help opens the English page" "$out"
+out=$(PATH=$T/manbin:$PATH LC_ALL=ko_KR.UTF-8 bash "$GM" feat --help)
+[ "$out" = "MAN $ROOT/home/dot_jongwan/bin/../share/man/ko.UTF-8/man1/git-merged.1" ] && ok "help: --help after a branch opens the Korean page" || no "help: --help after a branch opens the Korean page" "$out"
+# 스크립트만 복사한 곳: man 페이지가 없으면 짧은 사용법과 알림
+mkdir -p "$T/lone"; cp "$GM" "$T/lone/git-merged"
+out=$(PATH=$T/manbin:$PATH LC_ALL=C bash "$T/lone/git-merged" --help 2>"$T/err"); rc=$?
+[ "$rc" = 0 ] && grep -q '^usage: git merged' <<< "$out" && grep -q 'manual is not installed' "$T/err" &&
+  ok "help: without the man page, --help shows the short usage and says so" || no "help: without the man page, --help shows the short usage" "$rc $out $(cat "$T/err")"
+# 실제 man 으로: 파이프로 받으면 겹쳐 쓰기(\b)가 없다. 한국어 로캘이 깔린 곳에서만
+if command -v man >/dev/null 2>&1 && command -v perl >/dev/null 2>&1 && locale -a 2>/dev/null | grep -qiE '^ko_KR\.utf-?8$'; then
+  out=$(LC_ALL=ko_KR.UTF-8 bash "$GM" --help)
+  case $out in *$'\b'*) no "help: the piped manual has no overstrikes" ;; *) ok "help: the piped manual has no overstrikes" ;; esac
+  grep -q '처음 맞는 방법이 답이다' <<< "$out" && ok "help: the Korean manual reads" || no "help: the Korean manual reads" "$(head -5 <<< "$out")"
+fi
 
 # 저장소에 아무것도 남기지 않는다 (merge-tree 의 오브젝트, 임시 파일)
 left=$(git count-objects -v | sed -n 's/^count: //p'); bash "$GM" --no-cache --all > /dev/null; now=$(git count-objects -v | sed -n 's/^count: //p')

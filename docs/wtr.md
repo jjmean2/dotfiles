@@ -420,8 +420,9 @@ porcelain: `trash<탭>경로` 와 `pruned<탭>경로` 줄. `wtr` 는 캐시를 �
 브랜치를 `refs/<네임스페이스>/<날짜>/<브랜치>` 에 보관하고 되살린다. 워크트리와 무관하게 쓴다. `refs/heads` 밖이라 브랜치
 목록에는 나오지 않지만 git 이 커밋을 지우지 않고 남긴다.
 
-`git-merged` 와 같은 꼴이다: `~/.jongwan/bin/git-shelf`, man 페이지(`git shelf --help` 가 man 페이지를 연다), `test/git-shelf/run`.
-사용법과 출력의 모양은 그 명령의 머리말(`git shelf -h`)과 man 페이지가 원본이다. 여기는 설계에서 정한 것만 적는다.
+`git-merged` 와 같은 꼴이다: `~/.jongwan/bin/git-shelf`, man 페이지 두 판(영어 `man1/git-shelf.1`, 한국어
+`ko.UTF-8/man1/git-shelf.1`), `test/git-shelf/run`. 사용법과 출력의 모양은 man 페이지와 짧은 사용법(`git shelf -h`)이
+원본이다 (2026-12-11, `wtr` 와 같은 꼴로). 여기는 설계에서 정한 것만 적는다.
 
 ```
 git shelf add [--keep] <브랜치>…                    보관하고 브랜치를 지운다. --keep 이면 보관만
