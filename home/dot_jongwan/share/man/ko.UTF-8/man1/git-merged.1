@@ -1,0 +1,219 @@
+.\" git-merged(1) 한국어판. 영어판은 ../../man1/git-merged.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/git-merged/run 이 본다).
+.\" macOS 의 man 은 LANG 이 ko_* 이면 ko_KR.UTF-8 다음으로 ko.UTF-8 디렉토리를 찾으므로 `git merged --help` 도 이 판을 연다.
+.TH GIT\-MERGED 1 "2026-12-11" "dotfiles" "Git Manual"
+.SH 이름
+git\-merged \- 브랜치의 변경이 베이스 브랜치에 모두 들어 있는지, 머지 방식에 상관없이 판정한다
+.SH 사용법
+.nf
+\fBgit merged\fR [\fB\-\-base\fR \fI<ref>\fR] [\fB\-\-explain\fR] [\fB\-\-fetch\fR] [\fB\-\-no\-cache\fR] [\fB\-\-porcelain\fR | \fB\-q\fR] [\fI<브랜치>\fR...]
+\fBgit merged\fR [\fB\-\-base\fR \fI<ref>\fR] [\fB\-\-explain\fR] [\fB\-\-fetch\fR] [\fB\-\-no\-cache\fR] [\fB\-\-porcelain\fR | \fB\-q\fR] \fB\-\-all\fR
+.fi
+.SH 설명
+\fBgit merged\fR 는 브랜치의 변경이 베이스 브랜치에 모두 들어 있는지를, 들어간 방법에 상관없이 판정한다:
+fast\-forward, merge commit, rebase, squash, 그리고 GitHub 에서 커밋이 바뀐 채 머지된 PR.
+\fBgit branch \-\-merged\fR 는 앞의 둘만 안다.
+.PP
+종료 코드와 브랜치마다 한 줄로 답하므로, 브랜치를 지워도 되는지 정하는 데 쓴다. \fBwtr\fR(1) 이 그렇게 부른다.
+.PP
+\fI<브랜치>\fR 를 주지 않으면 현재 브랜치를 본다. \fI<브랜치>\fR 는 로컬 브랜치, 원격 브랜치(\fBorigin/\fR\fI<이름>\fR),
+아무 커밋이나 된다.
+.PP
+기준은 로컬 베이스 브랜치이고, 로컬 브랜치가 업스트림(\fBorigin/main\fR 등)보다 뒤처져 있으면 업스트림이다.
+그래서 pull 하지 않아도 맞게 답한다. \fBgit merged\fR 는 읽기만 하고 브랜치를 바꾸지 않는다.
+.SH 옵션
+.TP
+\fB\-\-base\fR \fI<ref>\fR
+베이스 브랜치. 기본은 \fBorigin/HEAD\fR 가 가리키는 이름의 로컬 브랜치, 없으면 \fBmain\fR, 그다음 \fBmaster\fR.
+.TP
+\fB\-\-all\fR
+베이스를 뺀 로컬 브랜치를 모두 본다. 브랜치 이름과 함께 줄 수 없다.
+.TP
+\fB\-\-explain\fR
+다섯 방법(\fB판정 방법\fR 참고)을 모두 돌려 각각의 결과와 이유를 보인다. 저장해 둔 판정을 쓰지 않는다.
+.TP
+\fB\-\-fetch\fR
+먼저 \fBgit fetch \-\-prune origin\fR 을 하고 머지된 PR 목록을 갱신한다 (로그인한 \fBgh\fR 가 필요하다).
+이것이 없으면 \fBgit merged\fR 는 네트워크를 쓰지 않는다.
+.TP
+\fB\-\-no\-cache\fR
+캐시를 읽지도 쓰지도 않는다 (\fB환경 변수\fR 참고).
+.TP
+\fB\-\-porcelain\fR
+터미널에서도 스크립트용 탭 형식으로 낸다 (\fB출력\fR 참고). 표준 출력이 터미널이 아니면 이미 이것이 기본이다.
+.TP
+\fB\-q\fR, \fB\-\-quiet\fR
+아무것도 내지 않고 종료 코드로만 답한다.
+.TP
+\fB\-h\fR
+짧은 사용법.
+.TP
+\fB\-\-help\fR
+이 설명서를 연다. \fBgit merged \-\-help\fR 는 git 이 \fBgit help merged\fR 로 바꾼다.
+.SH 판정 방법
+이 순서로 보고, 처음 맞는 방법이 답이다.
+.TP
+\fBancestor\fR
+베이스에 없는 커밋이 브랜치에 없다 (fast\-forward, merge commit).
+.TP
+\fBrebase\fR
+브랜치의 커밋마다 같은 패치(\fBgit patch\-id\fR)의 커밋이 베이스에 있다.
+.TP
+\fBsquash\fR
+브랜치 전체(merge base 에서 브랜치 끝까지)와 같은 패치의 커밋 하나가 베이스에 있다.
+.TP
+\fBtree\fR
+베이스에 브랜치를 머지해 봐도(\fBgit merge\-tree\fR) 바뀌는 것이 없다. squash 뒤 베이스가 근처 줄을 고친 것,
+스택 PR 이 차례로 squash 된 것, 여러 PR 에 나뉘어 들어간 것을 잡는다. git 2.38 이상.
+.TP
+\fBpr\fR
+GitHub 에서 베이스 브랜치로 머지된 PR 의 head 가 브랜치 커밋이거나, 같은 이름 브랜치의 PR 의 head 가 그것을 담는다.
+다른 브랜치(스택 PR 의 부모 브랜치, release 브랜치)로 머지된 PR 은 세지 않는다. \fB\-\-fetch\fR 가 받아 둔 목록을 읽는다.
+.PP
+틀릴 때는 거의 언제나 "머지 안 됨" 쪽으로 틀린다. 예: 머지된 뒤 베이스가 같은 줄을 다시 고쳤다.
+.SH 출력
+터미널에서 브랜치 하나를 보면 한 줄을 낸다. 머지됐으면 방법을, squash 면 맞은 베이스 커밋까지 적는다:
+.PP
+.RS
+.nf
+\(OK feat/login  merged into main  (squash: the whole diff matches 558f9f1 "feat: login (#12)")
+\[u2717] spike/cache  +3 commit(s) not in main
+.fi
+.RE
+.PP
+여럿이면(\fB\-\-all\fR 은 늘) 기준을 맨 위에 한 번, 브랜치마다 한 줄(\fB\-\-all\fR 은 최근 커밋 순), 끝에 개수를 낸다:
+.PP
+.RS
+.nf
+base: main @ c68e18d
+
+  \[u2717] +3       spike/cache
+  \(OK merged   fix/typo     rebase
+  \(OK merged   feat/login   squash
+  \(OK merged   feat/ff      ancestor
+
+3 merged \(pc 1 not merged
+.fi
+.RE
+.PP
+로컬 베이스가 뒤처져 업스트림을 기준으로 삼으면 맨 윗줄에 적는다:
+\fBbase: origin/main @ 1f33691   (local main is behind)\fR.
+.PP
+\fB\-\-porcelain\fR 을 주거나 표준 출력이 터미널이 아니면 색, 맨 윗줄, 개수 없이 브랜치마다 한 줄, 탭으로 나눈 칸 다섯을 낸다.
+칸은 앞으로도 뒤에만 늘린다.
+.PP
+.RS
+.nf
+\fI<브랜치>\fR  \fBmerged\fR    \fI<방법>\fR  \fI<기준>\fR  \fI#<PR 번호>\fR
+\fI<브랜치>\fR  \fBunmerged\fR  \fB+\fR\fIN\fR      \fI<기준>\fR
+.fi
+.RE
+.PP
+\fIN\fR 은 기준에 없는 커밋 수다. 다섯째 칸은 방법이 \fBpr\fR 일 때만 차 있다.
+.PP
+\fB\-\-explain\fR 은 브랜치마다 방법별 한 줄과 결과를 낸다. 답이 정해진 뒤의 줄은 흐리게 쓴다:
+.PP
+.RS
+.nf
+feat/login @ 1bbc9d8  vs  main @ c68e18d
+  ancestor  no       2 commit(s) not in the base
+  rebase    no       2 of 2 commit(s) have no same\-patch commit, e.g. 1bbc9d8 "login 2"
+  squash    yes      the whole diff matches 558f9f1 "feat: login (#12)"
+  tree      yes      merging it into the base would change nothing
+  pr        skipped  no origin remote
+\(-> merged (squash)
+.fi
+.RE
+.PP
+\fB\-\-explain \-\-porcelain\fR 은 브랜치마다 다섯 줄과 결과 한 줄을 낸다. 방법의 결과는
+\fByes\fR, \fBno\fR, \fBn/a\fR(비교할 커밋이 없다), \fBskipped\fR(그 방법을 쓸 수 없었다) 가운데 하나다.
+\fB\-\-porcelain\fR 없이 \fB\-\-explain\fR 을 파이프로 보내면 위 모양에서 색만 뺀다.
+.PP
+.RS
+.nf
+\fI<브랜치>\fR  \fI<방법>\fR  \fI<결과>\fR  \fI<이유>\fR
+\fI<브랜치>\fR  \fBresult\fR  \fBmerged\fR|\fBunmerged\fR  \fI<방법>\fR|\fB+\fR\fIN\fR
+.fi
+.RE
+.PP
+오래 걸리는 일(인덱스 만들기, fetch, 1초 넘게 걸리는 판정)은 표준 오류의 한 줄에 덮어쓰며 보이고 끝나면 지운다.
+\fBGIT_MERGED_PROGRESS\fR 참고.
+.SH 종료 코드
+.TP
+\fB0\fR
+모든 브랜치가 머지됐다.
+.TP
+\fB1\fR
+머지 안 된 브랜치가 있다.
+.TP
+\fB2\fR
+오류: git 저장소가 아님, 그런 브랜치나 베이스가 없음, detached HEAD 에서 브랜치 없이 불렀음.
+.SH 환경 변수
+.TP
+\fBGIT_MERGED_CACHE\fR
+캐시 디렉토리. 기본 \fI$XDG_CACHE_HOME/git\-merged\fR (\fI~/.cache/git\-merged\fR).
+브랜치 커밋마다의 판정, 베이스의 patch\-id 인덱스, 머지된 PR 목록을 둔다. 60일 동안 안 쓴 것은 치운다.
+지워도 된다: 모두 다시 계산한다.
+.TP
+\fBGIT_MERGED_MAX_COMMITS\fR
+patch\-id 인덱스가 담는 베이스 커밋 수의 대략적인 상한. 기본 5000. 그보다 전에 갈라진 브랜치는 patch\-id 를 못 찾았다는
+이유로 머지 안 됨이 되지 않고, \fBtree\fR 와 \fBpr\fR 이 판정한다.
+.TP
+\fBGIT_MERGED_PROGRESS\fR
+\fB1\fR 이면 진행 상황을 늘 보이고, \fB0\fR 이면 보이지 않는다. 기본은 표준 오류가 터미널이고 \fB\-q\fR 가 없을 때 보인다.
+.TP
+\fBGIT_MERGED_PR_LIMIT\fR
+\fB\-\-fetch\fR 가 받아 두는 머지된 PR 의 수. 기본 300.
+.TP
+\fBLC_ALL\fR, \fBLC_MESSAGES\fR, \fBLANG\fR
+이 순서로 처음 값이 있는 것이 \fB\-h\fR 와 다른 인자 뒤의 \fB\-\-help\fR 의 언어를 정한다: \fBko\fR 로 시작하면 한국어,
+아니면 영어. 알림과 출력은 언제나 영어다. \fBgit merged \-\-help\fR 는 git 과 \fBman\fR 을 거치므로 \fBman\fR 의 규칙을 따른다.
+.SH 예
+현재 브랜치가 들어갔나:
+.PP
+.RS
+.nf
+git merged
+.fi
+.RE
+.PP
+왜 그렇게 답하나:
+.PP
+.RS
+.nf
+git merged \-\-explain feat/login
+.fi
+.RE
+.PP
+원격 상태를 새로 받고, 머지됐을 때만 브랜치를 지운다:
+.PP
+.RS
+.nf
+git merged \-q \-\-fetch feat/login && git branch \-D feat/login
+.fi
+.RE
+.PP
+release 브랜치를 기준으로:
+.PP
+.RS
+.nf
+git merged \-\-base release/1.2 fix/crash
+.fi
+.RE
+.PP
+머지된 로컬 브랜치의 이름:
+.PP
+.RS
+.nf
+git merged \-\-all \-\-porcelain | awk \-F'\et' '$2 == "merged" { print $1 }'
+.fi
+.RE
+.PP
+맞은 방법:
+.PP
+.RS
+.nf
+git merged \-\-explain \-\-porcelain feat/login | awk \-F'\et' '$3 == "yes" { print $2 }'
+.fi
+.RE
+.SH 함께 볼 것
+\fBgit\-shelf\fR(1), \fBwtr\fR(1), \fBgit\-branch\fR(1), \fBgit\-cherry\fR(1), \fBgit\-merge\-tree\fR(1), \fBgit\-patch\-id\fR(1)

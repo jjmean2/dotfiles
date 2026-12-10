@@ -1,159 +1,231 @@
 .\" git-merged(1). 명령은 ~/.jongwan/bin/git-merged, 이 파일은 ~/.jongwan/share/man/man1/ 에 놓인다.
-.\" man 은 PATH 의 X/bin 마다 X/share/man 을 찾으므로 MANPATH 설정 없이 `git merged --help` 가 이 페이지를 연다
-.\" (git 은 --help 를 명령에 넘기지 않고 `git help merged` 로 바꾼다).
-.\" 옵션을 바꾸면 명령의 머리말(-h 가 출력한다)과 여기를 같이 고친다. test/git-merged/run 이 옵션이 모두 적혀 있는지 본다.
-.TH GIT\-MERGED 1 "2026-11-30" "dotfiles" "Git Manual"
+.\" 한국어판은 ../ko.UTF-8/man1/git-merged.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/git-merged/run 이 본다).
+.\" `git merged --help`·`git help merged` 는 git 이 `man git-merged` 를 부르고, 판은 man 이 고른다 (macOS: LANG, 없으면 LC_CTYPE).
+.\" 다른 인자 뒤의 --help 와 `git-merged --help` 는 명령이 로캘에 맞는 판을 골라 man 에 넘긴다.
+.\" 옵션을 바꾸면 명령의 짧은 사용법(usage_en · usage_ko)과 두 판을 같이 고친다.
+.TH GIT\-MERGED 1 "2026-12-11" "dotfiles" "Git Manual"
 .SH NAME
-git\-merged \- 브랜치의 변경이 베이스 브랜치에 모두 들어 있는지 판정한다
+git\-merged \- tell whether a branch's changes are all in the base branch, however it was merged
 .SH SYNOPSIS
-.B git merged
-[\fB\-\-base\fR \fI<ref>\fR]
-[\fB\-\-all\fR]
-[\fB\-\-explain\fR]
-[\fB\-\-no\-cache\fR]
-[\fB\-\-fetch\fR]
-[\fB\-\-porcelain\fR]
-[\fB\-q\fR]
-[\fI<브랜치>\fR...]
+.nf
+\fBgit merged\fR [\fB\-\-base\fR \fI<ref>\fR] [\fB\-\-explain\fR] [\fB\-\-fetch\fR] [\fB\-\-no\-cache\fR] [\fB\-\-porcelain\fR | \fB\-q\fR] [\fI<branch>\fR...]
+\fBgit merged\fR [\fB\-\-base\fR \fI<ref>\fR] [\fB\-\-explain\fR] [\fB\-\-fetch\fR] [\fB\-\-no\-cache\fR] [\fB\-\-porcelain\fR | \fB\-q\fR] \fB\-\-all\fR
+.fi
 .SH DESCRIPTION
-브랜치의 변경이 베이스 브랜치에 모두 들어 있는지를 머지 방식(fast\-forward, merge commit, rebase, squash, GitHub PR)에
-상관없이 판정한다.
+\fBgit merged\fR tells whether all the changes of a branch are already in the base branch,
+whichever way they got there: fast\-forward, merge commit, rebase, squash, or a GitHub pull request
+whose commits were changed on GitHub. \fBgit branch \-\-merged\fR only sees the first two.
 .PP
-브랜치를 주지 않으면 현재 브랜치를 본다. \fBorigin/\fR\fI<이름>\fR 같은 원격 브랜치도 된다.
+It answers with its exit status and one line per branch, so it can decide whether a branch may be
+deleted: \fBwtr\fR(1) calls it for that.
 .PP
-기준은 로컬 베이스 브랜치다. 로컬 베이스가 업스트림(\fBorigin/main\fR 등)보다 뒤처져 있으면 업스트림으로 판정한다.
-그래서 pull 하지 않아도 맞는다.
+With no \fI<branch>\fR, the current branch is checked. A \fI<branch>\fR may be a local branch,
+a remote branch (\fBorigin/\fR\fI<name>\fR) or any commit.
+.PP
+The comparison is made against the local base branch, or against its upstream (\fBorigin/main\fR and so on)
+when the local branch is behind it, so the answer is right without a pull.
+\fBgit merged\fR only reads; it never changes branches.
 .SH OPTIONS
 .TP
 \fB\-\-base\fR \fI<ref>\fR
-베이스 브랜치. 기본은 origin/HEAD 가 가리키는 이름의 로컬 브랜치, 없으면 main, 그다음 master.
+The base branch. The default is the local branch that \fBorigin/HEAD\fR names, else \fBmain\fR, else \fBmaster\fR.
 .TP
 \fB\-\-all\fR
-로컬 브랜치 전부 (베이스 자신은 뺀다).
+Check every local branch except the base. Takes no branch names.
 .TP
 \fB\-\-explain\fR
-다섯 방법을 모두 돌려 각각의 결과와 이유를 보여 준다. 판정 캐시를 쓰지 않는다 (베이스 쪽 patch\-id 인덱스는 쓴다).
-.TP
-\fB\-\-no\-cache\fR
-캐시를 읽지도 쓰지도 않는다.
+Try all five methods (see \fBMETHODS\fR) and show each result and why. Does not use the cached answers.
 .TP
 \fB\-\-fetch\fR
-판정 전에 \fBgit fetch \-\-prune origin\fR 을 하고 머지된 PR 목록을 갱신한다 (\fBgh\fR 필요).
+First run \fBgit fetch \-\-prune origin\fR and refresh the list of merged pull requests (needs \fBgh\fR, logged in).
+Without it \fBgit merged\fR never uses the network.
+.TP
+\fB\-\-no\-cache\fR
+Neither read nor write the cache (see \fBENVIRONMENT\fR).
 .TP
 \fB\-\-porcelain\fR
-스크립트가 읽기 위한 탭 형식으로 낸다 (아래 OUTPUT). 터미널이 아닐 때의 기본과 같고, 터미널에서도 그렇게 하게 한다.
-\fB\-\-explain\fR 과 함께 쓰면 방법마다 한 줄로 낸다.
+Print the tab\-separated format for scripts (see \fBOUTPUT\fR), in a terminal too.
+This is already the default when standard output is not a terminal.
 .TP
 \fB\-q\fR, \fB\-\-quiet\fR
-출력 없이 종료 코드만 낸다.
+Print nothing; answer with the exit status only.
 .TP
 \fB\-h\fR
-짧은 도움말.
-.SH OUTPUT
-터미널에서 브랜치 하나를 보면 한 줄을 낸다. 방법은 설명까지, squash 는 맞은 베이스 커밋까지 적는다:
-.PP
-.nf
-.RS
-✓ feat  merged into main  (squash: the whole diff matches 1a2b3c4 "feat (#12)")
-✗ feat  +3 commit(s) not in main
-.RE
-.fi
-.PP
-여럿(\fB\-\-all\fR 포함)이면 기준을 머리줄에 한 번 쓰고, 상태와 이름을 칸에 맞춰 쓰고, 끝에 개수를 붙인다:
-.PP
-.nf
-.RS
-base: origin/main @ 1f33691   (local main is behind)
-
-  ✓ merged   feat\-a    ancestor
-  ✓ merged   feat\-b    pr #228
-  ✗ +4       feat\-c
-
-2 merged · 1 not merged
-.RE
-.fi
-.PP
-\fB\-\-porcelain\fR 을 주거나 터미널이 아니면(파이프, 스크립트) 색·머리줄·개수 없이 브랜치마다 한 줄, 탭으로 나눈 칸
-다섯을 낸다. 칸은 앞으로도 뒤에만 늘린다:
-.PP
-.nf
-.RS
-\fI<브랜치>\fR  merged    \fI<방법>\fR  \fI<기준>\fR  \fI<#PR 번호>\fR
-\fI<브랜치>\fR  unmerged  +\fI<N>\fR    \fI<기준>\fR
-.RE
-.fi
-.PP
-\fIN\fR 은 기준에 없는 커밋 수다. 다섯째 칸은 방법이 \fBpr\fR 일 때만 차 있다.
-.PP
-\fB\-\-explain \-\-porcelain\fR 은 브랜치마다 방법 다섯 줄과 결과 한 줄을 낸다. 결과는 yes, no, n/a(고유 커밋이 없어 비교할
-것이 없다), skipped(그 방법을 쓸 수 없다) 가운데 하나다:
-.PP
-.nf
-.RS
-\fI<브랜치>\fR  \fI<방법>\fR  \fI<결과>\fR  \fI<이유>\fR
-\fI<브랜치>\fR  result  merged|unmerged  \fI<방법>\fR|+\fI<N>\fR
-.RE
-.fi
-.PP
-\fB\-\-porcelain\fR 없이 \fB\-\-explain\fR 을 파이프로 보내면 사람이 읽는 모양에서 색만 뺀다.
+Print a short usage.
+.TP
+\fB\-\-help\fR
+Open this manual. \fBgit merged \-\-help\fR is turned by git into \fBgit help merged\fR.
 .SH METHODS
-위에서부터 보고, 처음 맞는 방법이 답이다.
+The methods are tried in this order, and the first that matches is the answer.
 .TP
-.B ancestor
-고유 커밋이 없다 (fast\-forward, merge commit).
+\fBancestor\fR
+The branch has no commit that the base lacks (fast\-forward, merge commit).
 .TP
-.B rebase
-고유 커밋마다 같은 패치(patch\-id)의 커밋이 베이스에 있다.
+\fBrebase\fR
+For every commit of the branch, the base has a commit with the same patch (\fBgit patch\-id\fR).
 .TP
-.B squash
-merge\-base 와 브랜치 끝의 diff 전체와 같은 패치의 커밋 하나가 베이스에 있다.
+\fBsquash\fR
+The base has one commit with the same patch as the whole branch (from the merge base to the branch tip).
 .TP
-.B tree
-베이스에 브랜치를 머지해 봐도(\fBgit merge\-tree\fR) 트리가 그대로다. squash 뒤 베이스가 근처 줄을 고친 것, 스택 PR 이
-차례로 squash 된 것을 잡는다. git 2.38 이상.
+\fBtree\fR
+Merging the branch into the base (\fBgit merge\-tree\fR) would change nothing. This catches a squash after which
+the base changed nearby lines, stacked pull requests squashed one after another, and changes that went in
+through several pull requests. Needs git 2.38 or later.
 .TP
-.B pr
-베이스 브랜치로 머지된 GitHub PR 의 head 커밋이 브랜치 커밋과 같거나 그것을 담는다. 다른 브랜치로 머지된 PR 은 세지
-않는다. 받아 둔 PR 목록을 읽기만 한다: 네트워크는 \fB\-\-fetch\fR 때만 쓴다.
+\fBpr\fR
+A pull request merged into the base branch on GitHub has the branch's commit as its head, or a pull request
+from a branch of the same name has a head that contains it. Pull requests merged into other branches
+(the parent of a stacked pull request, a release branch) do not count. Reads the list kept by \fB\-\-fetch\fR.
 .PP
-틀릴 때는 대부분 머지 안 됨 쪽으로 틀린다 (예: 머지된 뒤 베이스가 같은 줄을 다시 고쳤다).
+When it is wrong, it is nearly always wrong towards "not merged": for example when the base changed the same
+lines again after the merge.
+.SH OUTPUT
+For one branch in a terminal, one line. A merged branch shows how; a squash shows the base commit it matched:
+.PP
+.RS
+.nf
+\(OK feat/login  merged into main  (squash: the whole diff matches 558f9f1 "feat: login (#12)")
+\[u2717] spike/cache  +3 commit(s) not in main
+.fi
+.RE
+.PP
+For several branches (always for \fB\-\-all\fR), the base once at the top, a line per branch
+(\fB\-\-all\fR: most recent commit first), and the counts:
+.PP
+.RS
+.nf
+base: main @ c68e18d
+
+  \[u2717] +3       spike/cache
+  \(OK merged   fix/typo     rebase
+  \(OK merged   feat/login   squash
+  \(OK merged   feat/ff      ancestor
+
+3 merged \(pc 1 not merged
+.fi
+.RE
+.PP
+When the base is the upstream because the local base is behind, the top line says so:
+\fBbase: origin/main @ 1f33691   (local main is behind)\fR.
+.PP
+With \fB\-\-porcelain\fR, or when standard output is not a terminal, there is no colour, top line or count:
+one line per branch with five tab\-separated fields. Fields are only ever added at the end.
+.PP
+.RS
+.nf
+\fI<branch>\fR  \fBmerged\fR    \fI<method>\fR  \fI<base>\fR  \fI#<PR number>\fR
+\fI<branch>\fR  \fBunmerged\fR  \fB+\fR\fIN\fR      \fI<base>\fR
+.fi
+.RE
+.PP
+\fIN\fR is the number of commits the base lacks. The fifth field is set only when the method is \fBpr\fR.
+.PP
+\fB\-\-explain\fR shows, for each branch, a line per method and the result. Lines after the answer are dimmed:
+.PP
+.RS
+.nf
+feat/login @ 1bbc9d8  vs  main @ c68e18d
+  ancestor  no       2 commit(s) not in the base
+  rebase    no       2 of 2 commit(s) have no same\-patch commit, e.g. 1bbc9d8 "login 2"
+  squash    yes      the whole diff matches 558f9f1 "feat: login (#12)"
+  tree      yes      merging it into the base would change nothing
+  pr        skipped  no origin remote
+\(-> merged (squash)
+.fi
+.RE
+.PP
+\fB\-\-explain \-\-porcelain\fR gives five lines per branch and a result line. A method's result is
+\fByes\fR, \fBno\fR, \fBn/a\fR (no commits to compare) or \fBskipped\fR (the method could not be used).
+Without \fB\-\-porcelain\fR, \fB\-\-explain\fR into a pipe keeps the shape above without colour.
+.PP
+.RS
+.nf
+\fI<branch>\fR  \fI<method>\fR  \fI<result>\fR  \fI<why>\fR
+\fI<branch>\fR  \fBresult\fR  \fBmerged\fR|\fBunmerged\fR  \fI<method>\fR|\fB+\fR\fIN\fR
+.fi
+.RE
+.PP
+Work that takes a while (building the index, fetching, a check that runs past a second) is shown on one line of
+standard error, overwritten and cleared when done. See \fBGIT_MERGED_PROGRESS\fR.
 .SH EXIT STATUS
 .TP
-.B 0
-모두 머지됐다.
+\fB0\fR
+Every branch is merged.
 .TP
-.B 1
-머지 안 된 브랜치가 있다.
+\fB1\fR
+Some branch is not merged.
 .TP
-.B 2
-오류 (저장소가 아니다, 없는 브랜치, detached HEAD 에서 브랜치 없이 불렀다).
+\fB2\fR
+An error: not a git repository, no such branch or base, or a detached HEAD with no branch given.
 .SH ENVIRONMENT
 .TP
-.B GIT_MERGED_CACHE
-캐시 디렉토리. 기본 \fI$XDG_CACHE_HOME/git\-merged\fR (\fI~/.cache/git\-merged\fR). 지워도 다시 계산된다.
+\fBGIT_MERGED_CACHE\fR
+The cache directory. The default is \fI$XDG_CACHE_HOME/git\-merged\fR (\fI~/.cache/git\-merged\fR).
+It keeps the answers per branch commit, an index of the base's patch IDs, and the list of merged pull requests.
+Entries unused for 60 days are removed. Deleting it is safe; everything is computed again.
 .TP
-.B GIT_MERGED_MAX_COMMITS
-베이스 쪽 patch\-id 인덱스가 담는 커밋 수의 상한 (대략). 기본 5000. 그보다 전에 갈라진 브랜치는
-rebase·squash 로 못 찾아도 아니라고 하지 않고 tree·pr 로 판정한다.
+\fBGIT_MERGED_MAX_COMMITS\fR
+About how many base commits the patch\-ID index holds. The default is 5000. A branch that forked earlier than that
+is not called unmerged for want of a patch ID; \fBtree\fR and \fBpr\fR still decide it.
 .TP
-.B GIT_MERGED_PROGRESS
-진행 상황(인덱스 만들기, fetch, 1초 넘게 걸리는 판정)을 stderr 한 줄에 덮어쓰며 보여 준다. 기본은 stderr 가
-터미널이고 \fB\-q\fR 가 아닐 때만. 1 이면 늘 보이고 0 이면 안 보인다.
+\fBGIT_MERGED_PROGRESS\fR
+\fB1\fR always shows progress, \fB0\fR never does. By default it is shown when standard error is a terminal
+and \fB\-q\fR is not given.
 .TP
-.B GIT_MERGED_PR_LIMIT
-받아 둘 머지된 PR 의 수. 기본 300.
+\fBGIT_MERGED_PR_LIMIT\fR
+How many merged pull requests \fB\-\-fetch\fR keeps. The default is 300.
+.TP
+\fBLC_ALL\fR, \fBLC_MESSAGES\fR, \fBLANG\fR
+The first of these that is set chooses the language of \fB\-h\fR and of \fB\-\-help\fR after other arguments:
+Korean when it starts with \fBko\fR, English otherwise. Messages and output are always in English.
+\fBgit merged \-\-help\fR goes through git and \fBman\fR, which choose by \fBman\fR's own rule.
 .SH EXAMPLES
+Is the current branch in?
+.PP
+.RS
 .nf
-git merged feat
-git merged \-\-explain feat
-git merged \-\-fetch feat
-git merged \-q feat && git branch \-D feat
-git merged \-\-base release/1.2 feat
-git merged \-\-all \-\-porcelain | awk \-F'\et' '$2 == "merged" { print $1 }'
-git merged \-\-explain \-\-porcelain feat | awk \-F'\et' '$3 == "yes" { print $2 }'
+git merged
 .fi
+.RE
+.PP
+Why does it say so?
+.PP
+.RS
+.nf
+git merged \-\-explain feat/login
+.fi
+.RE
+.PP
+Delete a branch only when it is merged, with fresh remote state:
+.PP
+.RS
+.nf
+git merged \-q \-\-fetch feat/login && git branch \-D feat/login
+.fi
+.RE
+.PP
+Against a release branch:
+.PP
+.RS
+.nf
+git merged \-\-base release/1.2 fix/crash
+.fi
+.RE
+.PP
+Names of every merged local branch:
+.PP
+.RS
+.nf
+git merged \-\-all \-\-porcelain | awk \-F'\et' '$2 == "merged" { print $1 }'
+.fi
+.RE
+.PP
+Which methods matched:
+.PP
+.RS
+.nf
+git merged \-\-explain \-\-porcelain feat/login | awk \-F'\et' '$3 == "yes" { print $2 }'
+.fi
+.RE
 .SH SEE ALSO
-.BR git\-branch (1),
-.BR git\-cherry (1),
-.BR git\-merge\-tree (1),
-.BR git\-patch\-id (1)
+\fBgit\-shelf\fR(1), \fBwtr\fR(1), \fBgit\-branch\fR(1), \fBgit\-cherry\fR(1), \fBgit\-merge\-tree\fR(1), \fBgit\-patch\-id\fR(1)
