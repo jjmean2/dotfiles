@@ -52,13 +52,14 @@ end
 --              LazyVim 의 <leader>e 는 <leader>fe 를 remap 으로 부르는 매핑이라, <leader>fe 를 바꾸면 같이
 --              바뀌어 버린다. 그래서 토글을 직접 매핑한다.
 --   <leader>E  (전역) explorer 토글 (cwd). LazyVim 기본 <leader>fE 의 동작이다.
---   <leader>fe (전역) explorer 로 "가기" (root dir). 닫혀 있으면 열고, 열려 있으면 현재 파일을 트리에서 찾아
---              그 위로 포커스를 옮긴다.
---   <leader>fE (전역) 같은 "가기" 를 cwd 기준으로.
---              이미 열려 있으면 기준 디렉터리와 상관없이 그 explorer 로 간다.
---   <leader>fv (전역) 현재 파일을 explorer 에서 보여 준다 (Snacks.explorer.reveal). 파일이 explorer cwd 밖이면
---              cwd 를 둘의 공통 조상으로 올린다. 닫혀 있으면 nvim cwd 로 열고 같은 일을 한다.
---              이미 열려 있으면 포커스는 편집 창에 남는다 (<leader>fe·fE 는 explorer 로 옮긴다).
+--   <leader>fe (전역) explorer 로 "가기" (root dir). 셋은 기준 디렉터리만 다르고 나머지는 같다:
+--              닫혀 있으면 그 디렉터리로 열고, 열려 있으면 explorer cwd 를 그 디렉터리로 바꾼다. 현재 파일이
+--              그 아래에 있으면 트리에서 찾아 보여 주고, 포커스는 explorer 목록으로 옮긴다.
+--              파일이 그 디렉터리 밖이면 cwd 를 넓히지 않고 포커스만 옮긴다.
+--   <leader>fE (전역) 같은 "가기" 를 nvim cwd 기준으로.
+--   <leader>fv (전역) 같은 "가기" 를 현재 파일의 디렉터리 기준으로. 프로젝트 밖 파일(~/.config, help 등)
+--              주변을 볼 때 쓴다. 파일이 아닌 버퍼(터미널, explorer 자신)에서는 기준이 없으니, 열려 있으면
+--              cwd 는 그대로 두고, 닫혀 있으면 nvim cwd 로 연다.
 --              <leader>fr 은 LazyVim 의 Recent 라 v(iew) 를 쓴다.
 --   l          (explorer 목록) 열되 포커스는 explorer 에 남긴다. snacks 기본은 열고 편집 창으로 간다.
 --   o          (explorer 목록) 열고 편집 창으로 간다 (snacks 기본 l).
@@ -66,20 +67,36 @@ end
 --   <C-r>      (explorer 목록) Finder 에서 그 파일을 선택해 보여 준다. snacks 의 <c-r> 은 git·projects 피커와
 --              입력창 insert 모드(<c-r>% 등)에만 있어서 explorer 목록에서는 겹치지 않는다.
 
--- 편집 창에서 explorer 로 포커스를 옮기고 현재 파일을 트리에서 보여 준다.
----@param cwd? string 새로 열 때의 기준 디렉터리. nil 이면 nvim 의 cwd.
-local function focus_explorer(cwd)
+-- 현재 버퍼가 파일이면 그 절대 경로. 터미널·explorer 등 파일이 아닌 버퍼면 nil.
+local function current_file()
+  local buf = vim.api.nvim_get_current_buf()
+  local name = vim.api.nvim_buf_get_name(buf)
+  if vim.bo[buf].buftype ~= "" or name == "" then
+    return nil
+  end
+  return vim.fs.normalize(name)
+end
+
+-- <leader>fe·fE·fv: explorer 를 cwd 기준으로 열거나 그 cwd 로 옮기고, 현재 파일을 보여 주고, 목록으로 포커스.
+---@param cwd? string 기준 디렉터리. nil 이면 열려 있을 땐 explorer cwd 를 그대로, 닫혀 있을 땐 nvim cwd.
+local function goto_explorer(cwd)
+  cwd = cwd and vim.fs.normalize(cwd)
   local explorer = Snacks.picker.get({ source = "explorer" })[1]
   if not explorer then
     -- 새로 열 때는 follow_file 이 현재 파일 위치를 펼쳐 주고, 포커스도 목록에 간다.
     Snacks.explorer({ cwd = cwd })
     return
   end
-  -- explorer 안이나 터미널처럼 파일이 아닌 버퍼에서 부르면 보여 줄 파일이 없으니 포커스만 옮긴다.
-  local buf = vim.api.nvim_get_current_buf()
-  if vim.bo[buf].buftype == "" and vim.api.nvim_buf_get_name(buf) ~= "" then
-    Snacks.explorer.reveal({ buf = buf })
+  if cwd and explorer:cwd() ~= cwd then
+    explorer:set_cwd(cwd)
   end
+  local file = current_file()
+  local Tree = require("snacks.explorer.tree")
+  if file and not Tree:in_cwd(explorer:cwd(), file) then
+    file = nil
+  end
+  -- target 이 있으면 update 가 그 위 디렉터리들을 펼치고 커서를 옮긴다. 없어도 cwd 를 바꿨으면 다시 그려야 한다.
+  require("snacks.explorer.actions").update(explorer, { target = file, refresh = true })
   explorer:focus("list")
 end
 
@@ -214,9 +231,9 @@ return {
     -- stylua: ignore start
     { "<leader>e", function() Snacks.explorer({ cwd = LazyVim.root() }) end, desc = "Explorer Snacks (root dir)" },
     { "<leader>E", function() Snacks.explorer() end, desc = "Explorer Snacks (cwd)" },
-    { "<leader>fe", function() focus_explorer(LazyVim.root()) end, desc = "Focus Explorer (root dir)" },
-    { "<leader>fE", function() focus_explorer() end, desc = "Focus Explorer (cwd)" },
-    { "<leader>fv", function() Snacks.explorer.reveal() end, desc = "Reveal File in Explorer" },
+    { "<leader>fe", function() goto_explorer(LazyVim.root()) end, desc = "Focus Explorer (root dir)" },
+    { "<leader>fE", function() goto_explorer(vim.fn.getcwd()) end, desc = "Focus Explorer (cwd)" },
+    { "<leader>fv", function() local f = current_file(); goto_explorer(f and vim.fs.dirname(f)) end, desc = "Focus Explorer (file dir)" },
     -- stylua: ignore end
     { "<leader>sF", pick_filetype, desc = "Filetype (set for buffer)" },
   },
