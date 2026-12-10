@@ -218,6 +218,16 @@ c search --db "$DB" --porcelain -l -r a
 o2=$(printf '%s\n' "$OUT" | cut -f1 | awk '{a[NR]=$0} END {for (i = NR; i > 0; i--) print a[i]}' | tr '\n' ' ')
 if [ "$(printf '%s\n' "$o1" | cut -d' ' -f1)" = "$sid" ] && [ "$o1" = "$o2" ]; then ok "search -l: 최근에 맞은 세션부터, -r 은 거꾸로"
 else no "-l 순서" "$o1 / $o2"; fi
+c search --db "$DB" --porcelain --sort rank rsync
+if [ "$(printf '%s\n' "$OUT" | cut -f2 | tr '\n' ' ')" = "0 5 3 " ]; then ok "search --sort rank: 사용자 말 > 답 > 도구 입력"
+else no "--sort rank" "$OUT"; fi
+c search --db "$DB" --porcelain --sort rank -r rsync
+if [ "$(printf '%s\n' "$OUT" | cut -f2 | tr '\n' ' ')" = "3 5 0 " ]; then ok "search --sort rank -r: 거꾸로"; else no "rank -r" "$OUT"; fi
+c search --db "$DB" --porcelain --sort rank --fts 'rsync OR 아카이브'
+if [ $RC = 0 ] && [ "$(lines)" = 3 ] && [ "$(printf '%s\n' "$OUT" | head -1 | cut -f2)" = 5 ]; then ok "search --sort rank --fts: bm25 로 (두 항이 모두 맞은 답이 앞)"
+else no "rank --fts" "$OUT$ERR"; fi
+c search --db "$DB" --porcelain --sort rank -n 1 rsync
+if [ "$(lines)" = 1 ] && [ "$(printf '%s\n' "$OUT" | cut -f2)" = 0 ]; then ok "search --sort rank -n: 점수로 세운 뒤 자른다"; else no "rank -n" "$OUT"; fi
 c search --db "$DB" --sort bogus a
 if [ $RC = 2 ]; then ok "search --sort 는 정한 값만"; else no "--sort bogus rc=$RC"; fi
 c search --db "$DB"
@@ -924,6 +934,40 @@ c ls --db "$CB" --gone --porcelain
 if [ "$(lines)" = 1 ] && has 22222222; then ok "Cursor CLI: 원본에서 사라진 대화는 보관소에서 표시만 한다"; else no "cli gone" "$OUT"; fi
 c ls --porcelain --cursor-cli "$T/cc2"
 if [ "$(lines)" = 1 ] && ! has 22222222 && has 11111111; then ok "Cursor CLI: 캐시는 사라진 대화를 지운다"; else no "cli cache gone" "$OUT"; fi
+
+# --- search --sort rank: 지금 있는 곳에 가까운 세션 -----------------------------------------
+# 저장소 하나와 그 워크트리 하나, 저장소 밖 디렉터리 하나. 같은 말을 한 세션을 하나씩 두고, 밖의 것을 가장 최근에 둔다
+NR=$T/near; mkdir -p "$NR/else" "$NR/cl"
+git init -q "$NR/repo" && git -C "$NR/repo" -c user.name=t -c user.email=t@t commit -q --allow-empty -m init \
+  && git -C "$NR/repo" worktree add -q "$NR/wt" 2>/dev/null
+mkdir -p "$NR/repo/sub"
+python3 - "$NR" <<'PY'
+import json, os, sys
+nr = os.path.realpath(sys.argv[1])
+for i, (name, cwd, n) in enumerate([("here", nr + "/repo/sub", 1), ("wt", nr + "/wt", 1), ("else", nr + "/else", 1),
+                                     ("many", nr + "/else", 3)]):
+    d = os.path.join(nr, "cl", cwd.replace("/", "-"))
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, "%s-0000.jsonl" % name), "w") as f:
+        for k in range(n):
+            f.write(json.dumps({"type": "user", "cwd": cwd, "sessionId": "%s-0000" % name,
+                                "timestamp": "2026-11-1%dT10:00:0%dZ" % (i, k),
+                                "message": {"role": "user", "content": "nearword 질문 %d" % k}}) + "\n")
+PY
+c import --db "$NR/n.db" --claude "$NR/cl" -q
+# 결과의 세션 번호를 세션 id 의 이름 부분(here, wt, ...)으로 바꿔 순서대로 늘어놓는다
+order() { printf '%s\n' "$OUT" | cut -f1 | while read -r n; do python3 "$C" ls --db "$NR/n.db" --porcelain | awk -F'\t' -v n="$n" '$1 == n { print substr($3, 1, index($3, "-") - 1) }'; done | tr '\n' ' '; }
+OUT=$(cd "$NR/repo" && python3 "$C" search --db "$NR/n.db" --porcelain --sort rank --exclude many nearword)
+o1=$(order)
+OUT=$(cd "$NR/wt" && python3 "$C" search --db "$NR/n.db" --porcelain --sort rank --exclude many nearword)
+o2=$(order)
+OUT=$(cd "$NR/repo" && python3 "$C" search --db "$NR/n.db" --porcelain --exclude many nearword)
+o3=$(order)
+if [ "$o1" = "here wt else " ] && [ "$o2" = "wt here else " ] && [ "$o3" = "else wt here " ]
+then ok "search --sort rank: 지금 워크트리 > 같은 저장소의 다른 워크트리 > 밖 (time 은 최근 것부터)"
+else no "rank 가까움" "$o1 / $o2 / $o3"; fi
+OUT=$(cd "$NR/repo" && python3 "$C" search --db "$NR/n.db" --porcelain -l --sort rank nearword)
+if [ "$(order)" = "many here wt else " ]; then ok "search -l --sort rank: 맞은 메시지 점수의 합"; else no "-l rank" "$OUT"; fi
 
 # --- 사용법과 man 페이지 -------------------------------------------------------------
 # build_parser 의 긴 옵션과 짧은 옵션이 짧은 사용법 두 벌과 man 페이지 두 벌에 모두 있는가

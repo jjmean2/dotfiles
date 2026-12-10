@@ -311,14 +311,23 @@ Pass the words to SQLite's full\-text search as one FTS5 query, so that \fBOR\fR
 and \fBprefix*\fR work. With the default trigram tokenizer each term needs at least three characters.
 The highlighting follows the query: SQLite marks what matched, so operators and \fBNOT\fR terms are not colored.
 .TP
-\fB\-\-sort\fR \fBtime\fR|\fBsession\fR
+\fB\-\-sort\fR \fBtime\fR|\fBsession\fR|\fBrank\fR
 The order of the results, which also decides which ones \fB\-n\fR keeps.
 \fBtime\fR (default): newest message first; with \fB\-l\fR, the session with the latest match first.
 \fBsession\fR: newest session first (by when it started), each session's matches in the order of the
 conversation, so a session reads from top to bottom.
+\fBrank\fR: best match first, the newest first among equals; with \fB\-l\fR, the session whose matches add up
+to the most. A message scores by how well it matches, times its kind, times how near its project is.
+How well: with \fB\-\-fts\fR, SQLite's \fBbm25\fR(); otherwise each word counts like BM25 (more occurrences
+add less and less; long messages count less), short words included.
+Kind: what the user typed 1.5, the agent's answer 1.2, thinking 0.8, tool input 0.7, tool output 0.5, notes 0.3.
+Nearness: a project in the git worktree of the current directory 1.5, in another worktree of the same
+repository 1.25 (outside a repository: under the current directory 1.5).
+\fBrank\fR reads every match, so a word that matches a great deal is slower.
 .TP
 \fB\-r\fR, \fB\-\-reverse\fR
-Oldest first. Within a session \fB\-\-sort session\fR keeps the order of the conversation.
+Oldest first (with \fBrank\fR, worst match first). Within a session \fB\-\-sort session\fR keeps the order of
+the conversation.
 .TP
 \fB\-n\fR, \fB\-\-limit\fR \fIcount\fR
 Show at most \fIcount\fR results (default 50; 0 for all), the first ones in the order above.
