@@ -200,6 +200,26 @@ c search --db "$DB" --color always rsync
 if has $'\033[1;31mrsync'; then ok "찾은 낱말을 칠한다"; else no "강조" "$OUT"; fi
 c search --db "$DB" -n 1 --porcelain rsync
 if [ "$(printf '%s\n' "$OUT" | wc -l | tr -d ' ')" = 1 ]; then ok "search -n"; else no "search -n" "$OUT"; fi
+c search --db "$DB" --porcelain rsync
+t=$(printf '%s\n' "$OUT" | cut -f2 | tr '\n' ' ')
+c search --db "$DB" --porcelain -r rsync
+if [ "$t" = "5 3 0 " ] && [ "$(printf '%s\n' "$OUT" | cut -f2 | tr '\n' ' ')" = "0 3 5 " ]; then ok "search: 최근 것부터, -r 은 오래된 것부터"
+else no "search -r" "$t / $OUT"; fi
+c search --db "$DB" --porcelain --sort session -n 2 a
+if [ "$(printf '%s\n' "$OUT" | cut -f2 | tr '\n' ' ')" = "0 1 " ] && [ -z "$(printf '%s\n' "$OUT" | cut -f1 | sort -u | sed 1d)" ]
+then ok "search --sort session: 최근 세션부터, 세션 안은 대화 순"; else no "--sort session" "$OUT"; fi
+sid=$(printf '%s\n' "$OUT" | head -1 | cut -f1)
+c search --db "$DB" --porcelain --sort session -r a
+if [ "$(printf '%s\n' "$OUT" | tail -1 | cut -f1)" = "$sid" ] && [ "$(printf '%s\n' "$OUT" | tail -2 | cut -f2 | tr '\n' ' ')" = "0 1 " ]
+then ok "search --sort session -r: 오래된 세션부터, 세션 안은 그대로 대화 순"; else no "--sort session -r" "$OUT"; fi
+c search --db "$DB" --porcelain -l a
+o1=$(printf '%s\n' "$OUT" | cut -f1 | tr '\n' ' ')
+c search --db "$DB" --porcelain -l -r a
+o2=$(printf '%s\n' "$OUT" | cut -f1 | awk '{a[NR]=$0} END {for (i = NR; i > 0; i--) print a[i]}' | tr '\n' ' ')
+if [ "$(printf '%s\n' "$o1" | cut -d' ' -f1)" = "$sid" ] && [ "$o1" = "$o2" ]; then ok "search -l: 최근에 맞은 세션부터, -r 은 거꾸로"
+else no "-l 순서" "$o1 / $o2"; fi
+c search --db "$DB" --sort bogus a
+if [ $RC = 2 ]; then ok "search --sort 는 정한 값만"; else no "--sort bogus rc=$RC"; fi
 c search --db "$DB"
 if [ $RC = 2 ]; then ok "낱말 없는 search 는 종료 코드 2"; else no "빈 search rc=$RC"; fi
 

@@ -1586,7 +1586,7 @@ def cmd_search(a):
     lim = a.limit if a.limit > 0 else -1
     if a.sessions:
         sql = ("SELECT s.*, COUNT(*) AS hits, MIN(m.seq) AS first_seq FROM messages m JOIN sessions s ON s.id = m.session_id "
-               "WHERE %s GROUP BY s.id ORDER BY s.started_at DESC LIMIT ?" % " AND ".join(allw))
+               "WHERE %s GROUP BY s.id ORDER BY %s LIMIT ?" % (" AND ".join(allw), search_order(a, True)))
         try:
             rows = db.con.execute(sql, args + [lim]).fetchall()
         except sqlite3.OperationalError as e:
@@ -1598,8 +1598,7 @@ def cmd_search(a):
                 print("%s  %s" % (ls_line(r, st), st.yellow("(%d)" % r["hits"])))
         return 0 if rows else 1
     sql = ("SELECT m.*, s.agent, s.project_path, s.title, s.started_at AS s_started FROM messages m "
-           "JOIN sessions s ON s.id = m.session_id WHERE %s ORDER BY COALESCE(m.ts, s.started_at) DESC, m.seq LIMIT ?"
-           % " AND ".join(allw))
+           "JOIN sessions s ON s.id = m.session_id WHERE %s ORDER BY %s LIMIT ?" % (" AND ".join(allw), search_order(a, False)))
     try:
         rows = db.con.execute(sql, args + [lim]).fetchall()
     except sqlite3.OperationalError as e:
@@ -1617,6 +1616,17 @@ def cmd_search(a):
         print(hit_header(r, r, st))
         print(hit_body("    %s  " % msg_who(r, st), marked[r["id"]], st, width))
     return 0 if rows else 1
+
+
+def search_order(a, sessions: bool) -> str:
+    """search 의 ORDER BY. time 은 메시지 시각 (-l 은 세션에서 가장 최근에 맞은 시각), session 은 세션 시작 시각으로
+    세션을 줄 세우고 세션 안은 대화 순(seq). -r 은 시각의 방향만 뒤집는다: 세션 안의 대화 순은 그대로 둔다."""
+    d = "ASC" if a.reverse else "DESC"
+    if a.sort == "session":
+        return "s.started_at %s, s.id %s" % (d, d) + ("" if sessions else ", m.seq")
+    if sessions:
+        return "MAX(COALESCE(m.ts, s.started_at)) %s, s.id %s" % (d, d)
+    return "COALESCE(m.ts, s.started_at) %s, m.seq" % d
 
 
 # 맞은 곳을 글 안에 표시해 두는 두 글자. 자르고 펴는 동안 함께 움직이고, 그릴 때 색으로 바뀐다.
@@ -1724,7 +1734,8 @@ def hit_body(lead: str, marked: str, st: Style, width: int) -> str:
 def search_context(db: DB, a, rows, nb: int, na: int, width: int, marked, st: Style):
     """찾은 메시지마다 같은 세션의 앞 nb 개, 뒤 na 개 메시지를 함께 낸다 (grep -B/-A 처럼). 맥락으로 세는 메시지는
     생각(--thinking 이 없으면)과 끼워 넣은 메시지(meta)를 뺀 것이다. 찾은 메시지는 그런 것이어도 낸다.
-    겹치거나 맞닿은 창은 한 덩이로 합치고, 덩이 사이에 -- 를 둔다. 세션은 가장 최근에 찾은 것부터, 세션 안은 seq 순."""
+    겹치거나 맞닿은 창은 한 덩이로 합치고, 덩이 사이에 -- 를 둔다. 세션은 rows 에 처음 나온 순서 (--sort 를 따른다),
+    세션 안은 seq 순."""
     order, by_sid = [], {}
     for r in rows:
         if r["session_id"] not in by_sid:
@@ -2670,7 +2681,7 @@ def cmd_info(a):
 USAGE_EN = """usage: chatlog import [--db <file>] [--claude <dir>]... [--cursor <dir>]... [--cursor-cli <dir>]... [--force] [--backup] [-q]
        chatlog ls     [<target>] [<filters>] [-n <count>] [-r] [--porcelain] [<words>...]
        chatlog search [<target>] [<filters>] [<message filters>] [-l] [--fts] [-w <n>] [-A <n>] [-B <n>] [-C <n>]
-                      [-n <count>] [--porcelain] <words>...
+                      [--sort <order>] [-r] [-n <count>] [--porcelain] <words>...
        chatlog show   [<target>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager]
                       [--from <seq>] [--to <seq>] [--around <seq> [-C <n>]] [--seq] [--markdown <when>] [<session>]
        chatlog info   [<target>]
@@ -2720,6 +2731,9 @@ search output
     -A, --after <n>, -B, --before <n>, -C, --context <n>
                                 also show <n> messages after / before / around each match in its session, like grep;
                                 --porcelain then adds a last column, hit or context
+    --sort <time|session>       time: newest message first (default; -l: latest match first);
+                                session: newest session first, each in the order of the conversation
+    -r, --reverse               oldest first
 
 show range
     --from <seq>, --to <seq>    only messages @<seq> to @<seq> (search shows the @seq of each match)
@@ -2740,7 +2754,7 @@ common
 USAGE_KO = """사용법: chatlog import [--db <파일>] [--claude <디렉터리>]... [--cursor <디렉터리>]... [--cursor-cli <디렉터리>]... [--force] [--backup] [-q]
         chatlog ls     [<대상>] [<조건>] [-n <개수>] [-r] [--porcelain] [<낱말>...]
         chatlog search [<대상>] [<조건>] [<메시지 조건>] [-l] [--fts] [-w <n>] [-A <n>] [-B <n>] [-C <n>]
-                       [-n <개수>] [--porcelain] <낱말>...
+                       [--sort <순서>] [-r] [-n <개수>] [--porcelain] <낱말>...
         chatlog show   [<대상>] [-a] [--thinking] [--full] [--no-tools] [--raw] [--history | --old <n>] [--no-pager]
                        [--from <seq>] [--to <seq>] [--around <seq> [-C <n>]] [--seq] [--markdown <언제>] [<세션>]
         chatlog info   [<대상>]
@@ -2790,6 +2804,9 @@ search 출력
     -A, --after <n>, -B, --before <n>, -C, --context <n>
                                 찾은 메시지마다 같은 세션에서 뒤 / 앞 / 앞뒤 <n> 개 메시지도 보인다 (grep 처럼).
                                 --porcelain 은 끝에 hit 이나 context 칸을 더한다
+    --sort <time|session>       time: 최근 메시지부터 (기본. -l 은 가장 최근에 맞은 세션부터)
+                                session: 최근에 시작한 세션부터, 세션 안은 대화 순
+    -r, --reverse               오래된 것부터
 
 show 범위
     --from <seq>, --to <seq>    @<seq> 부터 @<seq> 까지만 (search 가 찾은 메시지마다 @seq 를 보인다)
@@ -2916,6 +2933,8 @@ def build_parser():
     s.add_argument("--after", "-A", type=int, metavar="N")
     s.add_argument("--before", "-B", type=int, metavar="N")
     s.add_argument("--context", "-C", type=int, metavar="N")
+    s.add_argument("--sort", choices=("time", "session"), default="time")
+    s.add_argument("-r", "--reverse", action="store_true")
     s.add_argument("-n", "--limit", type=int, default=50)
     s.add_argument("--porcelain", action="store_true")
     s.add_argument("query", nargs="*")
