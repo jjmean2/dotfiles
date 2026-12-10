@@ -1,5 +1,5 @@
 #!/bin/bash
-# Claude Code 상태 줄. zsh/bash 프롬프트와 같은 모양의 경로(밑줄 cyan, 마지막 4단계)와
+# Claude Code 상태 줄. 맨 앞의 ✻ 표시 뒤에 zsh/bash 프롬프트와 같은 모양의 경로(밑줄 cyan, 마지막 4단계)와
 # "(브랜치 ⇡앞섬 ⇣뒤처짐 ✗/✓)" git 상태에, 모델·effort 와 컨텍스트 사용량을 붙인다.
 # PR 은 Claude Code 의 footer 배지가 이미 보여 주므로 넣지 않는다.
 #
@@ -127,8 +127,13 @@ vis_len() {
 max=$(( ${COLUMNS:-0} - 4 ))
 fits() { [ "${COLUMNS:-0}" -le 0 ] || [ "$(vis_len "$1")" -le "$max" ]; }
 
+# 맨 앞의 Claude 표시. ✻ 는 Claude Code 가 시작 화면·스피너에 쓰는 글자이고,
+# East Asian Width 가 N 이라 어느 터미널에서나 한 칸이다 (✽ 같은 A 글자는 두 칸일 수 있다).
+# 색은 Claude 주황(#D97757).
+MARK="${ESC}[38;2;217;119;87m✻${R} "
+
 line1() { # $1: 경로 단계 수
-  printf '%s' "${host}${ESC}[36m${ESC}[4m$(path_disp "$1")${R}${git_seg}"
+  printf '%s' "${MARK}${host}${ESC}[36m${ESC}[4m$(path_disp "$1")${R}${git_seg}"
 }
 
 line2() { # $1: 모델 넣기(1/0), $2: effort 넣기(1/0)
