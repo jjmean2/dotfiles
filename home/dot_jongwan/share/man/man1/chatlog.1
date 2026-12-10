@@ -9,7 +9,7 @@ chatlog \- keep Claude Code, Cursor and Cursor CLI conversations in one SQLite f
 .nf
 \fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-cursor\-cli\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
 \fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fIwords\fR...]
-\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fImessage filters\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
+\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fImessage filters\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-\-sort\fR \fIorder\fR] [\fB\-r\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
 \fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fB\-\-from\fR \fIseq\fR] [\fB\-\-to\fR \fIseq\fR] [\fB\-\-around\fR \fIseq\fR [\fB\-C\fR \fIn\fR]] [\fB\-\-seq\fR] [\fB\-\-markdown\fR \fIwhen\fR] [\fIsession\fR]
 \fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...]
 \fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
@@ -64,7 +64,7 @@ title or project contains every word.
 \fBsearch\fR \fIwords\fR...
 Find messages that contain every word, ignoring case. A word matches anywhere inside the text, so Korean
 words match with their particles attached. Thinking is left out unless \fB\-\-thinking\fR.
-Prints each match under its session's number and its message number (\fB@\fR\fIseq\fR), newest first, with
+Prints each match under its session's number and its message number (\fB@\fR\fIseq\fR), newest first unless \fB\-\-sort\fR, with
 the matched words highlighted. \fB\-w\fR sets how much of each message is shown, and \fB\-A\fR, \fB\-B\fR and
 \fB\-C\fR add the messages around each match. The \fIseq\fR is what \fBshow \-\-around\fR takes.
 .TP
@@ -303,20 +303,30 @@ Also show the \fIn\fR messages before each match.
 Both; \fB\-A\fR and \fB\-B\fR take precedence. Even \fB\-C 0\fR prints the matches in blocks.
 .TP
 \fB\-l\fR, \fB\-\-sessions\fR
-List the matching sessions, with the number of matches in each, instead of the messages.
+List the matching sessions, with the number of matches in each, instead of the messages: by default the
+session with the latest match first.
 .TP
 \fB\-\-fts\fR
 Pass the words to SQLite's full\-text search as one FTS5 query, so that \fBOR\fR, \fBNOT\fR, \fB"phrases"\fR
 and \fBprefix*\fR work. With the default trigram tokenizer each term needs at least three characters.
 The highlighting follows the query: SQLite marks what matched, so operators and \fBNOT\fR terms are not colored.
 .TP
+\fB\-\-sort\fR \fBtime\fR|\fBsession\fR
+The order of the results, which also decides which ones \fB\-n\fR keeps.
+\fBtime\fR (default): newest message first; with \fB\-l\fR, the session with the latest match first.
+\fBsession\fR: newest session first (by when it started), each session's matches in the order of the
+conversation, so a session reads from top to bottom.
+.TP
+\fB\-r\fR, \fB\-\-reverse\fR
+Oldest first. Within a session \fB\-\-sort session\fR keeps the order of the conversation.
+.TP
 \fB\-n\fR, \fB\-\-limit\fR \fIcount\fR
-Show at most \fIcount\fR results (default 50; 0 for all).
+Show at most \fIcount\fR results (default 50; 0 for all), the first ones in the order above.
 .TP
 \fB\-\-porcelain\fR
 Tab\-separated, uncolored: session number, message number (\fIseq\fR), time, role, text on one line (cut as
 \fB\-w\fR says). With \fB\-A\fR, \fB\-B\fR or \fB\-C\fR, a sixth column says \fBhit\fR or \fBcontext\fR, and the
-lines come in session order. With \fB\-l\fR: session number, matches, title. \fB\-l\fR takes none of \fB\-w\fR,
+lines come grouped by session, in the order of each session's first result. With \fB\-l\fR: session number, matches, title. \fB\-l\fR takes none of \fB\-w\fR,
 \fB\-A\fR, \fB\-B\fR and \fB\-C\fR.
 .SS show
 .TP
