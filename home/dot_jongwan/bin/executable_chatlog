@@ -1584,13 +1584,21 @@ def cmd_search(a):
     allw = where + mwhere
     st = Style(want_color(a.color, sys.stdout))
     lim = a.limit if a.limit > 0 else -1
+    rank = a.sort == "rank"
+    scores = search_scores(db, allw, args, use_fts, words, a.fts) if rank else {}
     if a.sessions:
-        sql = ("SELECT s.*, COUNT(*) AS hits, MIN(m.seq) AS first_seq FROM messages m JOIN sessions s ON s.id = m.session_id "
+        sql = ("SELECT s.*, COUNT(*) AS hits, MIN(m.seq) AS first_seq, MAX(COALESCE(m.ts, s.started_at)) AS last_hit, "
+               "GROUP_CONCAT(m.id) AS ids FROM messages m JOIN sessions s ON s.id = m.session_id "
                "WHERE %s GROUP BY s.id ORDER BY %s LIMIT ?" % (" AND ".join(allw), search_order(a, True)))
         try:
-            rows = db.con.execute(sql, args + [lim]).fetchall()
+            rows = db.con.execute(sql, args + [-1 if rank else lim]).fetchall()
         except sqlite3.OperationalError as e:
             die("bad query: %s" % e)
+        if rank:  # 세션의 점수는 맞은 메시지 점수의 합: 많이, 그리고 잘 맞은 세션이 앞에 온다
+            def key(r):
+                return (sum(scores.get(int(i), 0.0) for i in r["ids"].split(",")), r["last_hit"] or "", r["id"])
+            rows = sorted(rows, key=key, reverse=not a.reverse)
+            rows = rows if lim < 0 else rows[:lim]
         for r in rows:
             if a.porcelain:
                 print("%d\t%d\t%s" % (r["id"], r["hits"], r["title"] or ""))
@@ -1600,9 +1608,12 @@ def cmd_search(a):
     sql = ("SELECT m.*, s.agent, s.project_path, s.title, s.started_at AS s_started FROM messages m "
            "JOIN sessions s ON s.id = m.session_id WHERE %s ORDER BY %s LIMIT ?" % (" AND ".join(allw), search_order(a, False)))
     try:
-        rows = db.con.execute(sql, args + [lim]).fetchall()
+        rows = db.con.execute(sql, args + [-1 if rank else lim]).fetchall()
     except sqlite3.OperationalError as e:
         die("bad query: %s" % e)
+    if rank:  # 시각 순으로 받은 것을 점수로 다시 세운다. 같은 점수면 최근 것이 앞 (sorted 는 안정 정렬)
+        rows = sorted(rows, key=lambda r: scores.get(r["id"], 0.0), reverse=not a.reverse)
+        rows = rows if lim < 0 else rows[:lim]
     fts_q = use_fts[0] if use_fts else None
     marked = {r["id"]: mark_hits(db, r["text"] or "", r["id"], fts_q, use_like, words) for r in rows}
     if ctx:
@@ -1618,10 +1629,92 @@ def cmd_search(a):
     return 0 if rows else 1
 
 
+# --sort rank 의 가중치. 정한 것은 대개 사용자의 말과 에이전트의 답에 있고, 도구 출력은 같은 낱말을 되풀이할 뿐이다
+RANK_KIND = {"tool_use": 0.7, "tool_result": 0.5, "thinking": 0.8, "meta": 0.3}
+RANK_TEXT = {"user": 1.5, "assistant": 1.2}
+RANK_HERE, RANK_REPO = 1.5, 1.25  # 지금 디렉터리의 프로젝트, 같은 저장소의 다른 워크트리
+BM25_K, BM25_B = 1.2, 0.75
+
+
+def search_scores(db: DB, allw, args, use_fts, words, fts: bool) -> dict:
+    """--sort rank: 맞은 메시지마다 점수 (메시지 id → 점수). 맞은 정도 × 메시지 종류의 가중치 × 지금 있는 곳과의 거리.
+    맞은 정도는 --fts 면 SQLite 의 bm25(), 아니면 낱말마다 BM25 꼴로 센다: 나온 횟수가 늘수록 덜 늘고, 긴 메시지는
+    덜 친다. LIKE 로 찾는 짧은 낱말도 같은 셈이라 한국어 낱말도 점수가 있다. 맞은 메시지를 모두 읽는다."""
+    sql = ("SELECT m.id, m.role, m.kind, m.text, s.project_path FROM messages m JOIN sessions s ON s.id = m.session_id "
+           "WHERE %s" % " AND ".join(allw))
+    try:
+        rows = db.con.execute(sql, args).fetchall()
+    except sqlite3.OperationalError as e:
+        die("bad query: %s" % e)
+    if not rows:
+        return {}
+    if fts:
+        bm = dict(db.con.execute("SELECT rowid, -bm25(messages_fts) FROM messages_fts WHERE messages_fts MATCH ?",
+                                 (use_fts[0],)).fetchall())
+        match = {r["id"]: bm.get(r["id"], 0.0) for r in rows}
+    else:
+        lw = [w.lower() for w in words]
+        avg = sum(len(r["text"] or "") for r in rows) / len(rows) or 1.0
+        match = {}
+        for r in rows:
+            t = (r["text"] or "").lower()
+            norm = BM25_K * (1 - BM25_B + BM25_B * len(t) / avg)
+            match[r["id"]] = sum(tf * (BM25_K + 1) / (tf + norm) for tf in (t.count(w) for w in lw))
+    near = Nearness()
+    out = {}
+    for r in rows:
+        kind_w = RANK_TEXT.get(r["role"], 1.0) if r["kind"] == "text" else RANK_KIND.get(r["kind"], 1.0)
+        out[r["id"]] = match[r["id"]] * kind_w * near.weight(r["project_path"])
+    return out
+
+
+class Nearness:
+    """프로젝트 경로가 지금 디렉터리에 얼마나 가까운가. 지금 디렉터리가 git 저장소면 지금 워크트리 안이 "여기"이고, 같은
+    저장소의 다른 워크트리(git worktree list) 안은 그다음이다. 워크트리가 다른 워크트리 안에 있으면 (.claude/worktrees 처럼)
+    가장 안쪽 것의 경로로 본다. 저장소가 아니거나 git 이 없으면 지금 디렉터리 아래만 "여기"다.
+    경로는 실제 경로로 맞춘다 (사라진 경로는 적힌 그대로)."""
+
+    def __init__(self, cwd: str | None = None):
+        cwd = os.path.realpath(cwd or os.getcwd())
+        top = self._git(cwd, "rev-parse", "--show-toplevel")
+        self.here = os.path.realpath(top) if top else cwd
+        self.roots = [self.here]
+        for line in (self._git(cwd, "worktree", "list", "--porcelain") or "").splitlines():
+            if line.startswith("worktree "):
+                self.roots.append(os.path.realpath(line[len("worktree "):]))
+        self.cache = {}
+
+    @staticmethod
+    def _git(cwd, *argv):
+        try:
+            p = subprocess.run(["git", "-C", cwd] + list(argv), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                               text=True, timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        return p.stdout.strip() if p.returncode == 0 else None
+
+    @staticmethod
+    def _under(p: str, root: str) -> bool:
+        return p == root or p.startswith(root.rstrip("/") + "/")
+
+    def weight(self, project: str | None) -> float:
+        if not project:
+            return 1.0
+        if project not in self.cache:
+            p = os.path.realpath(project) if os.path.exists(project) else project.rstrip("/")
+            owners = [r for r in self.roots if self._under(p, r)]
+            owner = max(owners, key=len) if owners else None
+            self.cache[project] = 1.0 if owner is None else RANK_HERE if owner == self.here else RANK_REPO
+        return self.cache[project]
+
+
 def search_order(a, sessions: bool) -> str:
     """search 의 ORDER BY. time 은 메시지 시각 (-l 은 세션에서 가장 최근에 맞은 시각), session 은 세션 시작 시각으로
     세션을 줄 세우고 세션 안은 대화 순(seq). -r 은 시각의 방향만 뒤집는다: 세션 안의 대화 순은 그대로 둔다."""
     d = "ASC" if a.reverse else "DESC"
+    if a.sort == "rank":  # 점수는 search_scores 가 매기고 Python 에서 다시 세운다. 같은 점수의 순서가 최근 것부터가 되게
+        return ("MAX(COALESCE(m.ts, s.started_at)) DESC, s.id DESC" if sessions
+                else "COALESCE(m.ts, s.started_at) DESC, m.seq")
     if a.sort == "session":
         return "s.started_at %s, s.id %s" % (d, d) + ("" if sessions else ", m.seq")
     if sessions:
@@ -2731,9 +2824,11 @@ search output
     -A, --after <n>, -B, --before <n>, -C, --context <n>
                                 also show <n> messages after / before / around each match in its session, like grep;
                                 --porcelain then adds a last column, hit or context
-    --sort <time|session>       time: newest message first (default; -l: latest match first);
-                                session: newest session first, each in the order of the conversation
-    -r, --reverse               oldest first
+    --sort <time|session|rank>  time: newest message first (default; -l: latest match first);
+                                session: newest session first, each in the order of the conversation;
+                                rank: best match first, favoring what was typed and said over tool output
+                                and projects in this repository (-l: the most matching session)
+    -r, --reverse               oldest first (rank: worst match first)
 
 show range
     --from <seq>, --to <seq>    only messages @<seq> to @<seq> (search shows the @seq of each match)
@@ -2804,9 +2899,11 @@ search 출력
     -A, --after <n>, -B, --before <n>, -C, --context <n>
                                 찾은 메시지마다 같은 세션에서 뒤 / 앞 / 앞뒤 <n> 개 메시지도 보인다 (grep 처럼).
                                 --porcelain 은 끝에 hit 이나 context 칸을 더한다
-    --sort <time|session>       time: 최근 메시지부터 (기본. -l 은 가장 최근에 맞은 세션부터)
+    --sort <time|session|rank>  time: 최근 메시지부터 (기본. -l 은 가장 최근에 맞은 세션부터)
                                 session: 최근에 시작한 세션부터, 세션 안은 대화 순
-    -r, --reverse               오래된 것부터
+                                rank: 잘 맞은 것부터. 도구 출력보다 친 말과 답을, 이 저장소의 프로젝트를
+                                앞에 둔다 (-l: 가장 많이 맞은 세션부터)
+    -r, --reverse               오래된 것부터 (rank: 덜 맞은 것부터)
 
 show 범위
     --from <seq>, --to <seq>    @<seq> 부터 @<seq> 까지만 (search 가 찾은 메시지마다 @seq 를 보인다)
@@ -2933,7 +3030,7 @@ def build_parser():
     s.add_argument("--after", "-A", type=int, metavar="N")
     s.add_argument("--before", "-B", type=int, metavar="N")
     s.add_argument("--context", "-C", type=int, metavar="N")
-    s.add_argument("--sort", choices=("time", "session"), default="time")
+    s.add_argument("--sort", choices=("time", "session", "rank"), default="time")
     s.add_argument("-r", "--reverse", action="store_true")
     s.add_argument("-n", "--limit", type=int, default=50)
     s.add_argument("--porcelain", action="store_true")
