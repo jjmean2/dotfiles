@@ -228,6 +228,23 @@ if [ $RC = 0 ] && [ "$(lines)" = 3 ] && [ "$(printf '%s\n' "$OUT" | head -1 | cu
 else no "rank --fts" "$OUT$ERR"; fi
 c search --db "$DB" --porcelain --sort rank -n 1 rsync
 if [ "$(lines)" = 1 ] && [ "$(printf '%s\n' "$OUT" | cut -f2)" = 0 ]; then ok "search --sort rank -n: 점수로 세운 뒤 자른다"; else no "rank -n" "$OUT"; fi
+c search --db "$DB" --porcelain --collapse a
+if [ -z "$(printf '%s\n' "$OUT" | cut -f1 | sort | uniq -d)" ] && [ "$(lines)" -gt 1 ] \
+   && [ "$(printf '%s\n' "$OUT" | head -1 | cut -f2)" = 1 ] && [ "$(printf '%s\n' "$OUT" | head -1 | cut -f6)" = 2 ]
+then ok "search --collapse: 세션마다 첫 결과 하나, --porcelain 의 끝 칸은 세션에서 맞은 수"; else no "--collapse" "$OUT"; fi
+n=$(lines)
+c search --db "$DB" --porcelain --collapse -n 1 a
+if [ "$(lines)" = 1 ] && [ "$n" -gt 1 ]; then ok "search --collapse -n: 세션을 센다"; else no "--collapse -n" "$OUT"; fi
+c search --db "$DB" --porcelain --collapse --sort rank --session aaaa rsync
+if [ "$(printf '%s\n' "$OUT" | cut -f2,6 | tr '\t\n' ', ')" = "0,3 " ]; then ok "search --collapse --sort rank: 가장 잘 맞은 것을 남긴다"
+else no "--collapse rank" "$OUT"; fi
+c search --db "$DB" --color never --collapse rsync
+if has "rsync 옵션 정리  (+2 more)" && [ "$(lines)" = 2 ]; then ok "search --collapse: 머리 줄에 더 맞은 수"; else no "--collapse 화면" "$OUT"; fi
+c search --db "$DB" --porcelain --collapse -B 1 아카이브
+if [ "$(printf '%s\n' "$OUT" | cut -f6,7 | tr '\t\n' ', ')" = "context,1 hit,1 " ]; then ok "search --collapse -B: 맥락 줄에도 끝 칸"
+else no "--collapse -B" "$OUT"; fi
+c search --db "$DB" -l --collapse rsync
+if [ $RC = 2 ]; then ok "search -l 은 --collapse 와 함께 못 준다"; else no "-l --collapse rc=$RC"; fi
 c search --db "$DB" --sort bogus a
 if [ $RC = 2 ]; then ok "search --sort 는 정한 값만"; else no "--sort bogus rc=$RC"; fi
 c search --db "$DB"

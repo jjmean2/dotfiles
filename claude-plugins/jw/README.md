@@ -416,7 +416,7 @@ ln -s "$(pwd)"/claude-plugins/jw/bin/{worktree-handoff,pr-review-fetch,pr-review
 
 ## 바뀐 것
 
-- **0.16.0**: 스킬 `chatlog` 가 `search --sort rank`(잘 맞은 것부터, 이 저장소 먼저)와 `-r` 을 알려 준다. 옵션은 같은 변경에서 `chatlog` 에 더했다.
+- **0.16.0**: 스킬 `chatlog` 가 `search --sort rank`(잘 맞은 것부터, 이 저장소 먼저), `-r`, `--collapse`(세션마다 하나) 를 알려 준다. 옵션은 같은 변경에서 `chatlog` 에 더했다.
 - **0.15.0**: 스킬 `chatlog` 를 더했다. 명령은 이 플러그인이 아니라 dotfiles 가 설치하는 `~/.jongwan/bin/chatlog` 이고 ([`docs/chatlog.md`](../../docs/chatlog.md)), PATH 에 없으면 스킬은 그렇다고 알리고 멈춘다. 스킬이 쓰는 `show --around` · `search -C` · `--exclude` 같은 옵션은 같은 변경에서 `chatlog` 에 더했다.
 - **0.14.2**: `--open tmux` 가 그 워크트리의 윈도우를 찾을 때 워크트리 경로 목록을 `wtr ls` 대신 `git worktree list` 에서 받는다. git 이 아는 사실이라 `wtr` 를 거칠 까닭이 없다 (목록은 같고 순서만 다르다. 고르는 규칙은 순서를 보지 않는다). 동작은 그대로다.
 - **0.14.1**: `--open tmux` 가 런처 줄을 앞에 공백을 두고 입력한다. 앞이 공백인 줄을 히스토리에 적지 않는 셸에서 임시 런처의 경로가 히스토리에 남지 않는다.
