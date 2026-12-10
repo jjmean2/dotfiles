@@ -77,6 +77,7 @@ rex.bind(PREFIX .. ">" .. PREFIX, "pane.send_key", { key = PREFIX })
 -- rex.ui.pick 은 action 의 run 안에서만 된다 (키에 함수를 직접 묶으면 안 됨). 그래서 키 → action → pick.
 local SHELL_FLAVOR = "com.superlogical.terminal.shell"
 local HOME = os.getenv("HOME")
+local USER_SHELL = os.getenv("SHELL") or "/bin/zsh"
 
 -- tag 가 있으면 창마다 하나 (토글), 없으면 매번 새로.
 local TOOLS = {
@@ -109,10 +110,22 @@ local TOOLS = {
 	},
 }
 
--- 사용자 로그인 셸에서 명령이 있는지 본다 (Rex 서버의 PATH 는 셸의 것과 다를 수 있다).
+-- Rex 서버는 launchd 가 띄운 앱이라 PATH 가 시스템 기본값뿐이다 (/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin, 실측).
+-- 블록은 이 환경을 물려받으므로, 도구는 사용자 login 셸을 거쳐 띄운다: .zprofile(shell/profile.sh)이 brew·mise·개인 도구
+-- PATH 를 잡은 뒤 exec 로 도구가 셸 자리를 넘겨받는다. 명령 실행(float-run)의 "$SHELL -ic" 도 이 PATH 를 물려받는다.
+-- tmux 에서는 tmux 서버가 이미 login 셸 안에서 떠서 이 일이 필요 없다.
+local function login_command(argv)
+	local cmd = { USER_SHELL, "-lc", 'exec "$0" "$@"' }
+	for _, a in ipairs(argv) do
+		cmd[#cmd + 1] = a
+	end
+	return cmd
+end
+
+-- 사용자 login 셸에서 명령이 있는지 본다 (위와 같은 이유로 Rex 서버의 PATH 로는 못 찾는다).
 -- 메뉴를 열 때마다 본다: 나중에 깔아도 설정을 다시 읽지 않고 나오게 (tmux 쪽 @has-portview 와 같은 이유).
 local function has_command(name)
-	local r = rex.exec({ os.getenv("SHELL") or "/bin/zsh", "-lc", "command -v " .. name }, { timeout = 5 })
+	local r = rex.exec({ USER_SHELL, "-lc", "command -v " .. name }, { timeout = 5 })
 	return r and r.ok
 end
 
@@ -180,7 +193,7 @@ local function open_tool(ctx, tool)
 		layout = rex.layout.block({
 			flavor = SHELL_FLAVOR,
 			label = label,
-			options = { command = tool.command, cwd = current_dir(ctx), env = tool.env },
+			options = { command = login_command(tool.command), cwd = current_dir(ctx), env = tool.env },
 		}),
 	})
 end
