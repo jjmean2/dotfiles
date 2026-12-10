@@ -129,6 +129,21 @@ chatlog search -l -r migration         # 세션 목록을 오래된 것부터 (�
 
 맞은 메시지를 모두 읽어 점수를 매기므로 아주 흔한 낱말에서는 느리다.
 
+### 세션마다 하나씩: `--collapse`
+
+한 세션에서 같은 말을 여러 번 했으면 결과가 그 세션으로 다 찬다. `--collapse` 는 세션마다 결과 하나만 남기고
+더 맞은 수를 적는다. `-n` 은 세션을 센다. `-l` 은 세션 목록만 내지만, 이것은 메시지를 보이므로 `-w` · `-C` 를 함께 쓴다.
+
+```
+$ chatlog search --collapse rsync
+#1 @5  2026-11-01 19:00  claude      /Users/me/dev/app  rsync 옵션 정리  (+2 more)
+    assistant  `rsync -a` 는 아카이브 모드다.
+```
+
+```sh
+chatlog search --collapse --sort rank -C 2 retry   # 세션마다 가장 잘 맞은 곳과 그 앞뒤
+```
+
 ### 범위 좁히기: 에이전트, 프로젝트, 기간, 역할
 
 조건은 `ls` 와 `search` 에 함께 쓴다. 여럿을 주면 모두 맞아야 한다.

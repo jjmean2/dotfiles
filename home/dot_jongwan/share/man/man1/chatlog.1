@@ -9,7 +9,7 @@ chatlog \- keep Claude Code, Cursor and Cursor CLI conversations in one SQLite f
 .nf
 \fBchatlog import\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-\-claude\fR \fIdir\fR]... [\fB\-\-cursor\fR \fIdir\fR]... [\fB\-\-cursor\-cli\fR \fIdir\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
 \fBchatlog ls\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fB\-n\fR \fIcount\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fIwords\fR...]
-\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fImessage filters\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-\-sort\fR \fIorder\fR] [\fB\-r\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
+\fBchatlog search\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fIfilters\fR] [\fImessage filters\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-\-sort\fR \fIorder\fR] [\fB\-r\fR] [\fB\-\-collapse\fR] [\fB\-n\fR \fIcount\fR] [\fB\-\-porcelain\fR] \fIwords\fR...
 \fBchatlog show\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fB\-\-from\fR \fIseq\fR] [\fB\-\-to\fR \fIseq\fR] [\fB\-\-around\fR \fIseq\fR [\fB\-C\fR \fIn\fR]] [\fB\-\-seq\fR] [\fB\-\-markdown\fR \fIwhen\fR] [\fIsession\fR]
 \fBchatlog info\fR [\fB\-\-db\fR \fIfile\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fIdir\fR... \fB\-\-cursor\fR \fIdir\fR... \fB\-\-cursor\-cli\fR \fIdir\fR...]
 \fBchatlog rm\fR [\fB\-\-db\fR \fIfile\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fIsession\fR...]
@@ -329,14 +329,20 @@ repository 1.25 (outside a repository: under the current directory 1.5).
 Oldest first (with \fBrank\fR, worst match first). Within a session \fB\-\-sort session\fR keeps the order of
 the conversation.
 .TP
+\fB\-\-collapse\fR
+Show one result per session, the first in the order above (with \fBrank\fR, the best one), and how many
+more matched there: \fB(+\fR\fIn\fR \fBmore)\fR. \fB\-n\fR then counts sessions. Unlike \fB\-l\fR, it shows the
+message, so \fB\-w\fR, \fB\-A\fR, \fB\-B\fR and \fB\-C\fR apply.
+.TP
 \fB\-n\fR, \fB\-\-limit\fR \fIcount\fR
 Show at most \fIcount\fR results (default 50; 0 for all), the first ones in the order above.
 .TP
 \fB\-\-porcelain\fR
 Tab\-separated, uncolored: session number, message number (\fIseq\fR), time, role, text on one line (cut as
 \fB\-w\fR says). With \fB\-A\fR, \fB\-B\fR or \fB\-C\fR, a sixth column says \fBhit\fR or \fBcontext\fR, and the
-lines come grouped by session, in the order of each session's first result. With \fB\-l\fR: session number, matches, title. \fB\-l\fR takes none of \fB\-w\fR,
-\fB\-A\fR, \fB\-B\fR and \fB\-C\fR.
+lines come grouped by session, in the order of each session's first result. With \fB\-\-collapse\fR, a last
+column gives the number of matches in the session. With \fB\-l\fR: session number, matches, title. \fB\-l\fR takes none of \fB\-w\fR,
+\fB\-A\fR, \fB\-B\fR, \fB\-C\fR and \fB\-\-collapse\fR.
 .SS show
 .TP
 \fB\-a\fR, \fB\-\-all\fR

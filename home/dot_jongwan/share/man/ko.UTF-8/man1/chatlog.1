@@ -7,7 +7,7 @@ chatlog \- Claude Code, Cursor, Cursor CLI 의 대화를 SQLite 파일 하나에
 .nf
 \fBchatlog import\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-\-claude\fR \fI디렉터리\fR]... [\fB\-\-cursor\fR \fI디렉터리\fR]... [\fB\-\-cursor\-cli\fR \fI디렉터리\fR]... [\fB\-\-force\fR] [\fB\-\-backup\fR] [\fB\-q\fR]
 \fBchatlog ls\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...] [\fI조건\fR] [\fB\-n\fR \fI개수\fR] [\fB\-r\fR] [\fB\-\-porcelain\fR] [\fI낱말\fR...]
-\fBchatlog search\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...] [\fI조건\fR] [\fI메시지 조건\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-\-sort\fR \fI순서\fR] [\fB\-r\fR] [\fB\-n\fR \fI개수\fR] [\fB\-\-porcelain\fR] \fI낱말\fR...
+\fBchatlog search\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...] [\fI조건\fR] [\fI메시지 조건\fR] [\fB\-l\fR] [\fB\-\-fts\fR] [\fB\-w\fR \fIn\fR] [\fB\-A\fR \fIn\fR] [\fB\-B\fR \fIn\fR] [\fB\-C\fR \fIn\fR] [\fB\-\-sort\fR \fI순서\fR] [\fB\-r\fR] [\fB\-\-collapse\fR] [\fB\-n\fR \fI개수\fR] [\fB\-\-porcelain\fR] \fI낱말\fR...
 \fBchatlog show\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...] [\fB\-a\fR] [\fB\-\-thinking\fR] [\fB\-\-full\fR] [\fB\-\-no\-tools\fR] [\fB\-\-raw\fR] [\fB\-\-history\fR | \fB\-\-old\fR \fIn\fR] [\fB\-\-no\-pager\fR] [\fB\-\-from\fR \fIseq\fR] [\fB\-\-to\fR \fIseq\fR] [\fB\-\-around\fR \fIseq\fR [\fB\-C\fR \fIn\fR]] [\fB\-\-seq\fR] [\fB\-\-markdown\fR \fI언제\fR] [\fI세션\fR]
 \fBchatlog info\fR [\fB\-\-db\fR \fI파일\fR | \fB\-\-live\fR | \fB\-\-claude\fR \fI디렉터리\fR... \fB\-\-cursor\fR \fI디렉터리\fR... \fB\-\-cursor\-cli\fR \fI디렉터리\fR...]
 \fBchatlog rm\fR [\fB\-\-db\fR \fI파일\fR] [\fB\-y\fR] [\fB\-\-dry\-run\fR] [\fB\-\-gone\fR] [\fI세션\fR...]
@@ -289,13 +289,18 @@ DB 의 임시 사본에 합쳐 보고 수만 낸다. DB 는 바꾸지도 백업�
 \fB\-r\fR, \fB\-\-reverse\fR
 오래된 것부터 (\fBrank\fR 는 덜 맞은 것부터). \fB\-\-sort session\fR 이어도 세션 안은 대화 순 그대로다.
 .TP
+\fB\-\-collapse\fR
+세션마다 결과 하나만 보인다: 위 순서에서 처음 오는 것 (\fBrank\fR 면 가장 잘 맞은 것). 그 세션에서 더 맞은 수를
+\fB(+\fR\fIn\fR \fBmore)\fR 로 적는다. \fB\-n\fR 은 세션을 센다. \fB\-l\fR 과 달리 메시지를 보이므로 \fB\-w\fR ·
+\fB\-A\fR · \fB\-B\fR · \fB\-C\fR 가 먹는다.
+.TP
 \fB\-n\fR, \fB\-\-limit\fR \fI개수\fR
 결과를 많아야 \fI개수\fR 개 낸다 (기본 50, 0 이면 모두). 위 순서에서 앞의 것을 남긴다.
 .TP
 \fB\-\-porcelain\fR
 탭으로 나눈 색 없는 줄: 세션 번호, 메시지 번호(\fIseq\fR), 시각, 역할, 한 줄로 편 글 (\fB\-w\fR 대로 자른다).
-\fB\-A\fR · \fB\-B\fR · \fB\-C\fR 와 함께면 여섯째 칸에 \fBhit\fR 이나 \fBcontext\fR 를 적고, 줄은 세션별로 묶어 세션마다 처음 나온 결과의 순서로 낸다.
-\fB\-l\fR 과 함께면 세션 번호, 맞은 수, 제목. \fB\-l\fR 은 \fB\-w\fR · \fB\-A\fR · \fB\-B\fR · \fB\-C\fR 와 함께 줄 수 없다.
+\fB\-A\fR · \fB\-B\fR · \fB\-C\fR 와 함께면 여섯째 칸에 \fBhit\fR 이나 \fBcontext\fR 를 적고, 줄은 세션별로 묶어 세션마다 처음 나온 결과의 순서로 낸다. \fB\-\-collapse\fR 면 끝 칸에 그 세션에서 맞은 수를 더한다.
+\fB\-l\fR 과 함께면 세션 번호, 맞은 수, 제목. \fB\-l\fR 은 \fB\-w\fR · \fB\-A\fR · \fB\-B\fR · \fB\-C\fR · \fB\-\-collapse\fR 와 함께 줄 수 없다.
 .SS show
 .TP
 \fB\-a\fR, \fB\-\-all\fR
