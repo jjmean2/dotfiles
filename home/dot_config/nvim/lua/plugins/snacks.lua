@@ -56,9 +56,10 @@ end
 --              닫혀 있으면 그 디렉터리로 열고, 열려 있으면 explorer cwd 를 그 디렉터리로 바꾼다. 현재 파일이
 --              그 아래에 있으면 트리에서 찾아 보여 주고, 포커스는 explorer 목록으로 옮긴다.
 --              파일이 그 디렉터리 밖이면 cwd 를 넓히지 않고 포커스만 옮긴다.
---              "현재 파일" 은 편집 창의 파일이다. explorer 목록 안에서 눌러도 explorer 가 붙은 편집 창
---              (snacks 의 main 창) 의 파일을 기준으로 삼는다. 그래서 트리를 돌아다니다 눌러도 지금 편집 중인
---              파일로 돌아온다.
+--              "현재 파일" 은 편집 창의 파일이다. explorer 목록 안에서 누르면 explorer 에 들어오기 직전의
+--              편집 창(snacks 의 main 창, o·l 로 파일이 열리는 창)의 파일을 기준으로 삼는다. 창을 나눠 두었으면
+--              마지막으로 있던 쪽이고, 터미널처럼 파일이 아닌 창은 건너뛴다. 그래서 트리를 돌아다니다 눌러도
+--              방금 편집하던 파일로 돌아온다.
 --   <leader>fE (전역) 같은 "가기" 를 nvim cwd 기준으로.
 --   <leader>fv (전역) 같은 "가기" 를 현재 파일의 디렉터리 기준으로. 프로젝트 밖 파일(~/.config, help 등)
 --              주변을 볼 때 쓴다. 편집 창도 파일이 아니면(터미널 등) 기준이 없으니, 열려 있으면
@@ -70,8 +71,9 @@ end
 --   <C-r>      (explorer 목록) Finder 에서 그 파일을 선택해 보여 준다. snacks 의 <c-r> 은 git·projects 피커와
 --              입력창 insert 모드(<c-r>% 등)에만 있어서 explorer 목록에서는 겹치지 않는다.
 
--- 기준이 되는 편집 버퍼와 그 파일 경로. 지금 창이 파일이 아니면(explorer 목록, 터미널 등) explorer 가 붙은
--- 편집 창(snacks 의 main 창)의 버퍼를 쓴다. 그 버퍼도 파일이 아니면 file 은 nil.
+-- 기준이 되는 편집 버퍼와 그 파일 경로. 지금 창이 파일이 아니면(explorer 목록, 터미널 등) explorer 에
+-- 들어오기 직전의 편집 창(snacks 의 main 창)의 버퍼를 쓴다. main 창이 이렇게 따라 바뀌는 것은 snacks 코드에서
+-- 경로를 짚지 못하고 headless 로 확인한 동작이다 (나눈 창 A·B 에서 각각 들어오면 main 이 A·B). 그 버퍼도 파일이 아니면 file 은 nil.
 ---@return integer buf, string? file
 local function context(explorer)
   local function file_of(buf)
