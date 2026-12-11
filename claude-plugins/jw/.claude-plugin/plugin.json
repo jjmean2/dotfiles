@@ -1,6 +1,6 @@
 {
   "name": "jw",
-  "version": "0.16.0",
+  "version": "0.17.0",
   "description": "개인 작업 흐름 스킬 모음: 대화로 정한 작업을 넘기기(세션을 워크트리로 옮기기·포크·지시서로 새 세션·같은 워크트리에서 다시 시작, Claude·Cursor), PR 리뷰 댓글 분석·반영, 지난 에이전트 대화 찾기(chatlog)",
   "author": {
     "name": "jjmean2"

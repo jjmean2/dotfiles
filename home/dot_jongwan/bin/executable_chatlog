@@ -1544,8 +1544,8 @@ def cmd_search(a):
             die("this database has no full-text index; search without --fts")
         use_fts = [" ".join(terms)]
     else:
-        for t in terms:
-            words.extend(t.split())
+        # 인자 하나가 낱말 하나다. 인자 안의 띄어쓰기는 그대로 찾는다 ('아카이브 모드' 는 그 구절, grep 처럼)
+        words = [t.strip() for t in terms]
         for w in words:
             if db.tokenizer == "trigram" and len(w) >= 3:
                 use_fts.append('"%s"' % w.replace('"', '""'))
@@ -1606,7 +1606,7 @@ def cmd_search(a):
                 print("%d\t%d\t%s" % (r["id"], r["hits"], r["title"] or ""))
             else:
                 print("%s  %s" % (ls_line(r, st), st.yellow("(%d)" % r["hits"])))
-        return 0 if rows else 1
+        return 0 if rows else search_hints(a, words)
     cols = "m.*, s.agent, s.project_path, s.title, s.started_at AS s_started"
     whole = not (rank or a.collapse)  # 아니면 모두 세워 고른 뒤 남긴 것만 글째 읽는다 (원본 레코드까지 모두 읽지 않게)
     sql = ("SELECT %s FROM messages m JOIN sessions s ON s.id = m.session_id WHERE %s ORDER BY %s LIMIT ?"
@@ -1638,7 +1638,7 @@ def cmd_search(a):
     marked = {r["id"]: mark_hits(db, r["text"] or "", r["id"], fts_q, use_like, words) for r in rows}
     if ctx:
         search_context(db, a, rows, nb, na, width, marked, st, hits)
-        return 0 if rows else 1
+        return 0 if rows else search_hints(a, words)
     for r in rows:
         if a.porcelain:
             print("%d\t%d\t%s\t%s\t%s%s" % (r["session_id"], r["seq"], r["ts"] or "", r["role"],
@@ -1647,7 +1647,25 @@ def cmd_search(a):
             continue
         print(hit_header(r, r, st, hits[r["session_id"]] if hits else 0))
         print(hit_body("    %s  " % msg_who(r, st), marked[r["id"]], st, width))
-    return 0 if rows else 1
+    return 0 if rows else search_hints(a, words)
+
+
+def search_hints(a, words) -> int:
+    """찾은 것이 없을 때 다음에 해 볼 것을 stderr 에 적는다 (에이전트가 같은 자리를 다시 헤매지 않게). 종료 코드 1."""
+    if wants_sources(a):
+        if os.path.exists(a.db):
+            note("hint: conversations the agents have deleted are only in the archive: search without --live")
+    else:
+        note("hint: the archive holds what import copied; newer conversations are only in the original files: try --live")
+    if not a.thinking and a.kind != "thinking":
+        note("hint: thinking is left out: add --thinking")
+    if not a.fts and len(words) > 1:
+        note("hint: every word must be in the same message: try fewer words, or --fts 'a OR b'")
+    if not a.fts and any(re.search(r"\s", w) for w in words):
+        note("hint: a quoted phrase must appear as written, spaces included: try its words as separate arguments")
+    if any(x for x in (a.role, a.kind, a.tool, a.session, a.agent, a.project, a.host, a.since, a.until)) or a.gone:
+        note("hint: the filters narrow the search: try without some of them")
+    return 1
 
 
 # --sort rank 의 가중치. 정한 것은 대개 사용자의 말과 에이전트의 답에 있고, 도구 출력은 같은 낱말을 되풀이할 뿐이다
@@ -2813,7 +2831,8 @@ commands
     import     copy new and changed sessions from the original files into the archive
                (the default places unless --claude/--cursor/--cursor-cli; --backup backs up first)
     ls         list sessions, newest first; words narrow by title or project
-    search     find messages that contain every word (case-insensitive, substrings match); -l lists sessions
+    search     find messages that contain every word (case-insensitive, substrings match; 'a b' is a phrase);
+               -l lists sessions. Finding nothing, it says on stderr what to try next
     show       render one session (-a: also what is hidden); with no session, pick one with fzf
                --history lists old versions kept by import, --old <n> renders one
     info       show what the target holds
@@ -2890,7 +2909,8 @@ Claude Code, Cursor, Cursor CLI 의 대화를 SQLite 파일 하나(보관소)에
     import     원본 파일에서 새로 생기거나 바뀐 세션을 보관소에 복사한다
                (--claude/--cursor/--cursor-cli 가 없으면 기본 위치. --backup 은 먼저 백업한다)
     ls         세션 목록, 최근 것부터. 낱말을 주면 제목이나 프로젝트로 거른다
-    search     낱말을 모두 담은 메시지를 찾는다 (대소문자 무시, 부분 문자열도 맞는다). -l 은 세션 목록
+    search     낱말을 모두 담은 메시지를 찾는다 (대소문자 무시, 부분 문자열도 맞는다. 'a b' 는 구절).
+               -l 은 세션 목록. 못 찾으면 다음에 해 볼 것을 stderr 에 적는다
     show       세션 하나를 그린다 (-a: 숨긴 것도). 세션을 주지 않으면 fzf 로 고른다
                --history 는 import 가 보관한 옛 버전 목록, --old <n> 은 그 하나를 그린다
     info       대상에 무엇이 들었나

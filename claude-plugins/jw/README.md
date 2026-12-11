@@ -416,6 +416,7 @@ ln -s "$(pwd)"/claude-plugins/jw/bin/{worktree-handoff,pr-review-fetch,pr-review
 
 ## 바뀐 것
 
+- **0.17.0**: 스킬 `chatlog` 가 구절 검색(`'a b'`)과 못 찾았을 때의 `hint:` 를 알려 주고, 에이전트에게 작은 `-n`·`-w` 를 권한다. 정규식·서브에이전트·원본 필드가 필요할 때만 Claude JSONL 을 `grep -o` 로 읽게 한다 (예전에는 원본을 직접 읽지 못하게 했다).
 - **0.16.0**: 스킬 `chatlog` 가 `search --sort rank`(잘 맞은 것부터, 이 저장소 먼저), `-r`, `--collapse`(세션마다 하나) 를 알려 준다. 옵션은 같은 변경에서 `chatlog` 에 더했다.
 - **0.15.0**: 스킬 `chatlog` 를 더했다. 명령은 이 플러그인이 아니라 dotfiles 가 설치하는 `~/.jongwan/bin/chatlog` 이고 ([`docs/chatlog.md`](../../docs/chatlog.md)), PATH 에 없으면 스킬은 그렇다고 알리고 멈춘다. 스킬이 쓰는 `show --around` · `search -C` · `--exclude` 같은 옵션은 같은 변경에서 `chatlog` 에 더했다.
 - **0.14.2**: `--open tmux` 가 그 워크트리의 윈도우를 찾을 때 워크트리 경로 목록을 `wtr ls` 대신 `git worktree list` 에서 받는다. git 이 아는 사실이라 `wtr` 를 거칠 까닭이 없다 (목록은 같고 순서만 다르다. 고르는 규칙은 순서를 보지 않는다). 동작은 그대로다.

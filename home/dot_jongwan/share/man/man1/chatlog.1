@@ -63,7 +63,10 @@ title or project contains every word.
 .TP
 \fBsearch\fR \fIwords\fR...
 Find messages that contain every word, ignoring case. A word matches anywhere inside the text, so Korean
-words match with their particles attached. Thinking is left out unless \fB\-\-thinking\fR.
+words match with their particles attached. Each argument is one word: spaces inside a quoted argument
+are part of it, so \fB\(aqrsync options\(aq\fR finds that phrase as written. Thinking is left out unless
+\fB\-\-thinking\fR. When nothing matches, hints on standard error say what to try next (another target,
+\fB\-\-thinking\fR, fewer words or filters).
 Prints each match under its session's number and its message number (\fB@\fR\fIseq\fR), newest first unless \fB\-\-sort\fR, with
 the matched words highlighted. \fB\-w\fR sets how much of each message is shown, and \fB\-A\fR, \fB\-B\fR and
 \fB\-C\fR add the messages around each match. The \fIseq\fR is what \fBshow \-\-around\fR takes.
