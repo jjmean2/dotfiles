@@ -50,12 +50,15 @@ vim.keymap.set({ "n", "t" }, "<C-M-_>", terminal_cwd, { desc = "which_key_ignore
 -- <C-LeftMouse> 는 그대로 쓴다. 커서 지우기의 내장 키 <C-L> 은 LazyVim 의 창 이동(<C-w>l)이 덮어써서 안 되므로
 -- <leader>mc 를 둔다. 나머지는 내장 키(Q·gQ·q=·zq)와 같은 동작인데, which-key 에 목록이 뜨게 하려고 함께 둔다.
 -- :help multicursor
-require("which-key").add({ { "<leader>m", group = "multicursor" } })
-vim.keymap.set("n", "<leader>mc", function()
-  vim.api.nvim_buf_clear_namespace(0, vim.api.nvim_create_namespace("nvim.multicursor"), 0, -1)
-end, { desc = "Clear Cursors (CTRL-L)" })
-vim.keymap.set("n", "<leader>mr", "gQ", { desc = "Restore Cursors (gQ)" })
-vim.keymap.set("n", "<leader>ma", "Q", { desc = "Toggle Cursor Here (Q)" })
-vim.keymap.set("n", "<leader>mz", "zq", { desc = "Cursors at Motion Targets (zq)" })
--- 'follow' 는 버퍼별 옵션이라 Snacks.toggle.option 의 기본(local scope)과 맞는다. which-key 에 켜짐·꺼짐이 보인다.
-Snacks.toggle.option("follow", { name = "Cursor Follow Mode (q=)" }):map("<leader>mf")
+-- 0.12 이하에서는 Q·gQ 가 다른 명령(매크로 재실행·Ex 모드)이고 zq·'follow' 가 없으므로 0.13 이상에서만 건다.
+if vim.fn.has("nvim-0.13") == 1 then
+  require("which-key").add({ { "<leader>m", group = "multicursor" } })
+  vim.keymap.set("n", "<leader>mc", function()
+    vim.api.nvim_buf_clear_namespace(0, vim.api.nvim_create_namespace("nvim.multicursor"), 0, -1)
+  end, { desc = "Clear Cursors (CTRL-L)" })
+  vim.keymap.set("n", "<leader>mr", "gQ", { desc = "Restore Cursors (gQ)" })
+  vim.keymap.set("n", "<leader>ma", "Q", { desc = "Toggle Cursor Here (Q)" })
+  vim.keymap.set("n", "<leader>mz", "zq", { desc = "Cursors at Motion Targets (zq)" })
+  -- 'follow' 는 버퍼별 옵션이라 Snacks.toggle.option 의 기본(local scope)과 맞는다. which-key 에 켜짐·꺼짐이 보인다.
+  Snacks.toggle.option("follow", { name = "Cursor Follow Mode (q=)" }):map("<leader>mf")
+end
