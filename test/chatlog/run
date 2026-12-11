@@ -245,6 +245,25 @@ if [ "$(printf '%s\n' "$OUT" | cut -f6,7 | tr '\t\n' ', ')" = "context,1 hit,1 "
 else no "--collapse -B" "$OUT"; fi
 c search --db "$DB" -l --collapse rsync
 if [ $RC = 2 ]; then ok "search -l 은 --collapse 와 함께 못 준다"; else no "-l --collapse rc=$RC"; fi
+c search --db "$DB" --porcelain '아카이브 모드'
+r1=$RC; o1=$OUT; c search --db "$DB" --porcelain '모드 아카이브'
+if [ $r1 = 0 ] && [ "$(printf '%s\n' "$o1" | cut -f2)" = 5 ] && [ $RC = 1 ]; then ok "search: 인자 안의 띄어쓰기는 구절 (순서가 다르면 안 맞는다)"
+else no "구절" "$o1 / $OUT"; fi
+c search --db "$DB" --porcelain 아카이브 모드
+if [ $RC = 0 ]; then ok "search: 인자가 따로면 낱말이 따로"; else no "따로 낱말" "$OUT"; fi
+c search --db "$DB" --porcelain '는 아'
+if [ $RC = 0 ] && [ "$(printf '%s\n' "$OUT" | cut -f2)" = 5 ]; then ok "search: 세 글자 짧은 구절도 (LIKE)"; else no "짧은 구절" "$OUT"; fi
+c search --db "$DB" --color always '아카이브 모드'
+if has $'\033[1;31m아카이브 모드'; then ok "search: 구절을 한 덩이로 칠한다"; else no "구절 색" "$OUT"; fi
+c search --db "$DB" --role user 없는말xyz 또
+if [ $RC = 1 ] && case $ERR in *"try --live"*) true ;; *) false ;; esac && case $ERR in *"--thinking"*) true ;; *) false ;; esac \
+   && case $ERR in *"same message"*) true ;; *) false ;; esac && case $ERR in *"filters"*) true ;; *) false ;; esac && [ -z "$OUT" ]
+then ok "search: 못 찾으면 stderr 에 다음에 해 볼 것 (보관소 → --live, --thinking, 낱말 수, 조건)"; else no "힌트" "$ERR"; fi
+c search --db "$DB" --thinking 'xyz 없는'
+if case $ERR in *"quoted phrase"*) true ;; *) false ;; esac && ! case $ERR in *"--thinking"*) true ;; *) false ;; esac
+then ok "search: 구절 힌트, --thinking 을 줬으면 그 힌트는 없다"; else no "구절 힌트" "$ERR"; fi
+c search --db "$DB" rsync
+if [ -z "$ERR" ]; then ok "search: 찾으면 힌트가 없다"; else no "찾았는데 힌트" "$ERR"; fi
 c search --db "$DB" --sort bogus a
 if [ $RC = 2 ]; then ok "search --sort 는 정한 값만"; else no "--sort bogus rc=$RC"; fi
 c search --db "$DB"
@@ -441,6 +460,8 @@ c search "${SRC[@]}" --fts 'rsync NOT 알려줘'
 if has "아카이브" && ! has "알려줘"; then ok "원본 search --fts"; else no "src fts" "$OUT$ERR"; fi
 c search "${SRC[@]}" 없는말xyz
 if [ $RC = 1 ]; then ok "원본 search: 없으면 종료 코드 1"; else no "src 없음 rc=$RC"; fi
+OUT=$(CHATLOG_DB=$DB python3 "$C" search "${SRC[@]}" 없는말xyz 2>&1 >/dev/null)
+if has "without --live" && ! has "try --live"; then ok "원본 search: 못 찾고 보관소가 있으면 보관소를 권한다"; else no "src 힌트" "$OUT"; fi
 c show "${SRC[@]}" aaaa
 if has "> rsync 옵션을 알려줘" && has "⏺ Bash(man rsync | head)" && has "from the original files: claude"; then ok "show --claude <id 앞부분>, 원본에서 읽었다고 적는다"; else no "src show" "$OUT$ERR"; fi
 n=$(printf '%s\n' "$ls1" | grep comp-1 | cut -f1)

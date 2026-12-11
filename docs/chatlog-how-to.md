@@ -90,7 +90,9 @@ $ chatlog search rsync
 - `#1` 은 세션 번호(`show 1` 로 연다), `@5` 는 그 세션 안의 메시지 번호다.
 - 낱말을 여럿 주면 모두 든 메시지만 찾는다. 대소문자를 가리지 않고, 낱말이 글 어디에 있어도 맞으므로
   `옵션` 으로 `옵션을` 을 찾는다.
-- 띄어쓰기는 낱말을 나눈다. `아카이브모드` 는 `아카이브 모드` 를 찾지 못하니 `chatlog search 아카이브 모드` 로 친다.
+- 인자 하나가 낱말 하나다. `chatlog search 아카이브 모드` 는 두 낱말이 한 메시지 어디에든 있으면 맞고,
+  `chatlog search '아카이브 모드'` 는 그 구절이 띄어쓰기까지 그대로 있어야 맞는다 (grep 처럼). `아카이브모드` 는 `아카이브 모드` 를 찾지 못한다.
+- 못 찾으면 다음에 해 볼 것을 stderr 에 적는다: 보관소면 `--live`, 원본이면 보관소, `--thinking`, 낱말이나 조건 줄이기, 구절이면 낱말로 나누기.
 - 도구 입력(명령, 파일 경로)과 도구 출력도 찾는다. 에이전트의 생각은 `--thinking` 을 줘야 찾는다.
 - 기본으로 50개까지 낸다. `-n 0` 이면 모두.
 - 최근 메시지부터 낸다. 순서를 바꾸는 법은 아래 "결과의 순서".
@@ -307,13 +309,17 @@ jw 플러그인의 `chatlog` 스킬(`/jw:chatlog`)이 Claude Code 에게 이 도
 
 ```sh
 chatlog search --live --exclude "$CLAUDE_CODE_SESSION_ID" -l retry          # 1. 어느 세션인지 (지금 대화는 빼고)
-chatlog search --live --session 42 -w 300 -C 2 retry                        # 2. 그 세션 안 어디인지
+chatlog search --live --session 42 -n 10 -w 200 -C 1 retry                  # 2. 그 세션 안 어디인지
 chatlog show --live --seq --around 120 -C 5 42                              # 3. 그 부분만 읽기
 ```
 
 `$CLAUDE_CODE_SESSION_ID` 는 Claude Code 가 Bash 도구에 넘기는 지금 세션의 id 다 (세션 기록 파일의 이름과 같다).
 `chatlog` 자신은 지금 대화가 무엇인지 모른다. 스킬은 이 셸 변수 대신 스킬 본문의 `${CLAUDE_SESSION_ID}` 를 쓴다: Claude Code 가
 스킬을 읽힐 때 값으로 바꿔 넣으므로 명령에 값이 그대로 들어간다. 변수가 든 명령은 권한 검사가 미리 확인하지 못해 막힌다.
+
+스킬은 에이전트에게 작은 `-n` · `-w` 로 시작하라고 한다 (기본 50개 · 160글자는 사람이 훑는 값). 정규식, 서브에이전트의 기록,
+`chatlog` 이 버린 원본 필드가 필요할 때만 Claude 의 JSONL 을 `grep -rnoE --include='*.jsonl' '.{0,100}<정규식>.{0,100}' <디렉터리>`
+로 읽게 한다. 줄 전체를 내는 grep 은 줄마다 도구 출력이 들어 수 MB 가 되기 때문이다.
 
 ## import 없이 지금 기록에서 바로 보기
 
