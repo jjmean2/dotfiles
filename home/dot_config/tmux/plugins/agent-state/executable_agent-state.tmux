@@ -8,9 +8,10 @@
 #
 # 만드는 것 (조각의 내용은 아래 옵션에, 슬롯에는 그 참조만 넣는다. 끄면 옵션이 비어 아무것도 그리지 않는다)
 #   @agent_badge        → @slot_tab        탭용. 그 윈도우의 모든 패널 중 가장 급한 상태 하나 (+ 대기 개수)
-#   @agent_tab_alert    → @slot_tab_alert  탭 바탕용. 대기가 있는 윈도우는 attn, 오류는 err, 아니면 빈 값.
-#                                          기본 층이 그 탭의 바탕을 신호색으로 칠한다 (어떻게 칠할지는 기본 층이 정한다)
-#   @agent_summary      → @slot_right      상태바용. 모든 세션을 통틀어 상태별 개수 "◆2 ✘1 ✔1 ⋯3" (0 인 것은 뺀다)
+#   @agent_tab_alert    → @slot_tab_alert  탭의 주의 단계. 대기가 있는 윈도우는 attn, 오류는 err, 아니면 빈 값.
+#                                          기본 층이 그 탭의 번호 칩을 신호색으로 칠한다 (어떻게 칠할지는 기본 층이 정한다)
+#   @agent_summary      → @slot_right      상태바용. 모든 세션을 통틀어 상태별 개수 "◆2 ✘1 ✔1 ⋯3" (0 인 것은 뺀다).
+#                                          기본 층에 알약이 있으면 로봇 아이콘과 함께 알약 하나에 담는다
 #   @agent_pane_badge   → @slot_pane       패널 테두리용. 그 패널의 상태
 #   @agent_st           패널의 상태 식: @agent_state 가 있으면 그것, 없으면 진행 표시 #{pane_pb_state} 에서 (위 모든 조각이 쓴다)
 #                       — 백그라운드 세션은 자기 tty 로 OSC 9;4 를 내고 데몬이 붙어 있는 패널로 넘겨 주므로 여기로 잡힌다
@@ -43,8 +44,10 @@
 #                                 빈 값이면 정보 없음을 찾지 않는다
 #                                 기본값은 tmux.conf 팔레트의 신호색 @c_run @c_attn @c_ok @c_err 이다 (참조로 넣으므로
 #                                 팔레트를 바꾸면 따라간다). 팔레트가 없는 설정에서는 #3b9eff #ffc400 #22e06b #ff3d5a.
-#                                 탭 바탕을 칠하는 색은 여기가 아니라 기본 층이 정한다 (@c_attn, @c_err).
-#   @agent-state-tab-paint        on      off 면 탭 바탕을 칠하게 하지 않는다 (아이콘만)
+#                                 탭의 번호 칩을 칠하는 색은 여기가 아니라 기본 층이 정한다 (@c_attn, @c_err).
+#   @agent-state-tab-paint        on      off 면 탭에 주의 단계를 올리지 않는다 (아이콘만. 칠하는 것은 기본 층의 번호 칩)
+#   @agent-state-icon-summary     (로봇)  상태바 요약 알약의 머리 아이콘. 기본 층에 알약이 없으면 쓰지 않는다
+#   @agent-state-color-summary    기본 @c_sub (없으면 #a6adc8)
 #   @agent-state-clear-on-focus   on      off 면 done 을 들어와도 지우지 않는다 (다음 프롬프트까지 남는다)
 #   @agent-state-tree-key         a       빈 값이면 묶지 않는다
 #   @agent-state-jump-key         M-a
@@ -101,6 +104,9 @@ c_wait=$(opt @agent-state-color-waiting "$(tok @c_attn '#ffc400')")
 c_done=$(opt @agent-state-color-done "$(tok @c_ok '#22e06b')")
 c_err=$(opt @agent-state-color-error "$(tok @c_err '#ff3d5a')")
 tab_paint=$(optd @agent-state-tab-paint on)
+# 상태바 요약 알약의 머리 아이콘 (기본 층에 알약이 있을 때만 쓴다). 기본은 Nerd Font 의 로봇(U+F06A9).
+i_sum=$(optd @agent-state-icon-summary "$(printf '\363\260\232\251')")   # U+F06A9 의 UTF-8 (macOS bash 3.2 는 $'\U' 를 모른다)
+c_sum=$(opt @agent-state-color-summary "$(tok @c_sub '#a6adc8')")
 # 모아 보기 전용. 탭·상태바·테두리에는 내지 않는다(그 둘은 "할 일 없음" 이라 눈에 띌 이유가 없다).
 i_idle=$(optd @agent-state-icon-idle '○')
 i_unk=$(optd @agent-state-icon-unknown '◌')
@@ -116,9 +122,6 @@ tmux set -g @agent_cmds "$cmds_re"     # status 가 읽는다 (기본값을 두 
 paint() { if [ -n "$1" ]; then printf '#[fg=%s]%s#[default]' "$1" "$2"; else printf '%s' "$2"; fi; }
 # 굵게 + 색. 모아 보기의 상태 글자용 (목록에서 눈에 먼저 들어오게)
 paint_b() { if [ -n "$1" ]; then printf '#[fg=%s]#[bold]%s#[default]' "$1" "$2"; else printf '#[bold]%s#[default]' "$2"; fi; }
-# 탭용: 기본 층이 그 탭의 바탕을 밝은 색으로 칠했으면(@tab_filled: 벨 탭, 주의가 올라온 탭) 색을 입히지 않고 탭 글자색을 쓴다.
-# 아이콘이 바탕과 같은 색이라 묻히기 때문이다. 기본 층에 그 식이 없으면 빈 값이라 늘 색을 입힌다.
-paint_tab() { if [ -n "$1" ]; then printf '#{?#{E:@tab_filled},,#[fg=%s]}%s#[default]' "$1" "$2"; else printf '%s' "$2"; fi; }
 
 # 패널의 상태 = 패널 옵션 @agent_state 가 있으면 그것(훅이 자기 패널을 알 때 — 이유까지 있다), 없으면 진행 표시
 # #{pane_pb_state} 에서 읽는다(훅이 자기 tty 로 낸 OSC 9;4. 백그라운드 세션은 데몬이 붙어 있는 패널로 넘겨 준다).
@@ -135,13 +138,13 @@ tmux set -g @agent_st "$st"     # jump·ack 스크립트와 사람이 쓸 수 �
 # #{P:a,b} 의 쉼표는 "활성 패널용 포맷" 구분자라 구분자로 공백을 쓴다.
 all="#{P:$st }"
 n_wait="#{n:#{P:#{?#{==:$st,waiting},x,}}}"
-badge="#{?#{m:*waiting*,$all}, $(paint_tab "$c_wait" "$i_wait#{?#{e|>|:$n_wait,1},$n_wait,}"),"
-badge+="#{?#{m:*error*,$all}, $(paint_tab "$c_err" "$i_err"),"
-badge+="#{?#{m:*done*,$all}, $(paint_tab "$c_done" "$i_done"),"
-badge+="#{?#{m:*running*,$all}, $(paint_tab "$c_run" "$i_run"),}}}}"
+badge="#{?#{m:*waiting*,$all}, $(paint "$c_wait" "$i_wait#{?#{e|>|:$n_wait,1},$n_wait,}"),"
+badge+="#{?#{m:*error*,$all}, $(paint "$c_err" "$i_err"),"
+badge+="#{?#{m:*done*,$all}, $(paint "$c_done" "$i_done"),"
+badge+="#{?#{m:*running*,$all}, $(paint "$c_run" "$i_run"),}}}}"
 tmux set -g @agent_badge "$badge"
 
-# 탭 바탕: 주의 단계만 낸다 (대기 = attn, 오류 = err). 기본 층이 보고 있지 않은 탭을 그 단계의 신호색으로 칠한다
+# 탭의 주의: 단계만 낸다 (대기 = attn, 오류 = err). 기본 층이 보고 있지 않은 탭의 번호 칩을 그 단계의 신호색으로 칠한다
 # (보고 있는 탭은 "여기" 를 보여 주는 원래 색 그대로다).
 if [ "$tab_paint" = on ]; then
   tmux set -g @agent_tab_alert "#{?#{m:*waiting*,$all},attn,#{?#{m:*error*,$all},err,}}"
@@ -152,7 +155,7 @@ fi
 # 상태바 요약: #{S:#{W:#{P:…}}} 로 모든 세션의 모든 윈도우의 모든 패널을 훑어 상태별로 센다. 탭에는 지금 세션의 윈도우만 보이므로
 # 다른 세션(다른 프로젝트)의 에이전트가 기다리는 것은 여기서 보인다.
 count() { printf '#{n:#{S:#{W:#{P:#{?#{==:%s,%s},x,}}}}}' "$st" "$1"; }
-summary=''
+items=''
 for s in waiting error done running; do
   case $s in
     waiting) c=$c_wait i=$i_wait ;;
@@ -161,11 +164,17 @@ for s in waiting error done running; do
     running) c=$c_run  i=$i_run ;;
   esac
   n=$(count "$s")
-  summary+="#{?#{e|>|:$n,0},$(paint "$c" "$i$n") ,}"
+  items+="#{?#{e|>|:$n,0}, $(paint "$c" "$i$n"),}"
 done
-# 상태바 오른쪽의 조각 규칙(내용 + 공백 둘)을 맞춘다: 하나라도 있으면 끝에 공백을 하나 더 붙인다.
+# 상태바 오른쪽의 조각 규칙(tmux.conf 4번 섹션의 확장 슬롯): 기본 층에 알약(@pill_open)이 있으면 머리 아이콘과 함께 알약 하나에 담고,
+# 없으면 예전처럼 "내용 + 공백 둘" 로 낸다. 어느 쪽이든 아무 상태도 없으면 아무것도 내지 않는다.
+# 개수마다 앞에 공백이 붙는다. 알약에서는 머리 아이콘과의 간격이 되고, 알약이 없으면 앞 조각의 끝 공백 둘에 한 칸이 더해질 뿐이다.
 any="#{n:#{S:#{W:#{P:#{?$st,x,}}}}}"
-summary+="#{?#{e|>|:$any,0}, ,}"
+if [ -n "$(tmux show-option -gqv @pill_open)" ]; then
+  summary="#{?#{e|>|:$any,0},#{E:@pill_open}$(paint "$c_sum" "$i_sum")$items#{E:@pill_close},}"
+else
+  summary="#{?#{e|>|:$any,0},$items  ,}"
+fi
 tmux set -g @agent_summary "$summary"
 
 pane="#{?#{==:$st,waiting},$(paint "$c_wait" "$i_wait") ,"
