@@ -11,13 +11,15 @@
 -- 카테고리가 커지면 그 카테고리만 디렉토리로 바꾼다: require("launch") 는 launch/init.lua 도 찾는다.
 -- 각 카테고리는 prefix 를 받는 함수를 돌려준다 (전역 변수 없이 공용 값을 넘기려고).
 
--- prefix: ctrl+q. Rex 키는 모두 "ctrl+q > …" 로 시작한다 (tmux 의 prefix 와 같은 꼴).
---   ctrl 인 까닭: iOS 앱에는 cmd 가 없다.
---   q 인 까닭: ctrl+b 는 Rex 안의 tmux, ctrl+g 는 fzf-git, ctrl+a·t·s·space 도 이미 쓴다.
---   ctrl+q 의 원래 뜻(zsh push-line)은 Option+q 에 있다 (shell/rc.zsh).
--- 두 번 누르면 프로그램에 ctrl+q 를 보낸다 (tmux 의 send-prefix).
-local PREFIX = "ctrl+q"
-rex.bind(PREFIX .. ">" .. PREFIX, "pane.send_key", { key = PREFIX })
+-- 키 바인딩은 두 갈래다.
+--   tmux 식: 모두 PREFIX(cmd+b) 뒤에 둔다. 글자는 tmux 의 prefix 키와 같게 (~/.config/tmux/tmux.conf).
+--   Rex 식: 그 밖의 단축키. Rex 기본 단축키는 하나도 가리지 않는다 — 같은 기능에 두 갈래 키가 다 있어도 된다.
+-- 왜 cmd+b 인가: cmd 는 터미널이 프로그램에 보내지 않는 키라 zsh·nvim·tmux 어디와도 겹치지 않는다
+--   (ctrl 은 어느 키든 셸이나 nvim 이 이미 쓴다). b 는 tmux 의 C-b 와 같은 자리이고 Rex 기본 단축키가 없다.
+--   Rex 안에서 진짜 tmux 를 띄워도 그쪽은 ctrl+b, Rex 는 cmd+b 라 부딪히지 않는다.
+-- 예전 prefix ctrl+q 는 iOS 앱 때문이었지만 iOS 앱은 키 시퀀스가 듣지 않는 듯해(2026-12-11 실측) 없앴다.
+-- tmux 의 send-prefix(두 번 누르기)는 없다: 터미널 프로그램은 cmd+b 를 받을 수 없다.
+local PREFIX = "cmd+b"
 
 require("layout")(PREFIX)
 require("launch")(PREFIX)
