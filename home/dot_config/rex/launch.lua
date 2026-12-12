@@ -181,4 +181,12 @@ return function(prefix)
 	for _, t in ipairs(TOOLS) do
 		rex.bind(prefix .. ">y>" .. t.key, "tool", { name = t.id })
 	end
+
+	-- tmux 에서 prefix 바로 뒤에 둔 도구 키도 같게 (메뉴를 거치지 않는다)
+	rex.bind(prefix .. ">e", "tool", { name = "nvim" })
+	rex.bind(prefix .. ">b", "tool", { name = "btop" })
+	rex.bind(prefix .. ">shift+g", "tool", { name = "lazygit" }) -- G
+
+	-- prefix a: tmux 는 agent-state 의 에이전트 모아 보기, Rex 는 자기 Activity 목록(에이전트 상태 포함)
+	rex.bind(prefix .. ">a", "pane.view_activity")
 end
