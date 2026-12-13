@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # ==============================================================================
-# OSC 133 셸 통합 (bash): tmux 와 Neovim :terminal 용
-# 위치: ~/.config/shell/terminal/osc133.bash  (rc.sh 가 terminal/ 을 읽고, 이 파일이 $TMUX 나 $NVIM 안에서만 적용한다)
+# OSC 133 셸 통합 (bash): tmux, Neovim :terminal, Rex 용
+# 위치: ~/.config/shell/terminal/osc133.bash  (rc.sh 가 terminal/ 을 읽고, 이 파일이 $TMUX·$NVIM 안이나 Rex 에서만 적용한다)
 # ==============================================================================
 #
 # osc133.zsh 의 bash 판. 왜 필요한지, 마크의 뜻, tmux·nvim 이 마크로 하는 일은 그 파일 머리말에 있다.
@@ -27,14 +27,14 @@
 #   - tmux·nvim 안에서는 iTerm2 통합 스크립트를 함께 소싱하지 않는다 (iterm2.bash 머리말).
 #   - 변수는 export 하지 않는다. 안에서 띄운 bash·zsh 는 자기 조건을 보고 따로 켜진다.
 #
-# 확인 방법 (tmux 나 nvim :terminal 안의 bash 에서):
+# 확인 방법 (tmux·nvim :terminal 안이나 Rex 의 bash 에서):
 #   echo "${PS1@Q}" | grep -o '133;[AB]'    → 133;A, 133;B
 #   echo "${PS0@Q}"                          → ...133;C...
 #   false; (tmux 안이면) tmux display -p '#{pane_command_status}'  → 1
 
 _osc133_shell_integration() {
 	[[ $- == *i* ]] || return 0
-	[[ -n $TMUX || -n $NVIM ]] || return 0
+	[[ -n $TMUX || -n $NVIM || $TERM_PROGRAM == rex ]] || return 0
 	[[ -z ${_osc133_loaded-} ]] || return 0 # 이미 로드됨 (source ~/.bashrc 재실행 대비)
 	_osc133_loaded=1
 
