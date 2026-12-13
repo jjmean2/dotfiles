@@ -35,7 +35,7 @@ font-codepoint-map = U+1F150-U+1F169=Apple Symbols
 # font-codepoint-map = U+1F150-U+1F169=SF Compact
 
 # 기본 표시가 이모지(Unicode Emoji_Presentation=Yes)인데 위 폰트들이 가로채 단색 기호로 작게 그리던 글자를
-# Apple Color Emoji 로 되돌린다. 예: tmux 상태바의 caffeinate 표시 ☕ 가 D2Coding 의 작은 단색 컵으로 보였다.
+# Apple Color Emoji 로 되돌린다. 예: 예전 tmux 상태바의 caffeinate 표시 ☕ 가 (지금은 Nerd Font 글리프) D2Coding 의 작은 단색 컵으로 보였다.
 # Ghostty 는 font-family 목록(Fira Code → D2Coding)에 그 글자가 있으면 이모지 폰트보다 먼저 쓴다.
 #   D2Coding (19): ◽◾ ☔☕ ♈~♓(별자리 12) ♿ ⚓ ⚡      Fira Code (1): 🌐
 # 일부러 이 20자만 고른다. U+2600-27BF 처럼 넓게 잡으면 ✓ ★ ⚠ 처럼 글자 모양(1칸)으로 쓰는 기호까지 2칸짜리
