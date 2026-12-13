@@ -169,7 +169,8 @@ done
 # 메타 줄 오른쪽의 조각 규칙(tmux.conf 4번 섹션의 확장 슬롯): 기본 층에 알약(@pill_open)이 있으면 머리 아이콘과 함께 알약 하나에 담고,
 # 없으면 예전처럼 "내용 + 공백 둘" 로 낸다. 어느 쪽이든 아무 상태도 없으면 아무것도 내지 않는다.
 # 개수마다 앞에 공백이 붙는다. 알약에서는 머리 아이콘과의 간격이 되고, 알약이 없으면 앞 조각의 끝 공백 둘에 한 칸이 더해질 뿐이다.
-any="#{n:#{S:#{W:#{P:#{?$st,x,}}}}}"
+# any 는 위에서 그리는 네 상태만 센다. idle 은 요약에 나오지 않으므로(모아 보기에서만) 세면 머리 아이콘만 든 빈 알약이 남는다.
+any="#{n:#{S:#{W:#{P:#{?#{m/r:^(waiting|error|done|running)$,$st},x,}}}}}"
 if [ -n "$(tmux show-option -gqv @pill_open)" ]; then
   summary="#{?#{e|>|:$any,0},#{E:@pill_open}$(paint "$c_sum" "$i_sum")$items#{E:@pill_close},}"
 else
