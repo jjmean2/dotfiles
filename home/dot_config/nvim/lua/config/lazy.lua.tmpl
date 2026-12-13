@@ -51,6 +51,8 @@ if not (vim.uv or vim.loop).fs_stat(lazypath) then
 end
 vim.opt.rtp:prepend(lazypath)
 
+local ghostty_vim = "/Applications/Ghostty.app/Contents/Resources/nvim/site" -- 아래 performance.rtp.paths
+
 require("lazy").setup({
   spec = {
     -- add LazyVim and import its plugins
@@ -74,6 +76,10 @@ require("lazy").setup({
   }, -- automatically check for plugin updates
   performance = {
     rtp = {
+      -- Ghostty 설정 파일(filetype=ghostty)의 syntax 는 nvim 에 없고 앱이 싣고 온다.
+      -- rtp.reset 이 setup 때 runtimepath 를 초기화하므로 --cmd 나 이보다 앞의 rtp:append 는 지워진다.
+      -- 여기 적은 경로는 초기화 뒤에 더해진다. 앱이 없는 머신(Linux 등)에서는 넣지 않는다.
+      paths = vim.fn.isdirectory(ghostty_vim) == 1 and { ghostty_vim } or {},
       -- disable some rtp plugins
       disabled_plugins = {
         "gzip",
