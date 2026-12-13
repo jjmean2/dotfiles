@@ -5,8 +5,8 @@
 --   display-panes(q)·detach(d) 처럼 Rex 에 같은 기능이 없는 것.
 
 -- Rex 키 표기: 쉬프트 글자는 "shift+원래 글자" 로 쓴다 (US 배열, Rex 는 쉬프트 전 글자로 맞춘다).
-local function seq(prefix, key)
-	return prefix .. ">" .. key
+local function seq(...)
+	return table.concat({ ... }, ">")
 end
 
 local DIRS = { "left", "right", "up", "down" }
@@ -157,10 +157,20 @@ return function(prefix)
 	for i = 0, 9 do
 		rex.bind(seq(prefix, tostring(i)), "client.tab.goto", { index = i + 1 })
 	end
+	-- ' 와 두 자리: 10번째 넘는 탭으로 가기 (tmux 의 prefix ' 처럼 번호를 친다). 번호는 Rex 를 따라 1부터:
+	--   prefix ' 0 5 는 5번 탭, prefix ' 1 2 는 12번 탭. 늘 두 자리로 친다 — ' 1 과 ' 1 2 를 함께 두면
+	--   1 에서 끝난 건지 다음 숫자를 기다릴지 갈리기 때문이다. 없는 번호는 아무 일도 안 한다.
+	for n = 1, 99 do
+		rex.bind(seq(prefix, "'", tostring(math.floor(n / 10)), tostring(n % 10)), "client.tab.goto", { index = n })
+	end
 	-- l(마지막 창)·;(마지막 pane): Rex 는 "직전" 이 탭·블록을 가리지 않는 이동 기록 하나라 둘 다 뒤로 가기.
 	rex.bind(seq(prefix, "l"), "client.navigate.back")
 	rex.bind(seq(prefix, ";"), "client.navigate.back")
-	rex.bind(seq(prefix, "w"), "pane.go_to") -- choose-tree -w 대신 Go to Anything (탭·블록 검색)
+	-- choose-tree -w 대신 Go to Anything (탭·블록 검색).
+	-- Rex 앱 설정 Developer → New Quick Switcher(실험)를 켜야 한다: 꺼져 있으면 pane.go_to 가
+	-- "isn't available here right now" 로 거절된다 (Rex 1.0.0, 2026-12-13 실측). 앱 설정이라 머신마다 켠다.
+	-- Rex 업데이트 뒤 prefix w 가 안 먹으면 이 설정부터 본다.
+	rex.bind(seq(prefix, "w"), "pane.go_to")
 
 	-- 세션
 	rex.bind(seq(prefix, "s"), "session.switch")
