@@ -9,7 +9,7 @@
 # 만드는 것 (조각의 내용은 아래 옵션에, 슬롯에는 그 참조만 넣는다. 끄면 옵션이 비어 아무것도 그리지 않는다)
 #   @agent_badge        → @slot_tab        탭용. 그 윈도우의 모든 패널 중 가장 급한 상태 하나 (+ 대기 개수)
 #   @agent_tab_alert    → @slot_tab_alert  탭의 주의 단계. 대기가 있는 윈도우는 attn, 오류는 err, 아니면 빈 값.
-#                                          기본 층이 그 탭의 번호 칩을 신호색으로 칠한다 (어떻게 칠할지는 기본 층이 정한다)
+#                                          기본 층이 그 탭의 글자를 신호색으로 쓴다 (어떻게 칠할지는 기본 층이 정한다)
 #   @agent_summary      → @slot_right      상태바용. 모든 세션을 통틀어 상태별 개수 "◆2 ✘1 ✔1 ⋯3" (0 인 것은 뺀다).
 #                                          기본 층에 알약이 있으면 로봇 아이콘과 함께 알약 하나에 담는다
 #   @agent_pane_badge   → @slot_pane       패널 테두리용. 그 패널의 상태
@@ -44,8 +44,8 @@
 #                                 빈 값이면 정보 없음을 찾지 않는다
 #                                 기본값은 tmux.conf 팔레트의 신호색 @c_run @c_attn @c_ok @c_err 이다 (참조로 넣으므로
 #                                 팔레트를 바꾸면 따라간다). 팔레트가 없는 설정에서는 #3b9eff #ffc400 #22e06b #ff3d5a.
-#                                 탭의 번호 칩을 칠하는 색은 여기가 아니라 기본 층이 정한다 (@c_attn, @c_err).
-#   @agent-state-tab-paint        on      off 면 탭에 주의 단계를 올리지 않는다 (아이콘만. 칠하는 것은 기본 층의 번호 칩)
+#                                 탭의 글자를 쓰는 신호색은 여기가 아니라 기본 층이 정한다 (@c_attn, @c_err).
+#   @agent-state-tab-paint        on      off 면 탭에 주의 단계를 올리지 않는다 (아이콘만. 칠하는 것은 기본 층의 탭 글자)
 #   @agent-state-icon-summary     (로봇)  상태바 요약 알약의 머리 아이콘. 기본 층에 알약이 없으면 쓰지 않는다
 #   @agent-state-color-summary    기본 @c_sub (없으면 #a6adc8)
 #   @agent-state-clear-on-focus   on      off 면 done 을 들어와도 지우지 않는다 (다음 프롬프트까지 남는다)
@@ -144,7 +144,7 @@ badge+="#{?#{m:*done*,$all}, $(paint "$c_done" "$i_done"),"
 badge+="#{?#{m:*running*,$all}, $(paint "$c_run" "$i_run"),}}}}"
 tmux set -g @agent_badge "$badge"
 
-# 탭의 주의: 단계만 낸다 (대기 = attn, 오류 = err). 기본 층이 보고 있지 않은 탭의 번호 칩을 그 단계의 신호색으로 칠한다
+# 탭의 주의: 단계만 낸다 (대기 = attn, 오류 = err). 기본 층이 보고 있지 않은 탭의 글자를 그 단계의 신호색으로 쓴다
 # (보고 있는 탭은 "여기" 를 보여 주는 원래 색 그대로다).
 if [ "$tab_paint" = on ]; then
   tmux set -g @agent_tab_alert "#{?#{m:*waiting*,$all},attn,#{?#{m:*error*,$all},err,}}"
