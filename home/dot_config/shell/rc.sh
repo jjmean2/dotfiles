@@ -39,6 +39,19 @@ fi
 # 개인 도구 경로, 우선순위 가장 높게 설정 (+ tmux-dev 플러그인의 bin: tmux-dev project|worktree)
 PATH="$HOME/.jongwan/bin:$HOME/.config/tmux/plugins/tmux-dev/bin:$PATH"
 
+# 터미널 앱이 싣고 온 CLI. 그 앱 안에서 띄운 셸에만 PATH 가 들어가지만(Ghostty 는 GHOSTTY_BIN_DIR 을 넣고,
+# Rex 는 자기 셸에만 rex 를 둔다) 둘 다 어느 터미널에서 불러도 동작한다: rex 는 소켓으로 Rex 서버에 붙고,
+# ghostty +<액션> 도 Ghostty 밖에서 돈다. 그래서 앱이 깔려 있으면 맨 뒤에 붙인다 (이미 있으면 그대로).
+for _jw_bin in \
+	"/Applications/Ghostty.app/Contents/MacOS" \
+	"/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS"; do
+	case ":$PATH:" in
+	*":$_jw_bin:"*) ;;
+	*) [ -d "$_jw_bin" ] && PATH="$PATH:$_jw_bin" ;;
+	esac
+done
+unset _jw_bin
+
 # ==================================================
 # 🕹️ 터미널 설정
 # ==================================================
