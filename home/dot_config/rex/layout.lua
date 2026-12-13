@@ -56,6 +56,17 @@ local ANCHOR = {
 local EDGE_DIR = { top = "up", bottom = "down", left = "left", right = "right" }
 
 local function define_actions()
+	-- 크기를 한 번 바꾸고 크기 모드로 들어간다 (tmux 의 bind -r). 키 바인딩은 action 하나만 부를 수 있어서.
+	rex.action({
+		name = "resize_repeat",
+		title = "Resize Pane and Keep Resizing",
+		args = { direction = "string", amount = "number?" },
+		run = function(_ctx, args)
+			rex.client.queue("pane.resize", { direction = args.direction, amount = args.amount })
+			rex.client.queue("client.mode.enter", { name = "resize" })
+		end,
+	})
+
 	rex.action({
 		name = "move_block",
 		title = "Move Block",
@@ -169,8 +180,9 @@ return function(prefix)
 	for _, dir in ipairs(DIRS) do
 		rex.bind(seq(prefix, dir), "pane.focus", { direction = dir })
 		-- tmux 는 M-방향 5칸·C-방향 1칸. Rex 의 amount 는 칸이 아니라 나눈 영역의 % 다.
-		rex.bind(seq(prefix, "alt+" .. dir), "pane.resize", { direction = dir, amount = 5 })
-		rex.bind(seq(prefix, "ctrl+" .. dir), "pane.resize", { direction = dir, amount = 1 })
+		-- tmux 의 bind -r 처럼 이어 누를 수 있게, 한 번 조절하고 크기 모드로 들어간다 (아래 Rex 식).
+		rex.bind(seq(prefix, "alt+" .. dir), "resize_repeat", { direction = dir, amount = 5 })
+		rex.bind(seq(prefix, "ctrl+" .. dir), "resize_repeat", { direction = dir, amount = 1 })
 	end
 
 	-- 떠 있는 블록 (tmux 의 floating pane)
@@ -222,13 +234,18 @@ return function(prefix)
 	------------------------------------------------------------------------------------------------
 	-- Rex 식
 
-	-- 크기 모드: alt+cmd+r 로 들어가 방향키로 조절, enter 로 나온다. shift 를 누르면 크게.
+	-- 크기 모드: alt+cmd+r 로 들어가 방향키로 조절, enter·escape 로 나온다. shift 를 누르면 크게.
+	-- tmux 식 prefix alt·ctrl+방향 도 이 모드로 들어온다. Rex 모드에는 repeat-time 이 없어 저절로 풀리지 않는다.
+	-- exclusive 인 까닭: 풀리지 않은 채 alt+방향 을 가로채면 zsh(Option+↑↓ 히스토리)·nvim 이 그 키를 못 받는다.
 	-- cmd+r 은 Rex 기본 단축키(session.refresh)라 비켜 둔다.
 	rex.mode("resize", { exclusive = true })
 	rex.bind("alt+cmd+r", "client.mode.enter", { name = "resize" })
 	for _, dir in ipairs(DIRS) do
 		rex.bind("resize/" .. dir, "pane.resize", { direction = dir })
 		rex.bind("resize/shift+" .. dir, "pane.resize", { direction = dir, amount = 15 })
+		-- prefix alt·ctrl+방향 으로 들어왔을 때 같은 키를 이어 누를 수 있게
+		rex.bind("resize/alt+" .. dir, "pane.resize", { direction = dir, amount = 5 })
+		rex.bind("resize/ctrl+" .. dir, "pane.resize", { direction = dir, amount = 1 })
 	end
 	rex.bind("resize/=", "pane.balance")
 	rex.bind("resize/enter", "client.mode.exit")
