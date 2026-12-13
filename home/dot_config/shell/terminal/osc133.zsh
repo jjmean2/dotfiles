@@ -1,7 +1,7 @@
 # vim:ft=zsh
 # ==============================================================================
-# OSC 133 셸 통합 (zsh): tmux 와 Neovim :terminal 용
-# 위치: ~/.config/shell/terminal/osc133.zsh  (rc.sh 가 terminal/ 을 읽고, 이 파일이 $TMUX 나 $NVIM 안에서만 적용한다)
+# OSC 133 셸 통합 (zsh): tmux, Neovim :terminal, Rex 용
+# 위치: ~/.config/shell/terminal/osc133.zsh  (rc.sh 가 terminal/ 을 읽고, 이 파일이 $TMUX·$NVIM 안이나 Rex 에서만 적용한다)
 # ==============================================================================
 #
 # 셸은 자기 바로 위의 터미널과 대화한다. tmux 안에서는 그 터미널이 tmux 고, nvim 의 :terminal 안에서는 nvim 이다.
@@ -9,6 +9,9 @@
 # 받은 OSC 133 을 자기 그리드에 기록만 하고 바깥 터미널로 넘기지 않는다. 그래서 tmux 와 nvim 이
 # 프롬프트/명령/출력의 경계를 알 수 있도록 셸이 직접 마크를 보낸다.
 # 둘 다 같은 마크를 쓰므로 파일 하나로 둔다 (원래 tmux.zsh 였다. 2026-12-03 nvim 을 더하며 이름을 바꿨다).
+# Rex 는 마크를 받아 쓰지만(프롬프트 이동) Ghostty 와 달리 셸 통합을 주입하지 않고, 설치 명령도 없다 (Rex 1.0.0,
+# 2026-12-14 확인: 서버가 zsh 에 ZDOTDIR 로 넣는 스크립트는 `rex run` 의 명령을 돌릴 뿐 OSC 133 을 찍지 않는다).
+# 그래서 Rex 가 직접 띄운 셸($TERM_PROGRAM=rex)에서도 이 파일이 마크를 찍는다. Rex 안의 tmux 셸은 $TMUX 로 이미 켜진다.
 # bash 판은 osc133.bash 다. 코드는 나누지 않고, 마크의 뜻과 tmux·nvim 쪽 설명은 이 머리말에만 적는다.
 #
 # 마크(OSC 133, FinalTerm "시맨틱 프롬프트" 규약. iTerm2/Ghostty/kitty/WezTerm/tmux 공통):
@@ -29,6 +32,10 @@
 #   - 터미널 버퍼 Normal 모드의 [[ / ]] 가 이전/다음 프롬프트(A)로 간다 (nvim 기본 매핑)
 #   - lua/config/autocmds.lua 가 A 줄에 사인을 달고(실패한 명령은 빨강, D 의 종료 코드), [o / ]o 로 출력 시작(C)으로 간다
 #
+# Rex 가 이 마크로 하는 일:
+#   - cmd+↑ / cmd+↓ 가 이전/다음 프롬프트로 간다 (앱 기본 키, 액션 client.prompt.previous / client.prompt.next)
+#   - tmux 안에서는 tmux 가 마크를 넘기지 않아 Rex 의 키가 듣지 않는다. tmux 의 M-S-Up/Down 을 쓴다
+#
 # 구현 메모:
 #   - A/B 는 PS1 안에 %{...%} 로 넣어야 한다. precmd 에서 print 로 찍으면 ZLE 가 프롬프트
 #     줄을 다시 그리면서 줄을 통째로 지우는데, tmux 는 줄을 비울 때 플래그도 초기화한다.
@@ -46,11 +53,12 @@
 #   print -r -- ${(V)PS1}                              → %{^[]133;A^G%} ... %{^[]133;B^G%}
 #   Option+Shift+↑ = M-S-Up (tmux.conf 바인딩)         → 이전 프롬프트 줄로 이동
 # 확인 방법 (nvim :terminal 안에서): 같은 print 로 마크를 보고, <C-\><C-n> 뒤 [[ 로 이전 프롬프트에 간다
+# 확인 방법 (Rex 에서, tmux 밖): 같은 print 로 마크를 보고, 명령 몇 개 뒤 cmd+↑ 로 이전 프롬프트에 간다
 
 _osc133_shell_integration() {
     builtin emulate -L zsh -o no_warn_create_global -o no_aliases
     [[ -o interactive ]]        || builtin return 0
-    [[ -n $TMUX || -n $NVIM ]]  || builtin return 0
+    [[ -n $TMUX || -n $NVIM || $TERM_PROGRAM == rex ]] || builtin return 0
     (( ! ${+_osc133_fd} ))      || builtin return 0   # 이미 로드됨 (source ~/.zshrc 재실행 대비)
 
     # stdout 이 리다이렉트돼도 마크가 tmux·nvim 에 닿도록 TTY 에 직접 쓰는 fd 를 연다.
