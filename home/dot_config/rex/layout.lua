@@ -10,8 +10,129 @@ local function seq(prefix, key)
 end
 
 local DIRS = { "left", "right", "up", "down" }
+local VIM = { h = "left", j = "down", k = "up", l = "right" }
+local SMALL, BIG = 0.01, 0.05 -- 옮기기·늘리기 한 번의 양 (창에 대한 비율)
+local MIN = 0.1 -- 떠 있는 블록의 가장 작은 너비·높이
+
+-- 지금 블록이 든 떠 있는 레이어. 타일이면 nil.
+local function floating_layer(ctx)
+	if not ctx.block_id then
+		return nil
+	end
+	local view = assert(rex.session.view({}))
+	for _, w in ipairs(view.windows or {}) do
+		for _, l in ipairs(w.layers or {}) do
+			for _, b in ipairs(l.blocks or {}) do
+				if b.block_id == ctx.block_id then
+					return l.kind ~= "tiled" and l or nil
+				end
+			end
+		end
+	end
+end
+
+local function clamp(v, lo, hi)
+	return math.max(lo, math.min(hi, v))
+end
+
+-- 크기를 먼저 창 안으로 줄이고, 그 크기로 들어가게 자리를 맞춘다 (resize_layer 는 창 밖을 거절한다).
+local function set_bounds(layer, x, y, w, h)
+	w, h = clamp(w, MIN, 1), clamp(h, MIN, 1)
+	x, y = clamp(x, 0, 1 - w), clamp(y, 0, 1 - h)
+	return rex.session.resize_layer({ layer_id = layer.layer_id, bounds = { x, y, w, h } })
+end
+
+-- 붙일 자리 → 왼쪽 위 좌표. 가로·세로를 따로: 0 이면 왼쪽·위, 1 이면 오른쪽·아래, 0.5 면 가운데.
+local ANCHOR = {
+	["top-left"] = { 0, 0 },
+	["top-right"] = { 1, 0 },
+	["bottom-left"] = { 0, 1 },
+	["bottom-right"] = { 1, 1 },
+	top = { 0.5, 0 },
+	bottom = { 0.5, 1 },
+	left = { 0, 0.5 },
+	right = { 1, 0.5 },
+}
+local EDGE_DIR = { top = "up", bottom = "down", left = "left", right = "right" }
+
+local function define_actions()
+	rex.action({
+		name = "move_block",
+		title = "Move Block",
+		description = "떠 있는 블록은 그 방향으로 조금 옮기고, 타일 블록은 그쪽 블록과 맞바꾼다",
+		args = { direction = "string", amount = "number?" },
+		run = function(ctx, args)
+			local layer = floating_layer(ctx)
+			if not layer then
+				rex.client.queue("pane.move", { direction = args.direction })
+				return
+			end
+			local d = args.amount or SMALL
+			local x, y, w, h = unpack(layer.bounds)
+			local dx = ({ left = -d, right = d })[args.direction] or 0
+			local dy = ({ up = -d, down = d })[args.direction] or 0
+			return set_bounds(layer, x + dx, y + dy, w, h)
+		end,
+	})
+
+	rex.action({
+		name = "resize_float",
+		title = "Resize Floating Block",
+		description = "떠 있는 블록의 너비·높이를 바꾼다 (왼쪽 위는 그대로)",
+		args = { dw = "number?", dh = "number?" },
+		run = function(ctx, args)
+			local layer = floating_layer(ctx)
+			if not layer then
+				return nil, "not a floating block"
+			end
+			local x, y, w, h = unpack(layer.bounds)
+			return set_bounds(layer, x, y, w + (args.dw or 0), h + (args.dh or 0))
+		end,
+	})
+
+	rex.action({
+		name = "place_float",
+		title = "Place Floating Block",
+		description = "떠 있는 블록을 모서리·변에 붙인다. size: quarter·half·full (없으면 크기 그대로)",
+		args = { position = "string", size = "string?" },
+		run = function(ctx, args)
+			local layer = floating_layer(ctx)
+			if not layer then
+				-- 타일 블록: 변 쪽이면 그쪽 블록과 맞바꾼다 (모드를 그대로 둔다)
+				local dir = EDGE_DIR[args.position]
+				if dir then
+					rex.client.queue("pane.move", { direction = dir })
+				end
+				return
+			end
+			local a = assert(ANCHOR[args.position], "unknown position " .. tostring(args.position))
+			local _, _, w, h = unpack(layer.bounds)
+			if args.size == "full" then
+				w, h = 1, 1
+			elseif args.size == "quarter" then
+				w, h = 0.5, 0.5
+			elseif args.size == "half" then
+				-- 위·아래 변이면 가로 가득 세로 반, 왼쪽·오른쪽이면 그 반대
+				if a[2] ~= 0.5 then
+					w, h = 1, 0.5
+				else
+					w, h = 0.5, 1
+				end
+			end
+			local r, err = set_bounds(layer, a[1] * (1 - w), a[2] * (1 - h), w, h)
+			-- tmux 처럼 붙이고 나면 모드에서 나온다. 팔레트·CLI 에서 부르면 들어간 모드가 없어 키일 때만.
+			if ctx.origin == "key" then
+				rex.client.queue("client.mode.exit")
+			end
+			return r, err
+		end,
+	})
+end
+
 
 return function(prefix)
+	define_actions()
+
 	------------------------------------------------------------------------------------------------
 	-- tmux 식 (prefix 뒤)
 
@@ -57,18 +178,37 @@ return function(prefix)
 	rex.bind(seq(prefix, "shift+8"), "pane.new_floating") -- *
 	rex.bind(seq(prefix, "shift+-"), "pane.minimize_floating") -- _
 
-	-- prefix g: 블록 옮기기 모드 (tmux 의 move 키 테이블). enter·escape 로 나온다.
-	-- tmux 쪽은 떠 있는 pane 을 칸 단위로 옮기지만, Rex 의 pane.move 는 블록을 옆 자리와 맞바꾼다.
+	-- prefix g: 옮기기 모드 (tmux 의 move 키 테이블). enter·escape 로 나온다.
+	-- tmux 처럼 떠 있는 블록이면 레이어를 옮기고·늘리고·붙이고, 타일 블록이면 옆 블록과 맞바꾼다.
+	-- 단위는 tmux 의 칸이 아니라 창 너비·높이에 대한 비율이다.
 	rex.mode("move", { exclusive = true })
 	rex.bind(seq(prefix, "g"), "client.mode.enter", { name = "move" })
-	local VIM = { h = "left", j = "down", k = "up", l = "right" }
-	for key, dir in pairs(VIM) do
-		rex.bind("move/" .. key, "pane.move", { direction = dir })
-	end
-	for _, dir in ipairs(DIRS) do
-		rex.bind("move/" .. dir, "pane.move", { direction = dir })
-	end
 	rex.bind("move/enter", "client.mode.exit")
+	-- h j k l 조금, H J K L 많이 옮기기
+	for key, dir in pairs(VIM) do
+		rex.bind("move/" .. key, "move_block", { direction = dir, amount = SMALL })
+		rex.bind("move/shift+" .. key, "move_block", { direction = dir, amount = BIG })
+	end
+	-- alt+h·l 너비, alt+k·j 높이를 조금, alt+shift 로 많이 (tmux 처럼 오른쪽·아래 변이 움직인다)
+	local GROW = { h = { dw = -1 }, l = { dw = 1 }, k = { dh = -1 }, j = { dh = 1 } }
+	for key, g in pairs(GROW) do
+		for mod, amount in pairs({ ["alt+"] = SMALL, ["alt+shift+"] = BIG }) do
+			rex.bind("move/" .. mod .. key, "resize_float", { dw = (g.dw or 0) * amount, dh = (g.dh or 0) * amount })
+		end
+	end
+	-- 붙이기: 1~4 모서리, 방향키 변 가운데 (크기 그대로), alt+1~4 사분면, alt+방향 반쪽, 0 창 가득.
+	-- tmux 처럼 붙이고 나면 모드에서 나온다. 타일 블록에서 방향키는 그쪽 블록과 맞바꾼다.
+	local CORNERS = { "top-left", "top-right", "bottom-left", "bottom-right" }
+	for i, pos in ipairs(CORNERS) do
+		rex.bind("move/" .. i, "place_float", { position = pos })
+		rex.bind("move/alt+" .. i, "place_float", { position = pos, size = "quarter" })
+	end
+	local EDGES = { up = "top", down = "bottom", left = "left", right = "right" }
+	for dir, pos in pairs(EDGES) do
+		rex.bind("move/" .. dir, "place_float", { position = pos })
+		rex.bind("move/alt+" .. dir, "place_float", { position = pos, size = "half" })
+	end
+	rex.bind("move/0", "place_float", { position = "top-left", size = "full" })
 
 	-- 복사·스크롤
 	rex.bind(seq(prefix, "["), "pane.copy_mode.enter")
