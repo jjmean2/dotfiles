@@ -1,6 +1,6 @@
 #!/bin/sh
 # 사람이 띄운 caffeinate 가 있으면 "on" 을 출력한다. 없으면 아무것도 출력하지 않는다.
-# tmux.conf 의 status-right 가 #() 로 부른다 (상태바의 커피잔 알약). 설계 설명은 그 절에 있다.
+# tmux.conf 의 메타 줄(status-format[0])이 #() 로 부른다 (상태바의 커피잔 알약). 설계 설명은 그 절에 있다.
 #
 # 사용: caffeinate-status [무시할 부모 프로세스 정규식 | none]
 #   인자가 없거나 비어 있으면 Claude Code 가 띄운 것을 뺀다. Claude Code 는 세션마다(대기 중인 bg-spare 데몬 포함)

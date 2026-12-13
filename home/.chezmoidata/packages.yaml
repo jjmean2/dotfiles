@@ -26,7 +26,7 @@ packages:
       # envsubst (dot_jongwan/bin/doco 가 쓴다)
       - gettext
       - tmux
-      # tmux 상태바의 git 상태 표시 (tmux.conf 의 status-right 가 호출)
+      # tmux 상태바의 git 상태 표시 (tmux.conf 의 상태바 메타 줄이 호출)
       - gitmux
       # 구문 단위 diff (dot_config/git/config.darwin 의 ddiff·dshow·dlog alias)
       - difftastic
