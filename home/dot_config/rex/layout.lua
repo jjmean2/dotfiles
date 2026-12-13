@@ -5,8 +5,8 @@
 --   display-panes(q)·detach(d) 처럼 Rex 에 같은 기능이 없는 것.
 
 -- Rex 키 표기: 쉬프트 글자는 "shift+원래 글자" 로 쓴다 (US 배열, Rex 는 쉬프트 전 글자로 맞춘다).
-local function seq(...)
-	return table.concat({ ... }, ">")
+local function seq(prefix, key)
+	return prefix .. ">" .. key
 end
 
 local DIRS = { "left", "right", "up", "down" }
@@ -57,6 +57,30 @@ local EDGE_DIR = { top = "up", bottom = "down", left = "left", right = "right" }
 
 local function define_actions()
 	-- 크기를 한 번 바꾸고 크기 모드로 들어간다 (tmux 의 bind -r). 키 바인딩은 action 하나만 부를 수 있어서.
+	-- 탭 번호를 물어 그 탭으로 간다 (tmux 의 prefix '). 번호는 Rex 를 따라 1부터, 몇 자리든 Enter 로 간다.
+	-- 숫자가 아니거나 없는 번호면 아무 일도 안 한다.
+	rex.action({
+		name = "tab_goto_number",
+		title = "Go to Tab Number…",
+		keywords = "tab window number index jump select",
+		run = function(ctx)
+			local count
+			local view = rex.session.view({})
+			for _, w in ipairs(view and view.windows or {}) do
+				count = (count or 0) + 1
+			end
+			local text = rex.ui.input({
+				title = "Go to tab",
+				placeholder = count and ("1–" .. count) or "Tab number",
+				confirm = "Go",
+			})
+			local n = tonumber(text and text:match("^%s*(%d+)%s*$"))
+			if n and n >= 1 and (not count or n <= count) then
+				rex.client.queue("client.tab.goto", { index = n })
+			end
+		end,
+	})
+
 	rex.action({
 		name = "resize_repeat",
 		title = "Resize Pane and Keep Resizing",
@@ -153,16 +177,13 @@ return function(prefix)
 	rex.bind(seq(prefix, "p"), "client.tab.previous")
 	rex.bind(seq(prefix, ","), "client.tab.rename")
 	rex.bind(seq(prefix, "shift+7"), "client.tab.close") -- &  (tmux 와 달리 묻지 않는다)
-	-- 0~9: tmux 의 base-index 가 0 이라 prefix 0 이 첫 탭이다. Rex 의 탭 번호(cmd+1 이 첫 탭)와 하나 어긋난다.
-	for i = 0, 9 do
-		rex.bind(seq(prefix, tostring(i)), "client.tab.goto", { index = i + 1 })
+	-- 1~9·0: Rex 의 탭 번호(cmd+1 이 첫 탭)를 따라 prefix 1 이 첫 탭, 0 은 키보드 순서대로 10번 탭.
+	--   (tmux 는 base-index 0 이라 prefix 0 이 첫 창이지만, 탭 번호는 Rex 쪽에 맞춘다.)
+	for i = 1, 9 do
+		rex.bind(seq(prefix, tostring(i)), "client.tab.goto", { index = i })
 	end
-	-- ' 와 두 자리: 10번째 넘는 탭으로 가기 (tmux 의 prefix ' 처럼 번호를 친다). 번호는 Rex 를 따라 1부터:
-	--   prefix ' 0 5 는 5번 탭, prefix ' 1 2 는 12번 탭. 늘 두 자리로 친다 — ' 1 과 ' 1 2 를 함께 두면
-	--   1 에서 끝난 건지 다음 숫자를 기다릴지 갈리기 때문이다. 없는 번호는 아무 일도 안 한다.
-	for n = 1, 99 do
-		rex.bind(seq(prefix, "'", tostring(math.floor(n / 10)), tostring(n % 10)), "client.tab.goto", { index = n })
-	end
+	rex.bind(seq(prefix, "0"), "client.tab.goto", { index = 10 })
+	rex.bind(seq(prefix, "'"), "tab_goto_number") -- tmux 의 prefix ' (select-window 번호 묻기)
 	-- l(마지막 창)·;(마지막 pane): Rex 는 "직전" 이 탭·블록을 가리지 않는 이동 기록 하나라 둘 다 뒤로 가기.
 	rex.bind(seq(prefix, "l"), "client.navigate.back")
 	rex.bind(seq(prefix, ";"), "client.navigate.back")
