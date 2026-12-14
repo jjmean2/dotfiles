@@ -17,17 +17,24 @@ if command -v fzf >/dev/null 2>&1; then
 	if [ -n "$ZSH_VERSION" ]; then
 		source <(fzf --zsh)
 
-		# Alt-Shift-C: Alt-C 와 같되 목록을 fd 로 만든다(.gitignore 를 따른다).
-		# 위젯이 ${FZF_ALT_C_COMMAND:-} 를 부를 때 읽으므로 이때만 값을 준다.
-		# ^[C 의 기본 동작 capitalize-word 는 이 키로 덮인다.
+		# Alt-Shift-T·Alt-Shift-C: Ctrl-T·Alt-C 와 같되 목록을 fd 로 만든다(.gitignore 를 따른다).
+		# 위젯이 ${FZF_CTRL_T_COMMAND:-}·${FZF_ALT_C_COMMAND:-} 를 부를 때 읽으므로 이때만 값을 준다.
+		# Ctrl-Shift-T 는 터미널이 ^T 로 보내 Ctrl-T 와 구별되지 않아 Alt-Shift 를 쓴다.
+		# ^[T 의 transpose-words 는 ^[t 에 남고, ^[C 의 capitalize-word 는 덮인다.
 		if command -v fd >/dev/null 2>&1; then
+			fzf-file-fd-widget() {
+				FZF_CTRL_T_COMMAND='fd --hidden --exclude .git' fzf-file-widget
+			}
 			fzf-cd-fd-widget() {
 				FZF_ALT_C_COMMAND='fd --type d --hidden --exclude .git' fzf-cd-widget
 			}
+			zle -N fzf-file-fd-widget
 			zle -N fzf-cd-fd-widget
-			bindkey -M emacs '^[C' fzf-cd-fd-widget
-			bindkey -M vicmd '^[C' fzf-cd-fd-widget
-			bindkey -M viins '^[C' fzf-cd-fd-widget
+			for keymap in emacs vicmd viins; do
+				bindkey -M "$keymap" '^[T' fzf-file-fd-widget
+				bindkey -M "$keymap" '^[C' fzf-cd-fd-widget
+			done
+			unset keymap
 		fi
 	elif [ -n "$BASH_VERSION" ]; then
 		eval "$(fzf --bash)"
