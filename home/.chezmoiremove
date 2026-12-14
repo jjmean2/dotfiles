@@ -61,3 +61,7 @@
 
 # agent-state 어댑터의 목록 명령을 없앴다 (2026-12-07. prefix a 의 모아 보기와 겹치고 스크립트용 출력은 읽는 곳이 없었다).
 .config/tmux/plugins/agent-state/bin/agent-state-ls
+
+# 가끔 쓰는 도구를 PATH 밖의 도구 상자(~/.jongwan/toolbox, tb 로 찾아 씀)로 옮겼다 (2026-12-15).
+.jongwan/bin/restore-mojibake
+.jongwan/bin/stty-parse

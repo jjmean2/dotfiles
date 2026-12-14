@@ -64,6 +64,10 @@ PATH 는 나중에 읽힌 것이 이기므로 같은 이름의 명령을 내놓�
 
 `home/dot_jongwan/bin/` → `~/.jongwan/bin/`. 저장소 밖에서 넣은 도구와 섞여 있어도 chezmoi 는 관리하는 파일만 건드린다.
 
+가끔, 특수한 상황에서만 쓰는 스크립트(폰트 검사, 깨진 바이트 복원 등)는 PATH 밖의 도구 상자
+`home/dot_jongwan/toolbox/` → `~/.jongwan/toolbox/` 에 두고 셸 함수 `tb` 로 찾아 쓴다 (`shell/functions.d/tb.sh`).
+더하는 규칙(이름의 분야 접두, `# tb:` 설명 줄, 파일 안의 의존성)은 그 디렉터리의 `README.md`.
+
 man 페이지는 `home/dot_jongwan/share/man/man1/` → `~/.jongwan/share/man/man1/`. `man` 이 PATH 의 `X/bin` 마다 `X/share/man` 을
 찾으므로 MANPATH 설정이 없어도 된다. `git-<이름>` 도구는 man 페이지가 있어야 `git <이름> --help` 가 된다 (git 이 `--help` 를
 명령에 넘기지 않고 man 페이지를 연다. `-h` 와 다른 인자 뒤의 `--help` 는 넘긴다).
