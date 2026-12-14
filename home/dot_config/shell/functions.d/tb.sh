@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # tb: 가끔만 쓰는 도구 상자(~/.jongwan/toolbox)에서 도구를 찾아 쓴다. 규칙은 그 디렉터리의 README.md.
 #
-#   tb                 fzf 로 고른다. 미리보기는 파일 머리 (Alt-P 로 위치·숨김). Enter 는 실행하지 않고 `tb <이름> ` 을 프롬프트에 넣는다
+#   tb                 fzf 로 고른다. 미리보기는 파일 머리 (Alt-P·Ctrl-/ 로 위치·숨김). Enter 는 실행하지 않고 `tb <이름> ` 을 프롬프트에 넣는다
 #   tb <이름> [인자]   그 도구를 실행한다
 #   tb -l              이름과 설명 목록
 #
@@ -44,10 +44,10 @@ tb() {
 			echo "tb: fzf not found (use tb -l)" >&2
 			return 1
 		}
-		# alt-p 는 미리보기를 아래 → 숨김 → 오른쪽으로 돌린다 (tmux-dev 피커와 같은 키)
-		pick=$(_tb_list | fzf --delimiter='\t' --tabstop=24 --header='Enter: put on prompt · Alt-P: preview' \
+		# alt-p·ctrl-/ 는 미리보기를 아래 → 숨김 → 오른쪽으로 돌린다 (tmux-dev 피커와 같은 키)
+		pick=$(_tb_list | fzf --delimiter='\t' --tabstop=24 --header='Enter: put on prompt · Alt-P/Ctrl-/: preview' \
 			--preview="sed -n '1,80p' '$dir'/{1}" --preview-window=right,60% \
-			--bind 'alt-p:change-preview-window(down,50%|hidden|right,60%)') || return
+			--bind 'alt-p,ctrl-/:change-preview-window(down,50%|hidden|right,60%)') || return
 		pick=${pick%%"$(printf '\t')"*}
 		if [ -n "$ZSH_VERSION" ]; then
 			print -z -- "tb $pick "
