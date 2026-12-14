@@ -147,45 +147,113 @@ end
 -- 디렉토리·저장소는 만들지 않는다. 상태 파일도 두지 않는다: 열린 것은 Rex 가 이미 아는 것(세션 이름, 패널 cwd)으로 알아본다.
 
 ----------------------------------------------------------------------------------------------------
--- Go to Repository: $HOME 아래 메인 저장소(.git 이 디렉토리인 곳)를 골라 그 세션으로 간다.
+-- Go to Repository: 탐색 위치 아래 메인 저장소(.git 이 디렉토리인 곳)를 골라 그 세션으로 간다.
 -- 세션은 이름으로 알아본다: 저장소 이름(basename)과 이름이 같은 세션이 있으면 그리로, 없으면 그 이름으로 만든다.
 -- Rex 세션에는 경로가 없어서 눈에 보이는 이름을 그대로 쓴다. 이름을 바꾼 세션은 S 가 건드리지 않는다.
 -- 이름이 같은 다른 저장소(app 두 개 등)는 하나로 본다 — 드물다고 보고 다루지 않는다.
--- 탐색은 tmux-dev S 와 같다: 숨김 디렉토리는 .git 만 빼고 건너뛰고, ~/.config/tmux-dev/ignore 를 따른다
--- (홈에서 뺄 곳은 하나의 사실이라 파일도 하나). 팔레트는 목록을 한 번에 받으므로 탐색이 끝나야 뜬다 (Mac mini 1.3초).
--- 피커 없이도 부를 수 있다: rex do go_to_repository path=<저장소 경로>
+-- 목록에 없는 절대 경로(/… 또는 ~/…)를 치면 그 디렉토리를 같은 규칙으로 연다 (저장소가 아니어도 된다). 만들지는 않는다.
+-- 팔레트는 목록을 한 번에 받으므로 탐색이 끝나야 뜬다 ($HOME 전체가 Mac mini 에서 1.4초).
+-- 피커 없이도 부를 수 있다: rex do go_to_repository path=<경로>
+--
+-- 탐색 설정: ~/.config/rex/repositories.json (chezmoi 밖, 머신마다). S 를 누를 때마다 읽어 reload 가 필요 없다.
+--   { "roots": ["~"], "exclude": ["/Library", "node_modules"] }   ← 파일이 없을 때의 값
+--   roots    탐색을 시작할 디렉토리들
+--   exclude  gitignore 문법. "/" 로 시작하면 각 root 기준 그 자리만, 아니면 어느 깊이든.
+--            fd 를 root 마다 --base-directory 로 돌리고 패턴은 --ignore-file 로 넘긴다. --exclude 는 root 가 여럿이면
+--            "/Library" 가 첫 root 에만 고정되고 "x/Library" 가 맞지 않았다 (2026-12-15 fd 10.5.2 실측).
+--   숨김 디렉토리는 설정과 상관없이 늘 건너뛴다 (.git 만 예외).
+-- 고치는 길: S 목록 맨 아래 "Search settings…" 행, 또는 명령 팔레트의 "Repository Search Settings…".
 
-local IGNORE_FILE = HOME .. "/.config/tmux-dev/ignore"
+local SETTINGS_FILE = HOME .. "/.config/rex/repositories.json"
+local DEFAULT_SETTINGS = { roots = { "~" }, exclude = { "/Library", "node_modules" } }
 
-local function scan_repos()
-	local argv = {
-		"fd", "--base-directory", HOME, "--absolute-path", "--type", "d", "--hidden", "--no-ignore", "--prune",
-		"--glob", ".git",
-		"--exclude", ".[!g]*", "--exclude", ".g[!i]*", "--exclude", ".gi[!t]*", "--exclude", ".git?*",
-	}
-	local f = io.open(IGNORE_FILE)
-	if f then
-		f:close()
-		argv[#argv + 1] = "--ignore-file"
-		argv[#argv + 1] = IGNORE_FILE
-	else
-		for _, x in ipairs({ "--exclude", "Library", "--exclude", "node_modules" }) do
-			argv[#argv + 1] = x
+local function expand(path)
+	return (path:gsub("^~", HOME))
+end
+
+local function strings(list)
+	local out = {}
+	for _, v in ipairs(type(list) == "table" and list or {}) do
+		if type(v) == "string" and v ~= "" then
+			out[#out + 1] = v
 		end
 	end
-	local r, err = rex.exec(login_command(argv), { timeout = 30 })
-	if not r then
+	return out
+end
+
+-- 파일이 없거나 깨졌으면 기본값. 깨진 것은 로그에 남기고 덮어쓰지 않는다 (고칠 때까지 기본값으로 돈다).
+local function load_settings()
+	-- 기본값은 복사해서 준다: 설정 화면이 목록을 고쳐도 DEFAULT_SETTINGS 는 그대로
+	local function defaults()
+		return { roots = strings(DEFAULT_SETTINGS.roots), exclude = strings(DEFAULT_SETTINGS.exclude) }
+	end
+	local f = io.open(SETTINGS_FILE)
+	if not f then
+		return defaults()
+	end
+	local text = f:read("*a")
+	f:close()
+	local data, err = rex.json.decode(text)
+	if type(data) ~= "table" then
+		rex.log("warn", SETTINGS_FILE .. ": " .. tostring(err))
+		return defaults(), err
+	end
+	local roots = strings(data.roots)
+	return { roots = #roots > 0 and roots or defaults().roots, exclude = strings(data.exclude) }
+end
+
+local function save_settings(settings)
+	-- 빈 표는 JSON 객체 {} 가 된다(rex.json). exclude 가 비면 읽을 때 빈 목록으로 다루므로 그대로 둔다.
+	local text = assert(rex.json.encode({ roots = settings.roots, exclude = settings.exclude }, { indent = true }))
+	local f, err = io.open(SETTINGS_FILE, "w")
+	if not f then
 		return nil, err
 	end
-	if not r.ok then
-		return nil, (r.stderr ~= "" and r.stderr or "fd failed")
+	f:write(text, "\n")
+	f:close()
+	return true
+end
+
+-- 있는 디렉토리면 실제 경로(심볼릭 링크를 푼 것), 아니면 nil
+local function real_dir(path)
+	local r = rex.exec({ "/bin/sh", "-c", 'cd "$1" 2>/dev/null && pwd -P', "sh", expand(path) }, { timeout = 5 })
+	if r and r.ok and r.stdout ~= "" then
+		return (r.stdout:gsub("%s+$", ""))
 	end
-	local repos = {}
-	for line in r.stdout:gmatch("[^\n]+") do
-		repos[#repos + 1] = line:gsub("/%.git/?$", "")
+end
+
+local function scan_repos(settings)
+	local ignore = os.tmpname()
+	local f = assert(io.open(ignore, "w"))
+	f:write(table.concat(settings.exclude, "\n"), "\n")
+	f:close()
+
+	local jobs = {}
+	for _, root in ipairs(settings.roots) do
+		jobs[#jobs + 1] = rex.exec.start(login_command({
+			"fd", "--base-directory", expand(root), "--absolute-path", "--type", "d", "--hidden", "--no-ignore",
+			"--prune", "--glob", ".git", "--ignore-file", ignore,
+			"--exclude", ".[!g]*", "--exclude", ".g[!i]*", "--exclude", ".gi[!t]*", "--exclude", ".git?*",
+		}))
 	end
+	local repos, seen, errors = {}, {}, {}
+	for i, job in ipairs(jobs) do
+		local r = job:wait(30)
+		if r and r.ok then
+			for line in r.stdout:gmatch("[^\n]+") do
+				local repo = line:gsub("/%.git/?$", "")
+				if not seen[repo] then -- root 가 겹치면 (~ 와 ~/dev) 한 번만
+					seen[repo] = true
+					repos[#repos + 1] = repo
+				end
+			end
+		else
+			errors[#errors + 1] = settings.roots[i] .. ": " .. ((r and r.stderr ~= "" and r.stderr) or "fd failed")
+		end
+	end
+	os.remove(ignore)
 	table.sort(repos)
-	return repos
+	return repos, (#errors > 0 and table.concat(errors, "; ") or nil)
 end
 
 local function sessions_by_label()
@@ -196,6 +264,7 @@ local function sessions_by_label()
 	end
 	return by_label
 end
+
 -- Worktree → Tab: 지금 블록이 있는 저장소의 브랜치를 고르면 그 워크트리를 지금 세션의 탭으로 연다.
 -- 목록은 `wtr ls -a`: 워크트리(메인 먼저, 최근 커밋 순) → 워크트리 없는 로컬 브랜치 → 원격에만 있는 브랜치.
 -- 목록에 없는 이름을 치면(allow_other) 새 브랜치다. 워크트리를 확보하는 일은 모두 `wtr add` 가 한다:
@@ -362,13 +431,96 @@ local function pick_worktree(ctx, args)
 	return rex.session.new_window({ window_label = name, layout = shell_layout(path) })
 end
 
-local function go_to_repository(args)
-	local path = args.path
-	if not path then
-		local repos, err = scan_repos()
-		if not repos then
-			return notify("Go to Repository", err)
+-- 탐색 설정 고치기. 고르면 그 일을 하고 이 목록으로 돌아온다. Esc 는 한 단계 뒤:
+-- 하위 단계에서는 이 목록으로, 이 목록에서는 부른 곳으로 (S 에서 왔으면 S 목록, 팔레트에서 왔으면 닫기).
+-- "편집" 은 파일을 nvim 으로 열고 끝난다 (돌아갈 목록이 없다): 반환값 "edit".
+local function repository_settings(ctx)
+	while true do
+		local settings = load_settings()
+		local items = {}
+		for i, root in ipairs(settings.roots) do
+			items[#items + 1] = { id = "root:" .. i, title = root, icon = "folder", detail = "root" }
 		end
+		for i, pat in ipairs(settings.exclude) do
+			items[#items + 1] = { id = "exclude:" .. i, title = pat, icon = "tag", detail = "exclude" }
+		end
+		items[#items + 1] = { id = "add-root", title = "Add root…", subtitle = "a directory to search from", icon = "plus" }
+		items[#items + 1] = { id = "add-exclude", title = "Add exclude…", subtitle = "gitignore pattern", icon = "plus" }
+		items[#items + 1] = { id = "edit", title = "Edit file…", subtitle = tilde(SETTINGS_FILE), icon = "document" }
+
+		local picked = rex.ui.pick({ title = "Repository Search Settings", placeholder = "setting", items = items })
+		if not picked then
+			return "back"
+		end
+
+		local kind, index = picked:match("^(%a+):(%d+)$")
+		if kind then
+			local list = kind == "root" and settings.roots or settings.exclude
+			local value = list[tonumber(index)]
+			if kind == "root" and #settings.roots == 1 then
+				notify("Remove root", "keep at least one root")
+			else
+				-- 안전한 행을 맨 위에: enter 를 연달아 눌러도 지워지지 않는다
+				local act = rex.ui.pick({
+					title = value,
+					items = {
+						{ id = "keep", title = "Keep" },
+						{ id = "remove", title = "Remove " .. value, icon = kind == "root" and "folder" or "tag" },
+					},
+				})
+				if act == "remove" then
+					table.remove(list, tonumber(index))
+					local ok, err = save_settings(settings)
+					if not ok then
+						notify("Save settings", tostring(err))
+					end
+				end
+			end
+		elseif picked == "add-root" then
+			local text = rex.ui.input({ title = "Add root", placeholder = "~/dev", value = "~/", confirm = "Add" })
+			if text and text ~= "" then
+				if not text:match("^[/~]") then
+					notify("Add root", "type an absolute path (/… or ~/…)")
+				elseif not real_dir(text) then
+					notify("Add root", text .. " is not a directory")
+				else
+					local root = tilde(expand(text):gsub("/+$", ""))
+					table.insert(settings.roots, root)
+					local ok, err = save_settings(settings)
+					if not ok then
+						notify("Save settings", tostring(err))
+					end
+				end
+			end
+		elseif picked == "add-exclude" then
+			local text = rex.ui.input({ title = "Add exclude", placeholder = "node_modules  or  /Library", confirm = "Add" })
+			if text and text:match("%S") then
+				table.insert(settings.exclude, (text:gsub("^%s+", ""):gsub("%s+$", "")))
+				local ok, err = save_settings(settings)
+				if not ok then
+					notify("Save settings", tostring(err))
+				end
+			end
+		elseif picked == "edit" then
+			local f = io.open(SETTINGS_FILE)
+			if f then
+				f:close()
+			else
+				save_settings(settings) -- 지금 값(기본값)으로 파일을 만들어 연다
+			end
+			open_tool(ctx, { id = "repositories-json", command = { "nvim", SETTINGS_FILE } })
+			return "edit"
+		end
+	end
+end
+
+local SETTINGS_ROW = "rex:settings" -- 저장소 id 는 절대 경로라 겹치지 않는다
+
+local function go_to_repository(ctx, args)
+	local path = args.path
+	while not path do
+		local settings, broken = load_settings()
+		local repos, err = scan_repos(settings)
 		local sessions = sessions_by_label()
 		local items = {}
 		for _, repo in ipairs(repos) do
@@ -380,13 +532,42 @@ local function go_to_repository(args)
 				detail = sessions[basename(repo)] and "open" or nil,
 			}
 		end
-		local picked, reason = rex.ui.pick({ title = "Go to Repository", placeholder = "repository", items = items })
+		items[#items + 1] = {
+			id = SETTINGS_ROW,
+			title = "Search settings…",
+			subtitle = (broken and "repositories.json is broken, using defaults · " or "")
+				.. (err and ("error: " .. err) or ("roots: " .. table.concat(settings.roots, ", "))),
+			icon = "gear",
+		}
+		local picked, reason = rex.ui.pick({
+			title = "Go to Repository",
+			placeholder = "repository, or an absolute path to open",
+			items = items,
+			allow_other = true,
+		})
 		if not picked then
 			return { cancelled = reason }
 		end
-		path = picked
+		if picked == SETTINGS_ROW then
+			if repository_settings(ctx) == "edit" then
+				return { edit = SETTINGS_FILE }
+			end
+			-- 설정에서 돌아오면 새 설정으로 다시 탐색해 목록을 띄운다
+		elseif type(picked) == "table" then
+			local text = picked.text:gsub("^%s+", ""):gsub("%s+$", "")
+			if not text:match("^[/~]") then
+				notify("Go to Repository", "no match for '" .. text .. "' · type an absolute path (/… or ~/…) to open a directory")
+				return { cancelled = "no_match" }
+			end
+			path = real_dir(text)
+			if not path then
+				return notify("Go to Repository", text .. " is not a directory (directories are not created)")
+			end
+		else
+			path = picked
+		end
 	end
-	path = path:gsub("^~", HOME):gsub("/+$", "")
+	path = expand(path):gsub("/+$", "")
 
 	local name = basename(path)
 	local sid = sessions_by_label()[name]
@@ -467,11 +648,20 @@ return function(prefix)
 	rex.action({
 		name = "go_to_repository",
 		title = "Go to Repository…",
-		description = "홈 아래 git 저장소를 골라 그 이름의 세션으로 간다 (없으면 만든다)",
+		description = "git 저장소(또는 친 절대 경로의 디렉토리)를 골라 그 이름의 세션으로 간다 (없으면 만든다)",
 		keywords = "go to repository repo git project session open switch",
 		args = { path = "string?" },
-		run = function(_, args)
-			return go_to_repository(args or {})
+		run = function(ctx, args)
+			return go_to_repository(ctx, args or {})
+		end,
+	})
+	rex.action({
+		name = "repository_settings",
+		title = "Repository Search Settings…",
+		description = "Go to Repository 가 저장소를 찾을 곳(roots)과 뺄 곳(exclude)을 고친다: ~/.config/rex/repositories.json",
+		keywords = "repository repo search roots exclude ignore settings go to",
+		run = function(ctx)
+			repository_settings(ctx)
 		end,
 	})
 	rex.bind(prefix .. ">shift+w", "worktree_tab") -- W
