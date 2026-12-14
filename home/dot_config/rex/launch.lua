@@ -138,6 +138,208 @@ local function open_tool(ctx, tool)
 	})
 end
 
+----------------------------------------------------------------------------------------------------
+-- 워크트리 피커 (초안): 지금 블록이 있는 저장소의 브랜치를 고르면 그 워크트리를 탭이나 세션으로 연다.
+--   prefix W  탭으로 (지금 세션 안)
+--   prefix S  세션으로 (워크트리 하나 = 세션 하나)
+-- 목록은 `wtr ls -a`: 워크트리(메인 먼저, 최근 커밋 순) → 워크트리 없는 로컬 브랜치 → 원격에만 있는 브랜치.
+-- 목록에 없는 이름을 치면(allow_other) 새 브랜치다. 워크트리를 확보하는 일은 모두 `wtr add` 가 한다:
+-- 있으면 그 경로, 로컬 브랜치면 그대로, 원격에만 있으면 추적 브랜치, 처음 보는 이름이면 베이스에서 새로.
+-- 이미 열려 있으면 새로 열지 않고 그리로 간다:
+--   탭: 지금 세션에서 패널의 foreground cwd 가 그 워크트리 안인 탭
+--   세션: label 이 "<저장소>/<브랜치>" 인 세션 (Rex 세션에는 디렉토리가 없어 label 로 알아본다)
+-- 피커 없이도 부를 수 있다: rex do worktree_tab branch=<브랜치> [dir=<저장소 안 경로>]
+
+local function wtr(dir, args)
+	local argv = { "wtr", "-C", dir }
+	for _, a in ipairs(args) do
+		argv[#argv + 1] = a
+	end
+	return rex.exec(login_command(argv), { timeout = 30 })
+end
+
+local function split_tabs(line)
+	local f = {}
+	for field in (line .. "\t"):gmatch("([^\t]*)\t") do
+		f[#f + 1] = field
+	end
+	return f
+end
+
+local function tilde(path)
+	if path:sub(1, #HOME) == HOME then
+		return "~" .. path:sub(#HOME + 1)
+	end
+	return path
+end
+
+local function basename(path)
+	return path:match("([^/]+)/*$") or path
+end
+
+-- dir 이 root 와 같거나 그 아래인지
+local function under(dir, root)
+	return dir == root or dir:sub(1, #root + 1) == root .. "/"
+end
+
+-- `wtr ls -a --porcelain` 의 행들. 칸: kind path branch head flags managed commit_time dirty state upstream ...
+local function list_worktrees(dir)
+	local r, err = wtr(dir, { "ls", "-a", "--porcelain" })
+	if not r then
+		return nil, err
+	end
+	if not r.ok then
+		return nil, (r.stderr ~= "" and r.stderr or "wtr ls failed")
+	end
+	local rows = {}
+	for line in r.stdout:gmatch("[^\n]+") do
+		local f = split_tabs(line)
+		rows[#rows + 1] = { kind = f[1], path = f[2] ~= "-" and f[2] or nil, branch = f[3] ~= "-" and f[3] or nil }
+	end
+	return rows
+end
+
+-- 경로가 어느 워크트리의 것인지: 가장 길게 맞는 워크트리 경로 (메인 체크아웃 아래에 워크트리가 있을 수 있다)
+local function owner_of(dir, rows)
+	local best
+	for _, w in ipairs(rows) do
+		if w.path and under(dir, w.path) and (not best or #w.path > #best) then
+			best = w.path
+		end
+	end
+	return best
+end
+
+-- 지금 세션에서 워크트리별로 그것을 연 탭 (패널 하나라도 그 안에 있으면)
+local function open_tabs(view, rows)
+	local tabs = {}
+	for _, w in ipairs(view.windows or {}) do
+		for _, l in ipairs(w.layers or {}) do
+			for _, b in ipairs(l.blocks or {}) do
+				local p = rex.call(
+					"block.method",
+					{ session_id = view.session_id, block_id = b.block_id, method = "process" }
+				)
+				local cwd = p and p.foreground and p.foreground.cwd
+				local path = cwd and owner_of(cwd, rows)
+				if path and not tabs[path] then
+					tabs[path] = w.window_id
+				end
+			end
+		end
+	end
+	return tabs
+end
+
+local function open_sessions()
+	local by_label = {}
+	local r = rex.call("session.list", {})
+	for _, s in ipairs((r and r.sessions) or {}) do
+		by_label[s.label] = s.session_id
+	end
+	return by_label
+end
+
+local function session_label(repo, branch)
+	return basename(repo) .. "/" .. branch
+end
+
+-- 실패를 사람에게 보인다: 항목 하나짜리 팔레트 (Rex 에는 알림 창이 없다)
+local function notify(title, text)
+	rex.log("warn", title .. ": " .. text)
+	rex.ui.pick({ title = title, items = { { id = "ok", title = text:gsub("%s+$", "") } } })
+end
+
+local function shell_layout(path)
+	return rex.layout.block({ flavor = SHELL_FLAVOR, options = { cwd = path } })
+end
+
+local function pick_worktree(ctx, args, mode)
+	local dir = args.dir or current_dir(ctx)
+	local rows, err = list_worktrees(dir)
+	if not rows then
+		return notify("Worktrees", err)
+	end
+	if #rows == 0 then
+		return notify("Worktrees", tilde(dir) .. " is not in a git repository")
+	end
+	local repo = rows[1].path -- 첫 행은 메인 체크아웃
+
+	local view = assert(rex.session.view({}))
+	local tabs = mode == "tab" and open_tabs(view, rows) or {}
+	local sessions = mode == "session" and open_sessions() or {}
+
+	local branch = args.branch
+	if not branch then
+		local items, seen = {}, {}
+		for _, w in ipairs(rows) do
+			local id = w.branch or w.path -- detached 워크트리는 경로로
+			if not seen[id] then
+				seen[id] = true
+				local opened = w.path and tabs[w.path] or (w.branch and sessions[session_label(repo, w.branch)])
+				items[#items + 1] = {
+					id = id,
+					title = w.branch or ("(detached) " .. basename(w.path)),
+					subtitle = w.path and tilde(w.path) or (w.kind == "remote" and "remote only" or "no worktree"),
+					icon = w.path and "folder" or (w.kind == "remote" and "globe" or "branch"),
+					detail = opened and "open" or nil,
+				}
+			end
+		end
+		local picked, reason = rex.ui.pick({
+			title = (mode == "tab" and "Worktree → tab" or "Worktree → session") .. " · " .. basename(repo),
+			placeholder = "branch (type a new name to create it)",
+			items = items,
+			allow_other = true,
+		})
+		if not picked then
+			return { cancelled = reason }
+		end
+		branch = type(picked) == "table" and picked.text or picked
+	end
+
+	-- 워크트리가 이미 있는 행(메인 체크아웃·detached 포함)은 그 경로, 아니면 wtr add 로 확보.
+	-- 메인 체크아웃의 브랜치는 wtr add 가 거절하므로 먼저 목록에서 찾는다.
+	local path
+	for _, w in ipairs(rows) do
+		if w.path and (w.branch == branch or w.path == branch) then
+			path = w.path
+			break
+		end
+	end
+	if not path then
+		local r, e = wtr(repo, { "add", "-q", branch })
+		if not r or not r.ok or r.stdout == "" then
+			return notify("wtr add " .. branch, (r and r.stderr) or e or "failed")
+		end
+		path = r.stdout:gsub("%s+$", "")
+	end
+	local name = branch:sub(1, 1) == "/" and basename(branch) or branch
+
+	if mode == "tab" then
+		-- 목록을 다시 읽지 않아도 된다: 새로 만든 워크트리는 열린 탭이 없다
+		if tabs[path] then
+			return rex.session.focus_window({ window_id = tabs[path] })
+		end
+		return rex.session.new_window({ window_label = name, layout = shell_layout(path) })
+	end
+
+	local label = session_label(repo, name)
+	local sid = sessions[label]
+	if not sid then
+		local r, e = rex.call("session.create", {
+			label = label,
+			initial_windows = { { window_label = name, layout = shell_layout(path) } },
+		})
+		if not r then
+			return notify("session.create", tostring(e))
+		end
+		sid = r.session_id
+	end
+	rex.client.queue("session.select", { session_id = sid })
+	return { session_id = sid, path = path }
+end
+
 return function(prefix)
 	-- rex.ui.pick 은 action 의 run 안에서만 된다. 그래서 키 → action → pick.
 	rex.action({
@@ -186,6 +388,30 @@ return function(prefix)
 	rex.bind(prefix .. ">e", "tool", { name = "nvim" })
 	rex.bind(prefix .. ">b", "tool", { name = "btop" })
 	rex.bind(prefix .. ">shift+g", "tool", { name = "lazygit" }) -- G
+
+	-- 워크트리 피커. args 를 주면 묻지 않는다 (rex do worktree_tab branch=… dir=…)
+	rex.action({
+		name = "worktree_tab",
+		title = "Worktree → Tab…",
+		description = "브랜치를 골라 그 워크트리를 지금 세션의 탭으로 연다 (없으면 wtr add 로 만든다)",
+		keywords = "worktree branch git tab open new",
+		args = { branch = "string?", dir = "string?" },
+		run = function(ctx, args)
+			return pick_worktree(ctx, args or {}, "tab")
+		end,
+	})
+	rex.action({
+		name = "worktree_session",
+		title = "Worktree → Session…",
+		description = "브랜치를 골라 그 워크트리를 세션 하나로 연다 (없으면 wtr add 로 만든다)",
+		keywords = "worktree branch git session open new",
+		args = { branch = "string?", dir = "string?" },
+		run = function(ctx, args)
+			return pick_worktree(ctx, args or {}, "session")
+		end,
+	})
+	rex.bind(prefix .. ">shift+w", "worktree_tab") -- W
+	rex.bind(prefix .. ">shift+s", "worktree_session") -- S
 
 	-- prefix a: tmux 는 agent-state 의 에이전트 모아 보기, Rex 는 자기 Activity 목록(에이전트 상태 포함)
 	rex.bind(prefix .. ">a", "pane.view_activity")
