@@ -1,12 +1,17 @@
 # shellcheck shell=bash disable=SC1090
 # fzf: 키 바인딩(Ctrl-R 히스토리, Ctrl-T 파일, Alt-C 디렉터리)과 ** 탭 완성
 if command -v fzf >/dev/null 2>&1; then
-	# Use `fd` instead of `find` command for `fzf`, CTRL_T and ALT_C
-	if command -v fd >/dev/null 2>&1; then
-		export FZF_DEFAULT_COMMAND='fd --type f --hidden --exclude .git --no-ignore'
-		export FZF_CTRL_T_COMMAND='fd --hidden --exclude .git --no-ignore'
-		export FZF_ALT_C_COMMAND='fd --type d --hidden --exclude .git --no-ignore'
-	fi
+	# 목록은 fzf 내장 탐색기(walker)가 만든다. FZF_DEFAULT_COMMAND·FZF_CTRL_T_COMMAND·
+	# FZF_ALT_C_COMMAND·_fzf_compgen_path·_fzf_compgen_dir 를 두지 않아야 fzf 직접 실행,
+	# Ctrl-T, Alt-C, ** 탭 완성이 모두 walker 를 쓰고 --walker-root·--walker-skip 이 먹는다.
+	# 건너뛸 디렉터리 이름은 여기 한 곳에서 정한다(값을 주면 기본값을 대체하므로 기본값도 적는다).
+	# --walker 는 여기 넣지 않는다: FZF_DEFAULT_OPTS 가 위젯 기본값보다 뒤에 붙어
+	# Ctrl-T(file,dir)·Alt-C(dir) 의 구분을 덮어쓴다.
+	# exec zsh 처럼 환경을 물려받아 다시 읽을 때 같은 옵션이 쌓이지 않게 한 번만 붙인다.
+	case " ${FZF_DEFAULT_OPTS-} " in
+	*" --walker-skip="*) ;;
+	*) export FZF_DEFAULT_OPTS="${FZF_DEFAULT_OPTS:+$FZF_DEFAULT_OPTS }--walker-skip=.git,node_modules" ;;
+	esac
 
 	# Set up fzf key bindings and fuzzy completion
 	if [ -n "$ZSH_VERSION" ]; then
@@ -15,15 +20,8 @@ if command -v fzf >/dev/null 2>&1; then
 		eval "$(fzf --bash)"
 	fi
 
+	# .gitignore 를 따르는 목록이 필요할 때는 fd 를 파이프로 넘긴다.
 	if command -v fd >/dev/null 2>&1; then
-		# Use `fd` instead of `find` command for path completion (e.g. vim **<TAB>) and dir completion (e.g. cd **<TAB>)
-		_fzf_compgen_path() {
-			echo "$1"
-			fd --hidden --follow --exclude ".git" --no-ignore . "$1"
-		}
-
-		_fzf_compgen_dir() {
-			fd --type d --hidden --follow --exclude ".git" --no-ignore . "$1"
-		}
+		alias fdf='fd --type f --hidden --exclude .git | fzf'
 	fi
 fi
