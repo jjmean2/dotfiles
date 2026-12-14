@@ -4,7 +4,7 @@
 `tb` 로 찾아 쓴다 (`~/.config/shell/functions.d/tb.sh`).
 
 ```
-tb                 fzf 로 고른다. Enter 는 `tb <이름> ` 을 프롬프트에 넣는다 (실행하지 않는다)
+tb                 fzf 로 고른다. Alt-P 는 미리보기 위치·숨김. Enter 는 `tb <이름> ` 을 프롬프트에 넣는다 (실행하지 않는다)
 tb <이름> [인자]   실행
 tb -l              목록
 ```
