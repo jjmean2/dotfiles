@@ -41,6 +41,9 @@
 {{-   $_ := set $features "karabiner" (promptBoolOnce . "features.karabiner" "Karabiner-Elements 설치 (보안 소프트웨어가 관리하는 머신이면 n)" true) -}}
 {{- end -}}
 
+{{- /* Rex 설정 값 (~/.config/rex/init.lua 템플릿이 읽는다). 묻지 않고, 적혀 있으면 그대로 옮겨 적는다. */ -}}
+{{- $rex := dig "rex" dict . -}}
+
 {{- /* 기본 위치(~/.local/share/chezmoi)가 아닌 곳의 저장소로 init 한 경우에도 그 위치를 유지한다. */ -}}
 sourceDir = {{ .chezmoi.workingTree | quote }}
 
@@ -57,4 +60,10 @@ sourceDir = {{ .chezmoi.workingTree | quote }}
 [data.features]
 {{- range $k, $v := $features }}
   {{ $k }} = {{ $v }}
+{{- end }}
+
+# Rex: tmux 식 키의 prefix. 적지 않으면 cmd+b. 예: prefix = "ctrl+a" (바꾼 뒤 chezmoi apply · rex config reload)
+[data.rex]
+{{- range $k, $v := $rex }}
+  {{ $k }} = {{ $v | quote }}
 {{- end }}
