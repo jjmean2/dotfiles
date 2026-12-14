@@ -286,7 +286,7 @@ notice_sheet() {  # execute 안에서 돈다. 다 보면(enter·esc) 그 알림�
       --bind 'esc:abort' \
       --bind "enter:transform($SELF --notice-pick {3} {4})" \
       --bind "double-click:transform($SELF --notice-pick {3} {4})" \
-      --bind 'alt-p:change-preview-window(down,50%,border-top,wrap|hidden|right,60%,border-left,wrap)' \
+      --bind 'alt-p,ctrl-/:change-preview-window(down,50%,border-top,wrap|hidden|right,60%,border-left,wrap)' \
       < <(notice_rows) > /dev/null || true
   local d
   while IFS= read -r d; do [ -f "$d/ready" ] && rm -rf "$d"; done < "$TMUX_DEV_STATE/notices"   # 알림 디렉토리만 (ready 가 표지)
@@ -344,7 +344,7 @@ choose_confirm_step() {  # execute 안에서 돈다
       --bind 'esc:abort' \
       --bind "enter:transform($SELF --on confirm-pick {2})" \
       --bind "double-click:transform($SELF --on confirm-pick {2})" \
-      --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,55%,border-left)' \
+      --bind 'alt-p,ctrl-/:change-preview-window(down,40%,border-top|hidden|right,55%,border-left)' \
       < <(confirm_rows; printf '%s\t%s\n' "back ${D}· do nothing${R}" back) > /dev/null || true
 }
 on_confirm_pick() { case ${1:-} in ''|back) printf 'abort' ;; *) st_set confirm_pick "$1"; printf 'accept' ;; esac; }
@@ -449,7 +449,7 @@ choose_layout_step() {  # execute 안에서 돈다. 고른 것은 상태에 남�
       --bind "enter:transform($SELF --on layout-pick {1})" \
       --bind "double-click:transform($SELF --on layout-pick {1})" \
       --bind "alt-enter:transform($SELF --on layout-save {1})" \
-      --bind 'alt-p:change-preview-window(down,50%,border-top|hidden|right,50%,border-left)' \
+      --bind 'alt-p,ctrl-/:change-preview-window(down,50%,border-top|hidden|right,50%,border-left)' \
       < <(layout_rows) > /dev/null || true
 }
 on_layout_pick() {  # 설정 화면의 enter: 이번에 쓸 레이아웃
@@ -546,6 +546,6 @@ choose_location_step() {  # execute 안에서 돈다. 고른 부모는 상태 lo
       --bind 'change:first' --bind 'esc:abort' \
       --bind "enter:transform($SELF --on loc-enter {3})" \
       --bind "double-click:transform($SELF --on loc-enter {3})" \
-      --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,45%,border-left)' \
+      --bind 'alt-p,ctrl-/:change-preview-window(down,40%,border-top|hidden|right,45%,border-left)' \
       < <(loc_rows) > /dev/null || true
 }

@@ -389,7 +389,7 @@ fzf 기본 키(0.74)와 겹치지 않는 것만 쓴다.
 | double-click | enter 와 같다 | 기본은 accept. 판정을 거치게 덮는다 |
 | 모드 이름 클릭 | 그 모드로 | `click-header` 이벤트. 헤더 클릭에 기본 동작은 없다 |
 | alt-l | 레이아웃 설정 화면 (아무것도 열지 않는다) | 비어 있음 |
-| alt-p | 미리보기 오른쪽 → 아래 → 숨김 | 비어 있음 |
+| alt-p, ctrl-/ | 미리보기 오른쪽 → 아래 → 숨김 | alt-p 는 비어 있음. ctrl-/ 는 2026-12-15 에 더했다: fzf 문서 예시의 미리보기 키라 손에 익은 사람이 많고, 기본 동작 toggle-wrap-word 는 alt-/ 에도 있어 잃는 것이 없다 |
 | alt-h | 키 안내 열고 닫기 | 비어 있음 |
 
 fzf 0.74 기본 키: ctrl-a b c d e f g h j k l n p q u w y, ctrl-/, alt-b d f, alt-/ bs,

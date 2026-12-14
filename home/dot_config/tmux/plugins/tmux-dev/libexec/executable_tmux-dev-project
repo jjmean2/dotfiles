@@ -25,7 +25,7 @@
 #   alt-l             레이아웃 설정 화면. 아무것도 열지 않는다. enter 는 이 피커 동안만 쓰기(제목에 layout: 이름),
 #                     alt-enter 는 기본값으로 저장(커서 항목이 저장소면 그 저장소 / 전역 가운데 고른다)
 #   ctrl-]            커서 항목의 경로를 검색어에 채운다
-#   alt-p             미리보기 오른쪽 → 아래 → 숨김 (겹쳐 뜬 위치·레이아웃 목록에서도)
+#   alt-p, ctrl-/     미리보기 오른쪽 → 아래 → 숨김 (겹쳐 뜬 위치·레이아웃 목록에서도)
 #   alt-h             키 안내를 미리보기 자리에 (다시 누르면 원래대로)
 #   esc               닫기 (ctrl-c 도). 겹쳐 뜬 목록(위치, 확인, 레이아웃 설정)에서는 돌아가기
 #   경로 모양 검색어는 퍼지가 아니라 경로 접두 일치로 거른다. 끝 슬래시는 "이 디렉토리 아래" 다.
@@ -209,7 +209,7 @@ alt-l         layout settings (opens nothing)
                 enter use for this picker · alt-enter save as default
 alt-m         mode: repository ↔ directory (or click a mode name at the top)
 ctrl-]        put the item's path into the query
-alt-p         preview right → bottom → hidden (overlaid lists too)
+alt-p, ctrl-/ preview right → bottom → hidden (overlaid lists too)
 alt-h         toggle this help
 esc / ctrl-c  close (in overlaid lists: go back)
 
@@ -348,7 +348,7 @@ pick() {
       --bind "alt-m:transform($SELF --on mode)" --bind "alt-n:transform($SELF --on mode)" \
       --bind "click-header:transform($SELF --on tab-click)" \
       --bind "ctrl-]:transform($SELF --on fill {1})" \
-      --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,45%,border-left)' \
+      --bind 'alt-p,ctrl-/:change-preview-window(down,40%,border-top|hidden|right,45%,border-left)' \
       --bind "alt-h:transform($SELF --on help)" \
       < <(rows repo) > /dev/null || true
   notice_open_after && exit 0                     # 결과 시트에서 고른 워크트리 (prefix W 의 정리 결과)

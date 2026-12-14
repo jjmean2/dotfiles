@@ -49,7 +49,7 @@
 #                     것이 있으면 실패한다. 원격 브랜치도 하지 않는다. 피커는 열린 채로 남는다. 보관한 브랜치는 git shelf ls 로 보고
 #                     git shelf restore 로 되살린다. 워크트리는 휴지통으로 옮겨 바로 비우고 실제 삭제는 뒤에서 한다 (wtr gc).
 #                     정리하는 동안 푸터에 스피너와 진행이 돈다
-#   alt-p             미리보기 오른쪽 → 아래 → 숨김
+#   alt-p, ctrl-/     미리보기 오른쪽 → 아래 → 숨김
 #   alt-h             키 안내를 미리보기 자리에
 #   esc               닫기. ctrl-c 도 닫기
 # 겹쳐 뜨는 목록(확인, 정리, 레이아웃 설정, 위치)에서 esc 는 한 단계 뒤로 간다. 실제로 일을 하는 것은 마지막에 고를 때뿐이고,
@@ -363,7 +363,7 @@ ctrl-t        select all merged worktrees and branches
               (deselect all if anything is selected)
 alt-m / alt-n mode: next / previous (or click a mode name)
 ctrl-]        put the item's path into the query (directory modes)
-alt-p         preview right → bottom → hidden
+alt-p, ctrl-/ preview right → bottom → hidden
 alt-h         toggle this help
 esc           close
 ctrl-c        close
@@ -682,7 +682,7 @@ pick() {
       --bind "click-header:transform($SELF --on tab-click)" \
       --bind "ctrl-x:transform($SELF --on cleanup {3} {4} {5} {+f})" \
       --bind "ctrl-]:transform($SELF --on fill {4})" \
-      --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,45%,border-left)' \
+      --bind 'alt-p,ctrl-/:change-preview-window(down,40%,border-top|hidden|right,45%,border-left)' \
       --bind "alt-h:transform($SELF --on help)" \
       < <(list_mode "$MODE") > /dev/null || true
   notice_open_after && exit 0                     # 결과 시트에서 고른 워크트리
@@ -1108,7 +1108,7 @@ choose_cleanup_step() {
   picked=$(printf '%s' "$rows" | fzf --ansi --delimiter '\t' --with-nth 1 --no-sort "${STYLE[@]}" --border-label "$title" \
       --prompt 'clean up> ' --footer "${D}enter choose · esc back${R}" --footer-border line \
       --preview "$SELF --cleanup-preview {2}" --preview-window 'right,55%,border-left' \
-      --bind 'alt-p:change-preview-window(down,40%,border-top|hidden|right,55%,border-left)') || return 0
+      --bind 'alt-p,ctrl-/:change-preview-window(down,40%,border-top|hidden|right,55%,border-left)') || return 0
   picked=${picked##*$'\t'}
   [ "$picked" = back ] || st_set cleanup_choice "$picked"
 }
