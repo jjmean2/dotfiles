@@ -53,6 +53,16 @@ require("layout")(PREFIX)
 require("launch")(PREFIX)
 bind_send_prefix(PREFIX)
 
+-- ctrl+[ 는 Esc 키로 보낸다. Ghostty 설정의 keybind = ctrl+left_bracket=text:\x1b 와 같은 목적이다.
+-- 왜: kitty 키보드 프로토콜을 켠 프로그램(nvim 등)에는 ctrl+[ 가 ESC 가 아니라 별개의 키(CSI 91;5u)로 간다.
+--   nvim 은 insert 모드에서는 이를 <Esc> 로 접어 주지만 터미널 모드에서는 접지 않는다. 그래서 <Esc> 에 걸린
+--   터미널 모드 매핑(snacks 터미널의 Esc 두 번 → normal 모드)이 ctrl+[ 로는 걸리지 않는다.
+-- 어떻게: 바이트(0x1b)를 쓰지 않고 Esc 키를 누른 것으로 보낸다. 프로토콜을 켠 프로그램에는 CSI 27 u
+--   (다른 것과 헷갈리지 않는 Esc), 그 밖에는 0x1b 로 간다.
+-- 잃는 것: 프로그램 안에서 <C-[> 에 <Esc> 와 다른 매핑을 걸 수 없다.
+-- 확인: nvim 터미널 버퍼에서 ctrl+[ 두 번 → normal 모드.
+rex.bind("ctrl+[", "pane.send_key", { key = "escape" })
+
 -- 머신별 설정. 없으면 넘어가고, 읽다 실패하면 로그만 남겨 위의 공용 설정은 그대로 쓴다.
 local local_config = os.getenv("HOME") .. "/.config/rex/local.lua"
 local f = io.open(local_config, "r")
