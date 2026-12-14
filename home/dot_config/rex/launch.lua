@@ -1,4 +1,4 @@
--- 무언가를 띄우기: 도구 메뉴 (이후 워크트리·세션 피커도 여기).
+-- 무언가를 띄우기: 도구 메뉴, 저장소·워크트리 피커.
 
 local SHELL_FLAVOR = "com.superlogical.terminal.shell"
 local HOME = os.getenv("HOME")
@@ -139,15 +139,68 @@ local function open_tool(ctx, tool)
 end
 
 ----------------------------------------------------------------------------------------------------
--- 워크트리 피커 (초안): 지금 블록이 있는 저장소의 브랜치를 고르면 그 워크트리를 탭이나 세션으로 연다.
---   prefix W  탭으로 (지금 세션 안)
---   prefix S  세션으로 (워크트리 하나 = 세션 하나)
+-- 저장소 = 세션, 워크트리 = 탭. Rex 의 "Go to ___…" 팔레트 옆에 둘을 더한다:
+--   cmd+p          Go to Anything…     (Rex 기본) 이미 열린 세션·블록으로
+--   shift+cmd+g    Go to Directory…    (Rex 기본) 아무 디렉토리로 — 경로 입력은 이것에 맡긴다
+--   prefix S       Go to Repository…   저장소를 골라 그 세션으로
+--   prefix W       Worktree → Tab…     지금 세션의 저장소에서 브랜치를 골라 그 워크트리를 탭으로
+-- 디렉토리·저장소는 만들지 않는다. 상태 파일도 두지 않는다: 열린 것은 Rex 가 이미 아는 것(세션 이름, 패널 cwd)으로 알아본다.
+
+----------------------------------------------------------------------------------------------------
+-- Go to Repository: $HOME 아래 메인 저장소(.git 이 디렉토리인 곳)를 골라 그 세션으로 간다.
+-- 세션은 이름으로 알아본다: 저장소 이름(basename)과 이름이 같은 세션이 있으면 그리로, 없으면 그 이름으로 만든다.
+-- Rex 세션에는 경로가 없어서 눈에 보이는 이름을 그대로 쓴다. 이름을 바꾼 세션은 S 가 건드리지 않는다.
+-- 이름이 같은 다른 저장소(app 두 개 등)는 하나로 본다 — 드물다고 보고 다루지 않는다.
+-- 탐색은 tmux-dev S 와 같다: 숨김 디렉토리는 .git 만 빼고 건너뛰고, ~/.config/tmux-dev/ignore 를 따른다
+-- (홈에서 뺄 곳은 하나의 사실이라 파일도 하나). 팔레트는 목록을 한 번에 받으므로 탐색이 끝나야 뜬다 (Mac mini 1.3초).
+-- 피커 없이도 부를 수 있다: rex do go_to_repository path=<저장소 경로>
+
+local IGNORE_FILE = HOME .. "/.config/tmux-dev/ignore"
+
+local function scan_repos()
+	local argv = {
+		"fd", "--base-directory", HOME, "--absolute-path", "--type", "d", "--hidden", "--no-ignore", "--prune",
+		"--glob", ".git",
+		"--exclude", ".[!g]*", "--exclude", ".g[!i]*", "--exclude", ".gi[!t]*", "--exclude", ".git?*",
+	}
+	local f = io.open(IGNORE_FILE)
+	if f then
+		f:close()
+		argv[#argv + 1] = "--ignore-file"
+		argv[#argv + 1] = IGNORE_FILE
+	else
+		for _, x in ipairs({ "--exclude", "Library", "--exclude", "node_modules" }) do
+			argv[#argv + 1] = x
+		end
+	end
+	local r, err = rex.exec(login_command(argv), { timeout = 30 })
+	if not r then
+		return nil, err
+	end
+	if not r.ok then
+		return nil, (r.stderr ~= "" and r.stderr or "fd failed")
+	end
+	local repos = {}
+	for line in r.stdout:gmatch("[^\n]+") do
+		repos[#repos + 1] = line:gsub("/%.git/?$", "")
+	end
+	table.sort(repos)
+	return repos
+end
+
+local function sessions_by_label()
+	local by_label = {}
+	local r = rex.call("session.list", {})
+	for _, s in ipairs((r and r.sessions) or {}) do
+		by_label[s.label] = by_label[s.label] or s.session_id
+	end
+	return by_label
+end
+-- Worktree → Tab: 지금 블록이 있는 저장소의 브랜치를 고르면 그 워크트리를 지금 세션의 탭으로 연다.
 -- 목록은 `wtr ls -a`: 워크트리(메인 먼저, 최근 커밋 순) → 워크트리 없는 로컬 브랜치 → 원격에만 있는 브랜치.
 -- 목록에 없는 이름을 치면(allow_other) 새 브랜치다. 워크트리를 확보하는 일은 모두 `wtr add` 가 한다:
 -- 있으면 그 경로, 로컬 브랜치면 그대로, 원격에만 있으면 추적 브랜치, 처음 보는 이름이면 베이스에서 새로.
--- 이미 열려 있으면 새로 열지 않고 그리로 간다:
---   탭: 지금 세션에서 패널의 foreground cwd 가 그 워크트리 안인 탭
---   세션: label 이 "<저장소>/<브랜치>" 인 세션 (Rex 세션에는 디렉토리가 없어 label 로 알아본다)
+-- 이미 열려 있으면 새로 열지 않고 그리로 간다: 지금 세션에서 패널의 foreground cwd 가 그 워크트리 안인 탭.
 -- 피커 없이도 부를 수 있다: rex do worktree_tab branch=<브랜치> [dir=<저장소 안 경로>]
 
 local function wtr(dir, args)
@@ -231,19 +284,6 @@ local function open_tabs(view, rows)
 	return tabs
 end
 
-local function open_sessions()
-	local by_label = {}
-	local r = rex.call("session.list", {})
-	for _, s in ipairs((r and r.sessions) or {}) do
-		by_label[s.label] = s.session_id
-	end
-	return by_label
-end
-
-local function session_label(repo, branch)
-	return basename(repo) .. "/" .. branch
-end
-
 -- 실패를 사람에게 보인다: 항목 하나짜리 팔레트 (Rex 에는 알림 창이 없다)
 local function notify(title, text)
 	rex.log("warn", title .. ": " .. text)
@@ -254,7 +294,7 @@ local function shell_layout(path)
 	return rex.layout.block({ flavor = SHELL_FLAVOR, options = { cwd = path } })
 end
 
-local function pick_worktree(ctx, args, mode)
+local function pick_worktree(ctx, args)
 	local dir = args.dir or current_dir(ctx)
 	local rows, err = list_worktrees(dir)
 	if not rows then
@@ -266,8 +306,7 @@ local function pick_worktree(ctx, args, mode)
 	local repo = rows[1].path -- 첫 행은 메인 체크아웃
 
 	local view = assert(rex.session.view({}))
-	local tabs = mode == "tab" and open_tabs(view, rows) or {}
-	local sessions = mode == "session" and open_sessions() or {}
+	local tabs = open_tabs(view, rows)
 
 	local branch = args.branch
 	if not branch then
@@ -276,7 +315,7 @@ local function pick_worktree(ctx, args, mode)
 			local id = w.branch or w.path -- detached 워크트리는 경로로
 			if not seen[id] then
 				seen[id] = true
-				local opened = w.path and tabs[w.path] or (w.branch and sessions[session_label(repo, w.branch)])
+				local opened = w.path and tabs[w.path]
 				items[#items + 1] = {
 					id = id,
 					title = w.branch or ("(detached) " .. basename(w.path)),
@@ -287,7 +326,7 @@ local function pick_worktree(ctx, args, mode)
 			end
 		end
 		local picked, reason = rex.ui.pick({
-			title = (mode == "tab" and "Worktree → tab" or "Worktree → session") .. " · " .. basename(repo),
+			title = "Worktree → tab · " .. basename(repo),
 			placeholder = "branch (type a new name to create it)",
 			items = items,
 			allow_other = true,
@@ -316,19 +355,44 @@ local function pick_worktree(ctx, args, mode)
 	end
 	local name = branch:sub(1, 1) == "/" and basename(branch) or branch
 
-	if mode == "tab" then
-		-- 목록을 다시 읽지 않아도 된다: 새로 만든 워크트리는 열린 탭이 없다
-		if tabs[path] then
-			return rex.session.focus_window({ window_id = tabs[path] })
-		end
-		return rex.session.new_window({ window_label = name, layout = shell_layout(path) })
+	-- 목록을 다시 읽지 않아도 된다: 새로 만든 워크트리는 열린 탭이 없다
+	if tabs[path] then
+		return rex.session.focus_window({ window_id = tabs[path] })
 	end
+	return rex.session.new_window({ window_label = name, layout = shell_layout(path) })
+end
 
-	local label = session_label(repo, name)
-	local sid = sessions[label]
+local function go_to_repository(args)
+	local path = args.path
+	if not path then
+		local repos, err = scan_repos()
+		if not repos then
+			return notify("Go to Repository", err)
+		end
+		local sessions = sessions_by_label()
+		local items = {}
+		for _, repo in ipairs(repos) do
+			items[#items + 1] = {
+				id = repo,
+				title = basename(repo),
+				subtitle = tilde(repo),
+				icon = "folder",
+				detail = sessions[basename(repo)] and "open" or nil,
+			}
+		end
+		local picked, reason = rex.ui.pick({ title = "Go to Repository", placeholder = "repository", items = items })
+		if not picked then
+			return { cancelled = reason }
+		end
+		path = picked
+	end
+	path = path:gsub("^~", HOME):gsub("/+$", "")
+
+	local name = basename(path)
+	local sid = sessions_by_label()[name]
 	if not sid then
 		local r, e = rex.call("session.create", {
-			label = label,
+			label = name,
 			initial_windows = { { window_label = name, layout = shell_layout(path) } },
 		})
 		if not r then
@@ -389,7 +453,7 @@ return function(prefix)
 	rex.bind(prefix .. ">b", "tool", { name = "btop" })
 	rex.bind(prefix .. ">shift+g", "tool", { name = "lazygit" }) -- G
 
-	-- 워크트리 피커. args 를 주면 묻지 않는다 (rex do worktree_tab branch=… dir=…)
+	-- 저장소·워크트리 피커. args 를 주면 묻지 않는다 (rex do worktree_tab branch=… dir=…)
 	rex.action({
 		name = "worktree_tab",
 		title = "Worktree → Tab…",
@@ -397,21 +461,21 @@ return function(prefix)
 		keywords = "worktree branch git tab open new",
 		args = { branch = "string?", dir = "string?" },
 		run = function(ctx, args)
-			return pick_worktree(ctx, args or {}, "tab")
+			return pick_worktree(ctx, args or {})
 		end,
 	})
 	rex.action({
-		name = "worktree_session",
-		title = "Worktree → Session…",
-		description = "브랜치를 골라 그 워크트리를 세션 하나로 연다 (없으면 wtr add 로 만든다)",
-		keywords = "worktree branch git session open new",
-		args = { branch = "string?", dir = "string?" },
-		run = function(ctx, args)
-			return pick_worktree(ctx, args or {}, "session")
+		name = "go_to_repository",
+		title = "Go to Repository…",
+		description = "홈 아래 git 저장소를 골라 그 이름의 세션으로 간다 (없으면 만든다)",
+		keywords = "go to repository repo git project session open switch",
+		args = { path = "string?" },
+		run = function(_, args)
+			return go_to_repository(args or {})
 		end,
 	})
 	rex.bind(prefix .. ">shift+w", "worktree_tab") -- W
-	rex.bind(prefix .. ">shift+s", "worktree_session") -- S
+	rex.bind(prefix .. ">shift+s", "go_to_repository") -- S
 
 	-- prefix a: tmux 는 agent-state 의 에이전트 모아 보기, Rex 는 자기 Activity 목록(에이전트 상태 포함)
 	rex.bind(prefix .. ">a", "pane.view_activity")
