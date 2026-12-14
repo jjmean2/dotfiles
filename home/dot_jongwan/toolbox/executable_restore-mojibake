@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# tb: UTF-8 로 잘못 디코딩돼 깨진 바이트(예: gzip 이 0xC2 0x8B 로 바뀐 것)를 stdin → stdout 으로 되돌린다
 import sys
 
 

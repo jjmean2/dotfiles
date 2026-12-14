@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# tb: stty -g 상태 문자열을 가상 터미널에 적용해 stty -a/-e/-g 로 풀어 보여 준다
 
 import argparse
 import os

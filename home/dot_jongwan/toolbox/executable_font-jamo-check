@@ -1,0 +1,122 @@
+#!/usr/bin/env -S uv run --script
+# tb: 폰트가 조합형(NFD) 한글 자모를 한 글자로 합칠 수 있는지 본다 (cmap·ljmo/vjmo/tjmo·HarfBuzz 셰이핑)
+# /// script
+# requires-python = ">=3.10"
+# dependencies = ["fonttools", "uharfbuzz"]
+# ///
+"""폰트가 조합형(NFD) 한글 자모를 한 글자로 합칠 수 있는지 본다.
+
+  tb font-jamo-check <폰트 파일> [이름 거르기]
+
+예: tb font-jamo-check ~/Library/Fonts/D2Coding-Ver1.4.0-20261003.ttc
+    tb font-jamo-check ~/Library/Fonts/Sarasa-SuperTTC.ttc "mono k"
+uv 가 있어야 한다 (의존성 fonttools·uharfbuzz 를 uv 가 받아 캐시한다).
+
+TTC 는 안의 폰트를 모두 본다. 두 번째 인자를 주면 그 글자가 들어간 이름의 폰트만 본다.
+폰트마다 세 가지를 보여 준다.
+  1. cmap: 자모 영역(U+1100-11FF, A960-A97F, D7B0-D7FF)의 글리프 수
+  2. GSUB: ljmo·vjmo·tjmo 피처가 있는지, 어느 script 에 걸려 있는지
+     (HarfBuzz 의 한글 셰이퍼는 script 'hang' 아래나 DFLT 에서 이 피처를 찾는다)
+  3. 셰이핑: HarfBuzz 로 두 가지를 그려 글리프·전진 폭을 본다.
+     - 현대 한글 '한'(ᄒ ᅡ ᆫ): HarfBuzz 는 폰트에 완성형 글리프가 있으면 셰이퍼가 먼저 NFC 로 합친다.
+       그래서 자모 글리프가 하나도 없는 폰트도 여기서는 합쳐진다. 폰트의 기능을 보는 시험이 아니다.
+     - 옛한글 'ᄒᆞᆫ'(아래아): 완성형이 없어 셰이퍼가 합칠 수 없으므로, 폰트의 ljmo·vjmo·tjmo 로만 합쳐진다.
+       첫소리만 폭을 갖고 가운뎃소리·끝소리가 폭 0 이면 한 글자로 겹쳐 그려진 것이다.
+"""
+import sys
+
+import uharfbuzz as hb
+from fontTools.ttLib import TTCollection, TTFont
+
+RANGES = {
+    "U+1100-11FF": range(0x1100, 0x1200),
+    "U+A960-A97F": range(0xA960, 0xA980),
+    "U+D7B0-D7FF": range(0xD7B0, 0xD800),
+}
+FEATURES = ("ljmo", "vjmo", "tjmo")
+NFD = "\N{HANGUL CHOSEONG HIEUH}\N{HANGUL JUNGSEONG A}\N{HANGUL JONGSEONG NIEUN}"  # 한 (NFD)
+NFC = "\N{HANGUL SYLLABLE HAN}"  # 한 (NFC)
+OLD = "\N{HANGUL CHOSEONG HIEUH}\N{HANGUL JUNGSEONG ARAEA}\N{HANGUL JONGSEONG NIEUN}"  # 아래아, 완성형 없음
+
+
+def name_of(font):
+    n = font["name"]
+    return n.getDebugName(4) or n.getDebugName(1) or "?"
+
+
+def gsub_features(font):
+    """피처 태그 → 그 피처가 걸린 script 집합."""
+    found = {}
+    if "GSUB" not in font or font["GSUB"].table.ScriptList is None:
+        return found
+    t = font["GSUB"].table
+    for sr in t.ScriptList.ScriptRecord:
+        langs = [sr.Script.DefaultLangSys] + [l.LangSys for l in sr.Script.LangSysRecord]
+        for ls in filter(None, langs):
+            for idx in ls.FeatureIndex:
+                tag = t.FeatureList.FeatureRecord[idx].FeatureTag
+                found.setdefault(tag, set()).add(sr.ScriptTag)
+    return found
+
+
+def shape(blob, index, text):
+    face = hb.Face(blob, index)
+    font = hb.Font(face)
+    buf = hb.Buffer()
+    buf.add_str(text)
+    buf.guess_segment_properties()
+    hb.shape(font, buf)
+    names = [font.glyph_to_string(i.codepoint) for i in buf.glyph_infos]
+    advs = [p.x_advance for p in buf.glyph_positions]
+    return names, advs
+
+
+def check(path, index, font, blob):
+    print(f"== {name_of(font)}  (#{index})")
+    cmap = font.getBestCmap() or {}
+    for label, r in RANGES.items():
+        print(f"  cmap {label}: {sum(cp in cmap for cp in r)}/{len(r)}")
+
+    feats = gsub_features(font)
+    for tag in FEATURES:
+        scripts = feats.get(tag)
+        print(f"  GSUB {tag}: " + (", ".join(sorted(scripts)) if scripts else "없음"))
+
+    names, advs = shape(blob, index, NFD)
+    _, nfc_advs = shape(blob, index, NFC)
+    print(f"  현대 한글 NFD '한': 글리프 {names} 폭 {advs} / NFC 폭 {sum(nfc_advs)}")
+    names, advs = shape(blob, index, OLD)
+    missing = any(n in (".notdef", "gid0") for n in names)
+    composed = not missing and len(advs) > 1 and advs[0] > 0 and all(a == 0 for a in advs[1:])
+    print(f"  옛한글 'ᄒᆞᆫ': 글리프 {names} 폭 {advs}")
+    verdict = "합침 (ljmo·vjmo·tjmo 동작)" if composed else ("자모 글리프 없음" if missing else "안 합침 (자모가 따로 놓임)")
+    print(f"  폰트 자체의 자모 합치기: {verdict}")
+
+
+def main():
+    if len(sys.argv) < 2:
+        sys.exit(__doc__)
+    path = sys.argv[1]
+    want = sys.argv[2].lower() if len(sys.argv) > 2 else None
+    with open(path, "rb") as f:
+        blob = hb.Blob(f.read())
+
+    if path.lower().endswith((".ttc", ".otc")):
+        fonts = list(enumerate(TTCollection(path, lazy=True).fonts))
+    else:
+        fonts = [(0, TTFont(path, lazy=True))]
+
+    shown = 0
+    for index, font in fonts:
+        if want and want not in name_of(font).lower():
+            continue
+        check(path, index, font, blob)
+        shown += 1
+    if not shown:
+        print("맞는 폰트가 없다. 이름 목록:")
+        for index, font in fonts:
+            print(f"  #{index} {name_of(font)}")
+
+
+if __name__ == "__main__":
+    main()
