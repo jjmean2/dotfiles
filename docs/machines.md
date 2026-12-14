@@ -56,6 +56,7 @@
 | 무엇이 다른가 | 어디에 두나 |
 |---|---|
 | 값 (git 이메일·이름) | `chezmoi init` 이 묻고 머신의 `chezmoi.toml` 에 적는다. 다시 답하려면 `chezmoi init --prompt` |
+| 묻지 않는 값 (Rex prefix) | 머신의 `chezmoi.toml` 에 손으로 적는다 (`[data.rex]` 의 `prefix = "ctrl+a"`, 없으면 cmd+b). `chezmoi init` 은 적힌 값을 옮겨 적는다 |
 | 묶음 (회사 머신에만 까는 도구 등) | `tier: opt-in` 기능. 그 머신의 `[data.features]` 에 `true` |
 | 한 머신 안에서 저장소마다 다른 git 신원 | 관리 밖 `~/.config/git/config` 에 `includeIf "gitdir:~/work/"` 로 머신 전용 파일을 include |
 

@@ -3,6 +3,7 @@
 -- 범위: 키 바인딩·모드·동작·재개 규칙(rex.set). 폰트·테마·Option 키 같은 앱 설정은 앱의 Settings 창에서 정하고
 --       ~/Library/Preferences/com.superlogical.rex.plist 에 머신별로 남는다.
 -- 적용: 파일 변경을 감지하지 않는다. chezmoi apply 뒤 rex config reload, 확인은 rex config check · rex keymap.
+-- chezmoi 템플릿이다: prefix 만 머신의 chezmoi.toml 에서 채운다 (아래 PREFIX).
 --
 -- 파일 구성: 기능이 아니라 "무엇을 다루는가" 로 나눈 카테고리 파일. 새 기능은 맞는 카테고리에 넣는다.
 --   layout.lua  블록·창 다루기 (분할·포커스·크기)
@@ -12,17 +13,45 @@
 -- 각 카테고리는 prefix 를 받는 함수를 돌려준다 (전역 변수 없이 공용 값을 넘기려고).
 
 -- 키 바인딩은 두 갈래다.
---   tmux 식: 모두 PREFIX(cmd+b) 뒤에 둔다. 글자는 tmux 의 prefix 키와 같게 (~/.config/tmux/tmux.conf).
+--   tmux 식: 모두 PREFIX(기본 cmd+b) 뒤에 둔다. 글자는 tmux 의 prefix 키와 같게 (~/.config/tmux/tmux.conf).
 --   Rex 식: 그 밖의 단축키. Rex 기본 단축키는 하나도 가리지 않는다 — 같은 기능에 두 갈래 키가 다 있어도 된다.
 -- 왜 cmd+b 인가: cmd 는 터미널이 프로그램에 보내지 않는 키라 zsh·nvim·tmux 어디와도 겹치지 않는다
 --   (ctrl 은 어느 키든 셸이나 nvim 이 이미 쓴다). b 는 tmux 의 C-b 와 같은 자리이고 Rex 기본 단축키가 없다.
 --   Rex 안에서 진짜 tmux 를 띄워도 그쪽은 ctrl+b, Rex 는 cmd+b 라 부딪히지 않는다.
 -- 예전 prefix ctrl+q 는 iOS 앱 때문이었지만 iOS 앱은 키 시퀀스가 듣지 않는 듯해(2026-12-11 실측) 없앴다.
--- tmux 의 send-prefix(두 번 누르기)는 없다: 터미널 프로그램은 cmd+b 를 받을 수 없다.
-local PREFIX = "cmd+b"
+--
+-- 머신마다 바꾸기: chezmoi edit-config 로 [data.rex] 에 prefix = "ctrl+a" 처럼 적고 chezmoi apply · rex config reload.
+--   적지 않으면 cmd+b. 바뀌는 것은 prefix 뒤 키 전부이고, prefix 없는 단축키(alt+cmd+r 등)는 그대로다.
+--   ctrl 키로 바꾸면 그 키는 Rex 가 가로채 셸·nvim·Rex 안의 tmux 에 닿지 않는다 (ctrl+a 면 셸의 줄 처음, ctrl+b 면 한 글자 뒤).
+--   그래서 그때만 tmux 의 send-prefix 처럼 prefix 를 두 번 누르면 원래 키를 지금 블록에 보낸다.
+--   cmd 는 터미널 프로그램이 받을 수 없는 키라 보낼 것이 없다.
+local PREFIX = {{ dig "rex" "prefix" "cmd+b" . | quote }}
+
+-- prefix 가 ctrl+<글자> 하나면 두 번 눌러 그 제어 문자(ctrl+a = 0x01)를 지금 블록에 친다.
+-- 키 이벤트가 아니라 터미널 입력 바이트로 쓴다 (rex send 와 같다). 키보드 프로토콜(kitty 등)을 켠 프로그램에도 옛 제어 문자로 간다.
+local function bind_send_prefix(prefix)
+	local letter = prefix:match("^ctrl%+(%a)$")
+	if not letter then
+		return
+	end
+	local byte = string.char(letter:lower():byte() - 96)
+	rex.action({
+		name = "send_prefix",
+		title = "Send Prefix Key",
+		description = "prefix 키(" .. prefix .. ")를 지금 블록의 프로그램에 보낸다 (tmux 의 send-prefix)",
+		run = function(ctx)
+			if not ctx.block_id then
+				return nil, "no focused block"
+			end
+			return rex.invoke("com.superlogical.terminal.write", { block_id = ctx.block_id, data = byte })
+		end,
+	})
+	rex.bind(prefix .. ">" .. prefix, "send_prefix")
+end
 
 require("layout")(PREFIX)
 require("launch")(PREFIX)
+bind_send_prefix(PREFIX)
 
 -- 머신별 설정. 없으면 넘어가고, 읽다 실패하면 로그만 남겨 위의 공용 설정은 그대로 쓴다.
 local local_config = os.getenv("HOME") .. "/.config/rex/local.lua"
