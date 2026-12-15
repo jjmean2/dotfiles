@@ -425,10 +425,15 @@ local function pick_worktree(ctx, args)
 	local name = branch:sub(1, 1) == "/" and basename(branch) or branch
 
 	-- 목록을 다시 읽지 않아도 된다: 새로 만든 워크트리는 열린 탭이 없다
-	if tabs[path] then
-		return rex.session.focus_window({ window_id = tabs[path] })
+	local wid = tabs[path]
+	if wid then
+		assert(rex.session.focus_window({ window_id = wid }))
+	else
+		wid = assert(rex.session.new_window({ window_label = name, layout = shell_layout(path) })).window_id
 	end
-	return rex.session.new_window({ window_label = name, layout = shell_layout(path) })
+	-- 위의 둘은 서버의 활성 탭만 바꾼다. 화면의 탭은 앱이 정하므로 부른 앱에 따로 시킨다.
+	rex.client.queue("session.select", { session_id = view.session_id, window_id = wid })
+	return { window_id = wid, path = path }
 end
 
 -- 탐색 설정 고치기. 고르면 그 일을 하고 이 목록으로 돌아온다. Esc 는 한 단계 뒤:
