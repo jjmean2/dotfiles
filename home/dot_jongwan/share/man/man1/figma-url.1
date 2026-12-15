@@ -1,0 +1,113 @@
+.\" figma-url(1). 명령은 ~/.jongwan/bin/figma-url, 이 파일은 ~/.jongwan/share/man/man1/ 에 놓인다.
+.\" 한국어판은 ../ko.UTF-8/man1/figma-url.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/figma-url/run 이 본다).
+.\" `figma-url --help` 는 로캘에 맞는 판을 골라 man 에 넘긴다. `man figma-url` 은 man 이 고른다.
+.\" 옵션을 바꾸면 명령의 짧은 사용법(usage_en, usage_ko)과 두 판을 같이 고친다.
+.TH FIGMA-URL 1 "2026-12-16" "dotfiles" "User Commands"
+.SH NAME
+figma-url \- turn a Figma file key, node id or URL into a clean URL that opens
+.SH SYNOPSIS
+.nf
+\fBfigma\-url\fR [\fB\-o\fR | \fB\-a\fR] [\fB\-d\fR] [\fB\-t\fR \fItype\fR] \fIfile\fR [\fInode\fR]
+.fi
+.SH DESCRIPTION
+Agents and the Figma API name a place in a design by two identifiers, a file key and a node id
+(\fBkL9xQn2VwM8pYrTb4ZcHjF\fR and \fB14:2\fR). A browser or the Figma app wants a URL.
+\fBfigma\-url\fR builds the URL from the identifiers, prints it, and with \fB\-o\fR or \fB\-a\fR opens it.
+.PP
+\fIfile\fR is a file key, or a whole Figma URL: the one \fBCmd\-L\fR copies in the app, or the address bar of a browser.
+From a URL it takes the file key, the kind of file, the node and Dev Mode, and drops the rest
+(the file name, and \fBt=\fR, which only records who shared the link).
+A \fB\-\fR reads the first line of standard input instead, so that a URL on the clipboard needs no pasting:
+\fBpbpaste | figma\-url \-\fR.
+.PP
+\fInode\fR is a node id, written \fB14:2\fR as agents and the API do or \fB14\-2\fR as URLs do.
+It replaces the node of a URL given as \fIfile\fR. Without it a URL keeps its own node, and a bare file key opens the file's first page.
+.PP
+Nothing is looked up: no network, no token. The URL printed is the shortest one Figma accepts,
+\fBhttps://www.figma.com/\fR\fItype\fR\fB/\fR\fIkey\fR\fB?node\-id=\fR\fInode\fR, and Figma fills in the rest when it opens (see \fBNOTES\fR).
+.SH OPTIONS
+.TP
+\fB\-o\fR
+Open the URL in the default browser instead of printing it (\fBopen\fR(1), or \fBxdg\-open\fR(1) where there is no \fBopen\fR).
+.TP
+\fB\-a\fR
+Open the URL in the Figma desktop app instead of printing it. macOS only.
+The app goes to the node in the tab the file is already open in.
+.TP
+\fB\-d\fR
+Dev Mode: adds \fBm=dev\fR. A URL that already has it keeps it.
+.TP
+\fB\-t\fR \fItype\fR
+The kind of file, the first part of the path: \fBdesign\fR (the default), \fBboard\fR (FigJam), \fBslides\fR and so on.
+A URL keeps its own unless \fB\-t\fR is given. It rarely matters: Figma redirected a wrong one where that was tried (see \fBNOTES\fR).
+.TP
+\fB\-h\fR
+Print a short usage.
+.TP
+\fB\-\-help\fR
+Open this manual.
+.SH IDENTIFIERS
+.TP
+file key
+Letters and digits (\fBkL9xQn2VwM8pYrTb4ZcHjF\fR). The second part of the path of a URL. A branch has a key of its own:
+in \fIkey\fR\fB/branch/\fR\fIbranch\-key\fR the branch key is used, as the API does.
+.TP
+node id
+Two numbers, \fB14:2\fR. A page is a node too (\fB0:1\fR). URLs write the colon as a hyphen, \fB14\-2\fR;
+\fBfigma\-url\fR accepts either and \fB14%3A2\fR as well, and prints the hyphen.
+A layer inside a component instance has a longer id, \fBI4005:6111;30:8005\fR; its semicolon is printed as \fB%3B\fR.
+.PP
+A component key, a style key and a variable id are not places in a file and cannot be turned into a URL without asking the API.
+.SH EXIT STATUS
+.TP
+\fB0\fR
+Printed, or handed to the browser or the app.
+.TP
+\fB1\fR
+Nothing to open it with (\fB\-o\fR), or not macOS (\fB\-a\fR).
+.TP
+\fB2\fR
+Usage error, or \fIfile\fR or \fInode\fR is not what it should be.
+A value read from standard input is not repeated in the message.
+.PP
+With \fB\-o\fR and \fB\-a\fR, the exit status of \fBopen\fR when it fails.
+.SH ENVIRONMENT
+.TP
+\fBLC_ALL\fR, \fBLC_MESSAGES\fR, \fBLANG\fR
+The first one set decides the language of \fB\-h\fR and \fB\-\-help\fR (Korean when it starts with \fBko\fR).
+.SH EXAMPLES
+.TP
+\fBfigma\-url kL9xQn2VwM8pYrTb4ZcHjF 14:2\fR
+Print \fBhttps://www.figma.com/design/kL9xQn2VwM8pYrTb4ZcHjF?node\-id=14\-2\fR.
+.TP
+\fBfigma\-url \-a kL9xQn2VwM8pYrTb4ZcHjF 14:2\fR
+Go to that node in the app.
+.TP
+\fBfigma\-url 'https://www.figma.com/design/kL9xQn2VwM8pYrTb4ZcHjF/Name?node\-id=14\-2&t=abc123'\fR
+Clean a copied URL: the same node, without the name and \fBt=\fR.
+.TP
+\fBpbpaste | figma\-url \- 18:2\fR
+The file of the URL on the clipboard, at another node.
+.TP
+\fBpbpaste | figma\-url \- | pbcopy\fR
+Clean the URL on the clipboard in place.
+.TP
+\fBfigma\-url \-d \-o kL9xQn2VwM8pYrTb4ZcHjF 14:2\fR
+Open the node in the browser in Dev Mode.
+.SH NOTES
+What Figma does with these URLs was tried on 2026-12-15 with one Design file, a signed-in Chrome and the desktop app 126.13.5.
+.PP
+In the browser: a URL without the file name opens and Figma adds the name. A Design file asked for as
+\fBfile\fR, \fBboard\fR or \fBslides\fR is redirected to \fBdesign\fR. \fBnode\-id=14:2\fR and \fBnode\-id=14%3A2\fR become \fB14\-2\fR.
+\fBm=dev\fR is kept. Without \fBnode\-id\fR the first page opens.
+.PP
+In the app: \fBopen \-a Figma\fR with the \fBhttps\fR URL goes to the node without opening a new tab.
+A \fBfigma://\fR URL does too, but one with a colon in \fBnode\-id\fR went to another node, so \fBfigma\-url\fR does not use that scheme.
+.PP
+Not tried: a file that is not already open in the app; a FigJam file asked for as \fBdesign\fR;
+whether a URL made from a branch key opens the branch; whether an instance id opens with \fB%3B\fR.
+.PP
+\fBfigma\-url\fR does not read standard input unless \fIfile\fR is \fB\-\fR. A program that starts it
+with a pipe that never closes, as agents do, would otherwise hang.
+.SH SEE ALSO
+\fBopen\fR(1), \fBpbpaste\fR(1)

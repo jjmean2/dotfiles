@@ -1,0 +1,220 @@
+#!/usr/bin/env bash
+# figma-url: Figma 의 식별자(file key, node id)나 URL 을, 열 수 있는 깨끗한 URL 로 바꾼다. 찍기만 하거나, 브라우저·앱으로 연다.
+#
+# 사용자 문서의 원본은 man 페이지다: ../share/man/man1/figma-url.1 (영어), ../share/man/ko.UTF-8/man1/figma-url.1 (한국어).
+# `-h` 의 짧은 사용법은 아래 usage_en · usage_ko, `--help` 는 그 man 페이지를 연다.
+# 옵션을 바꾸면 인자를 읽는 case 문, 짧은 사용법 두 벌, man 페이지 두 벌을 같이 고친다 (test/figma-url/run 이 맞는지 본다).
+#
+# 네트워크도 토큰도 쓰지 않는다. 글자만 바꾼다. 그래서 내놓는 URL 은 Figma 가 알아서 바로잡아 주는 가장 짧은 꼴이다:
+#   https://www.figma.com/<종류>/<file key>?node-id=<node id>
+# 실측한 것 (2026-12-15, 로그인한 Chrome 과 Figma 데스크톱 앱 126.13.5, Design 파일 하나로):
+#   - 이름 칸이 없어도 열리고, Figma 가 이름을 채운다.
+#   - 종류 칸이 틀려도 (Design 파일을 /file/ · /board/ · /slides/ 로) 맞는 종류로 바로잡는다. 그래서 기본값은 design 하나다.
+#     반대 방향(FigJam 파일을 /design/ 으로)은 보지 못했다.
+#   - node-id 는 1:2 · 1%3A2 로 줘도 1-2 로 바로잡는다. m=dev 는 그대로 남는다 (Dev Mode). node-id 가 없으면 첫 페이지.
+#   - 앱: `open -a Figma <https URL>` 이 그 node 로 간다 (새 탭 없이). figma://design/<key>?node-id=1-2 도 되지만,
+#     figma:// 에 콜론(1:2)을 주면 엉뚱한 node 로 갔다. 여기서는 https URL 에 하이픈만 쓴다.
+#     그 파일이 앱에 이미 열려 있는 때만 보았다. 닫혀 있는 파일은 보지 못했다.
+# 실측하지 못한 것:
+#   - branch URL (<종류>/<file key>/branch/<branch key>/…). 꼴과 "branch key 를 file key 자리에 쓴다"는 Figma 의 MCP 안내와
+#     REST API 문서에 있다. branch key 로 만든 URL 이 브라우저에서 그 branch 를 여는지는 보지 못했다.
+#   - 인스턴스 안쪽 node id (I1:2;3:4). ; 를 %3B 로 바꾸는 것은 URL 규칙에 따른 것이고 열어 보지는 못했다.
+#
+# 파일 자리의 - 는 stdin 의 첫 줄이다 (pbpaste | figma-url -). stdin 을 스스로 읽지는 않는다: 에이전트가 부를 때 stdin 은
+# 터미널이 아니면서 닫히지도 않아, 읽기 시작하면 멈춘다. stdin 에서 온 값은 오류 알림에 되찍지 않는다 (클립보드에 무엇이
+# 있었을지 모른다).
+# bash 3.2 에서 돈다 (macOS 의 /bin/bash).
+set -euo pipefail
+
+readonly PROG=figma-url
+
+die() { printf '%s: %s\n' "$PROG" "$1" >&2; exit "${2:-2}"; }
+note() { printf '%s: %s\n' "$PROG" "$1" >&2; }
+
+# --- 도움말 ------------------------------------------------------------------------
+# 언어 → HL (en | ko): LC_ALL → LC_MESSAGES → LANG 가운데 처음 값이 있는 것이 ko 로 시작하면 한국어 (wtr 와 같은 규칙).
+HL=en
+help_lang() {
+  case ${LC_ALL:-${LC_MESSAGES:-${LANG:-}}} in ko|ko_*|ko.*) HL=ko ;; *) HL=en ;; esac
+}
+usage() {
+  help_lang
+  if [ "$HL" = ko ]; then usage_ko; else usage_en; fi
+}
+usage_en() {
+  cat <<'EOF'
+usage: figma-url [-o | -a] [-d] [-t <type>] <file> [<node>]
+
+Turn a Figma file key, node id or URL into a clean URL that opens.
+
+    <file>       a file key, a Figma URL, or - for the first line of stdin
+    <node>       a node id: 1:2 or 1-2. Replaces the one in the URL
+
+    -o           open it in the default browser instead of printing
+    -a           open it in the Figma desktop app (macOS)
+    -d           Dev Mode (adds m=dev)
+    -t <type>    the kind of file in the path: design (default), board, slides ...
+                 A URL keeps its own
+    -h           this usage. --help opens the manual
+
+    figma-url kL9xQn2VwM8pYrTb4ZcHjF 14:2
+    pbpaste | figma-url -a - 18:2
+EOF
+}
+usage_ko() {
+  cat <<'EOF'
+사용법: figma-url [-o | -a] [-d] [-t <종류>] <파일> [<노드>]
+
+Figma 의 file key, node id, URL 을 열 수 있는 깨끗한 URL 로 바꾼다.
+
+    <파일>       file key, Figma URL, 또는 - (stdin 의 첫 줄)
+    <노드>       node id: 1:2 나 1-2. URL 에 있던 것을 갈아 끼운다
+
+    -o           찍지 않고 기본 브라우저로 연다
+    -a           Figma 데스크톱 앱으로 연다 (macOS)
+    -d           Dev Mode (m=dev 를 붙인다)
+    -t <종류>    경로의 파일 종류: design (기본), board, slides ...
+                 URL 을 주면 그 URL 의 것을 쓴다
+    -h           이 사용법. --help 는 설명서를 연다
+
+    figma-url kL9xQn2VwM8pYrTb4ZcHjF 14:2
+    pbpaste | figma-url -a - 18:2
+EOF
+}
+
+# 설명서 (--help). 이 스크립트 옆의 ../share/man 에서 로캘에 맞는 판을 골라 파일로 넘긴다 (-h 와 같은 언어가 나오게).
+# 없으면(스크립트만 복사한 곳) man 의 검색에 맡기고, 그것도 없으면 짧은 사용법을 낸다.
+manual() {
+  local self=$0 dir page="" t
+  help_lang
+  if [ -L "$self" ]; then
+    t=$(readlink "$self"); case $t in /*) self=$t ;; *) self=${self%/*}/$t ;; esac
+  fi
+  dir=${self%/*}/../share/man
+  if [ "$HL" = ko ] && [ -f "$dir/ko.UTF-8/man1/$PROG.1" ]; then page=$dir/ko.UTF-8/man1/$PROG.1
+  elif [ -f "$dir/man1/$PROG.1" ]; then page=$dir/man1/$PROG.1
+  elif command -v man >/dev/null 2>&1 && man -w "$PROG" >/dev/null 2>&1; then page=$PROG
+  fi
+  if [ -z "$page" ] || ! command -v man >/dev/null 2>&1; then
+    note "the manual is not installed; showing the short usage"
+    usage; return 0
+  fi
+  if [ -t 1 ]; then
+    man "$page"
+  elif command -v perl >/dev/null 2>&1; then
+    # 파이프로 받을 때 굵은 글씨·밑줄의 겹쳐 쓰기(글자 \b 글자)를 지운다. 한글은 여러 바이트라 앞 글자를 UTF-8 한 글자로 본다
+    man "$page" | perl -pe 's/(?:[\x00-\x7f]|[\xc0-\xff][\x80-\xbf]+)\x08//g'
+  else
+    man "$page" | col -bx
+  fi
+}
+
+# --- 인자 → URL --------------------------------------------------------------------
+# 전역: KEY TYPE NODE DEV. 파일 인자가 URL 이면 그 URL 의 종류·node·m=dev 를 기본값으로 삼는다.
+KEY="" TYPE="" NODE="" DEV="" FROM_STDIN=""
+
+bad_file() {  # <파일 인자>
+  if [ -n "$FROM_STDIN" ]; then die "stdin is not a Figma URL or file key"; fi
+  die "not a Figma URL or file key: $1"
+}
+
+# Figma URL 을 푼다: <종류>/<file key>[/branch/<branch key>][/<이름>]?node-id=…&m=dev&t=…
+# 이름 칸과 t= (공유 추적) 같은 나머지는 버린다.
+parse_url() {  # <url>
+  local url=$1 rest path query="" p seg_type seg_key seg3 seg4 _more
+  rest=${url#*://}
+  case ${rest%%[/?#]*} in figma.com | *.figma.com) ;; *) bad_file "$url" ;; esac
+  case $rest in */*) rest=${rest#*/} ;; *) rest="" ;; esac
+  case $rest in *\?*) query=${rest#*\?}; query=${query%%#*} ;; esac
+  path=${rest%%[?#]*}
+  IFS=/ read -r seg_type seg_key seg3 seg4 _more <<EOF
+$path
+EOF
+  KEY=$seg_key
+  if [ "$seg3" = branch ] && [ -n "$seg4" ]; then KEY=$seg4; fi
+  [ -n "$TYPE" ] || TYPE=$seg_type
+  while [ -n "$query" ]; do
+    p=${query%%&*}
+    case $query in *\&*) query=${query#*&} ;; *) query="" ;; esac
+    case $p in
+      node-id=*) [ -n "$NODE" ] || NODE=${p#node-id=} ;;
+      m=dev) DEV=1 ;;
+    esac
+  done
+  case $KEY in '' | *[!A-Za-z0-9]*) bad_file "$url" ;; esac
+}
+
+# node id 를 URL 의 꼴로: 1:2 · 1%3A2 → 1-2, 인스턴스 안쪽 id 의 ; → %3B
+url_node() {  # <node id> → stdout
+  local n=$1
+  n=${n//%3[Aa]/-}; n=${n//:/-}
+  n=${n//%3[Bb]/;}
+  case $n in
+    '' | *[!0-9I\;-]* | *[!0-9] | [!0-9I]*) die "not a node id: $1" ;;
+  esac
+  printf '%s' "${n//;/%3B}"
+}
+
+main() {
+  local how=print file url sep rest
+  while [ $# -gt 0 ]; do
+    case $1 in
+      -o) how=browser ;;
+      -a) how=app ;;
+      -d) DEV=1 ;;
+      -t) [ $# -ge 2 ] || die "-t needs a value"
+          TYPE=$2; shift
+          case $TYPE in '' | *[!a-z]*) die "not a file type: $TYPE" ;; esac ;;
+      -h) usage; exit 0 ;;
+      --help) manual; exit 0 ;;
+      --) shift; break ;;
+      -) break ;;
+      # 붙여 쓴 것을 편다: -tboard → -t board, -ad → -a -d
+      -t?*) rest=${1#-t}; shift; set -- -t "$rest" "$@"; continue ;;
+      -[oadh]?*) rest=${1#-?}; file=${1%"$rest"}; shift; set -- "$file" "-$rest" "$@"; continue ;;
+      -*) die "unknown option: $1 (see -h)" ;;
+      *) break ;;
+    esac
+    shift
+  done
+  case $# in
+    1) file=$1 ;;
+    2) file=$1 NODE=$2 ;;
+    0) usage >&2; exit 2 ;;
+    *) die "too many arguments (see -h)" ;;
+  esac
+
+  if [ "$file" = - ]; then
+    FROM_STDIN=1
+    IFS= read -r file || true
+    file=${file%$'\r'}
+    file=${file#"${file%%[![:space:]]*}"}; file=${file%"${file##*[![:space:]]}"}
+  fi
+  case $file in
+    *://*) parse_url "$file" ;;
+    '' | *[!A-Za-z0-9]*) bad_file "$file" ;;
+    *) KEY=$file ;;
+  esac
+
+  url="https://www.figma.com/${TYPE:-design}/$KEY"
+  sep='?'
+  if [ -n "$NODE" ]; then
+    NODE=$(url_node "$NODE")
+    url="$url${sep}node-id=$NODE"; sep='&'
+  fi
+  if [ -n "$DEV" ]; then url="$url${sep}m=dev"; fi
+
+  case $how in
+    print) printf '%s\n' "$url" ;;
+    browser)
+      if command -v open >/dev/null 2>&1; then open "$url"
+      elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url"
+      else die "no open or xdg-open to open a URL with" 1
+      fi ;;
+    app)
+      [ "$(uname -s)" = Darwin ] || die "-a needs the Figma desktop app (macOS)" 1
+      open -a Figma "$url" ;;
+  esac
+}
+
+main "$@"

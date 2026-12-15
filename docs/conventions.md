@@ -76,7 +76,7 @@ man 페이지는 `home/dot_jongwan/share/man/man1/` → `~/.jongwan/share/man/ma
 (man 은 `man1/<이름>.1` 과 `ko.UTF-8/man1/<이름>.1`). 명령은 `LC_ALL` → `LC_MESSAGES` → `LANG` 가운데 처음 값이 있는 것이
 `ko` 로 시작하면 한국어를 내고, man 페이지는 그 판의 파일을 `man` 에 넘긴다. git 이 가로채는 `git <이름> --help` 와 직접 부른
 `man <이름>` 은 `man` 의 규칙(macOS: `LANG`, 없으면 `LC_CTYPE`)을 따르고, macOS 의 `man` 은 `ko_*` 로캘에서 `ko.UTF-8` 을 찾는다.
-번역은 도움말만이고 알림과 출력은 영어다. 이 꼴인 도구: `wtr`, `git-shelf`, `git-merged`, `decaffeinate`, `chatlog`, `chatlog-mirror`.
+번역은 도움말만이고 알림과 출력은 영어다. 이 꼴인 도구: `wtr`, `git-shelf`, `git-merged`, `decaffeinate`, `chatlog`, `chatlog-mirror`, `figma-url`.
 
 `impact-docs` 는 여기 있지 않고 Claude Code 플러그인 `lean-agent` 의 `bin/` 에 있다 (스킬도 부르고, 플러그인을 저장소로 떼어 낼 때
 같이 간다). `home/dot_jongwan/bin/symlink_impact-docs.tmpl` 이 그 파일로 심볼릭 링크만 건다.
@@ -99,6 +99,10 @@ man 페이지와 `test/git-shelf/run` 이 있다). 다른 도구는 이것을 �
 
 `chatlog-mirror` 는 Claude Code · Cursor 의 대화 기록 원본을 폴더 하나(클라우드 드라이브 등)에 같은 모양으로 복제하는 명령이다
 (`docs/chatlog-mirror.md`. `test/chatlog-mirror/run`). 파이썬 표준 라이브러리만 쓰고 macOS 의 `/usr/bin/python3` (3.9) 에서 돈다.
+
+`figma-url` 은 Figma 의 식별자(file key, node id)나 URL 을 열 수 있는 깨끗한 URL 로 바꾸는 명령이다 (`test/figma-url/run`).
+에이전트가 가리킨 node 를 브라우저(`-o`)나 Figma 앱(`-a`, macOS)으로 여는 데 쓴다. 네트워크와 토큰을 쓰지 않고 글자만 바꾼다.
+Figma 가 URL 을 어떻게 바로잡는지 실측한 것과 못 한 것은 스크립트 머리말과 man 페이지의 참고 절에 있다.
 
 `agent-state` 는 이 꼴이 아니다 (`docs/agent-state.md`). PATH 에 건 명령이 없고, 다른 도구가 기대는 계약은 명령이 아니라 tmux 패널
 옵션(`@agent_*`)이다: 쓰는 쪽은 Claude Code 플러그인(`claude-plugins/agent-state`. 그 `bin/agent-state` 는 훅이 부르고 Claude 세션
