@@ -518,9 +518,13 @@ local SETTINGS_ROW = "rex:settings" -- 저장소 id 는 절대 경로라 겹치�
 
 local function go_to_repository(ctx, args)
 	local path = args.path
+	local settings, broken, repos, err
+	local typed -- 열지 못한 글자: 목록으로 돌아올 때 입력칸에 되살린다
 	while not path do
-		local settings, broken = load_settings()
-		local repos, err = scan_repos(settings)
+		if not repos then
+			settings, broken = load_settings()
+			repos, err = scan_repos(settings)
+		end
 		local sessions = sessions_by_label()
 		local items = {}
 		for _, repo in ipairs(repos) do
@@ -542,6 +546,7 @@ local function go_to_repository(ctx, args)
 		local picked, reason = rex.ui.pick({
 			title = "Go to Repository",
 			placeholder = "repository, or an absolute path to open",
+			value = typed,
 			items = items,
 			allow_other = true,
 		})
@@ -553,15 +558,18 @@ local function go_to_repository(ctx, args)
 				return { edit = SETTINGS_FILE }
 			end
 			-- 설정에서 돌아오면 새 설정으로 다시 탐색해 목록을 띄운다
+			repos, typed = nil, nil
 		elseif type(picked) == "table" then
 			local text = picked.text:gsub("^%s+", ""):gsub("%s+$", "")
+			-- 열 수 없으면 알리고, 안내를 닫으면(enter·Esc 모두) 친 글자 그대로 목록으로 돌아간다
+			typed = text
 			if not text:match("^[/~]") then
 				notify("Go to Repository", "no match for '" .. text .. "' · type an absolute path (/… or ~/…) to open a directory")
-				return { cancelled = "no_match" }
-			end
-			path = real_dir(text)
-			if not path then
-				return notify("Go to Repository", text .. " is not a directory (directories are not created)")
+			else
+				path = real_dir(text)
+				if not path then
+					notify("Go to Repository", text .. " is not a directory (directories are not created)")
+				end
 			end
 		else
 			path = picked
