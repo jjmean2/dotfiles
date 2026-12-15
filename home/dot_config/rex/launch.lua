@@ -523,12 +523,15 @@ local SETTINGS_ROW = "rex:settings" -- 저장소 id 는 절대 경로라 겹치�
 
 local function go_to_repository(ctx, args)
 	local path = args.path
-	local settings, broken, repos, err
+	local repos, err, scanned -- scanned: repos 를 찾을 때 쓴 설정
 	local typed -- 열지 못한 글자: 목록으로 돌아올 때 입력칸에 되살린다
 	while not path do
-		if not repos then
-			settings, broken = load_settings()
+		-- 목록으로 돌아올 때마다 설정은 다시 읽되, 탐색은 설정이 달라졌을 때만 한다
+		local settings, broken = load_settings()
+		local key = table.concat(settings.roots, "\n") .. "\n\n" .. table.concat(settings.exclude, "\n")
+		if key ~= scanned then
 			repos, err = scan_repos(settings)
+			scanned = key
 		end
 		local sessions = sessions_by_label()
 		local items = {}
@@ -562,8 +565,7 @@ local function go_to_repository(ctx, args)
 			if repository_settings(ctx) == "edit" then
 				return { edit = SETTINGS_FILE }
 			end
-			-- 설정에서 돌아오면 새 설정으로 다시 탐색해 목록을 띄운다
-			repos, typed = nil, nil
+			typed = nil
 		elseif type(picked) == "table" then
 			local text = picked.text:gsub("^%s+", ""):gsub("%s+$", "")
 			-- 열 수 없으면 알리고, 안내를 닫으면(enter·Esc 모두) 친 글자 그대로 목록으로 돌아간다
