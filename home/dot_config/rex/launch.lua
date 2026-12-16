@@ -144,7 +144,7 @@ end
 --   shift+cmd+g    Go to Directory…    (Rex 기본) 아무 디렉토리로 — 경로 입력은 이것에 맡긴다
 --   prefix S       Go to Repository…   저장소를 골라 그 세션으로
 --   prefix W       Worktree → Tab…     지금 세션의 저장소에서 브랜치를 골라 그 워크트리를 탭으로
--- 디렉토리·저장소는 만들지 않는다. 상태 파일도 두지 않는다: 열린 것은 Rex 가 이미 아는 것(세션 이름, 패널 cwd)으로 알아본다.
+-- 디렉토리·저장소는 만들지 않는다. 무엇이 열려 있는지는 파일에 적지 않고 Rex 가 이미 아는 것(세션 이름, 패널 cwd)으로 알아본다.
 
 ----------------------------------------------------------------------------------------------------
 -- Go to Repository: 탐색 위치 아래 메인 저장소(.git 이 디렉토리인 곳)를 골라 그 세션으로 간다.
@@ -152,7 +152,9 @@ end
 -- Rex 세션에는 경로가 없어서 눈에 보이는 이름을 그대로 쓴다. 이름을 바꾼 세션은 S 가 건드리지 않는다.
 -- 이름이 같은 다른 저장소(app 두 개 등)는 하나로 본다 — 드물다고 보고 다루지 않는다.
 -- 목록에 없는 절대 경로(/… 또는 ~/…)를 치면 그 디렉토리를 같은 규칙으로 연다 (저장소가 아니어도 된다). 만들지는 않는다.
--- 팔레트는 목록을 한 번에 받으므로 탐색이 끝나야 뜬다 ($HOME 전체가 Mac mini 에서 1.4초).
+-- 팔레트는 목록을 한 번에 받고 떠 있는 동안 더할 수 없다 (Rex 1.0.1). 탐색을 기다리면 $HOME 전체가 Mac mini 에서 1.4초라,
+-- 지난 탐색 결과(캐시)를 바로 띄우고 다음 번을 위해 뒤에서 다시 탐색해 둔다. 기다리며 탐색하는 때는 셋:
+--   캐시가 없을 때, 탐색 설정이 캐시를 만든 때와 다를 때, 목록의 "Rescan…" 행을 골랐을 때 (방금 만든 저장소).
 -- 피커 없이도 부를 수 있다: rex do go_to_repository path=<경로>
 --
 -- 탐색 설정: ~/.config/rex/repositories.json (chezmoi 밖, 머신마다). S 를 누를 때마다 읽어 reload 가 필요 없다.
@@ -222,38 +224,104 @@ local function real_dir(path)
 	end
 end
 
-local function scan_repos(settings)
-	local ignore = os.tmpname()
-	local f = assert(io.open(ignore, "w"))
-	f:write(table.concat(settings.exclude, "\n"), "\n")
-	f:close()
+-- 탐색 결과 캐시. 첫 줄은 탐색에 쓴 설정, 둘째 줄은 탐색을 시작한 때(epoch), 그 뒤는 찾은 .git 디렉토리들.
+-- 지워도 된다: 없으면 다시 탐색한다.
+local CACHE_FILE = HOME .. "/.cache/rex/repositories"
 
-	local jobs = {}
+-- 설정을 한 줄로. 캐시의 첫 줄과 다르면 그 캐시는 쓰지 않는다. 저장할 때 캐시를 지우는 대신 읽을 때 비교하므로
+-- 파일을 직접 고쳐도 걸린다.
+local function settings_key(settings)
+	return table.concat(settings.roots, "\t") .. "\t\t" .. table.concat(settings.exclude, "\t")
+end
+
+-- 탐색은 셸 스크립트 하나가 캐시 쓰기까지 한다: 뒤에서 도는 탐색은 action 이 끝난 뒤에 끝나 Lua 가 결과를 받을 수 없다.
+-- 모든 root 가 성공했을 때만 캐시를 바꾼다. 찾은 것은 실패했을 때도 stdout 으로 낸다.
+-- 인자: 캐시 파일, 설정 키, exclude 패턴들(줄바꿈으로), root...
+local SCAN_SH = [[
+cache=$1 key=$2 exclude=$3
+shift 3
+mkdir -p "${cache%/*}" || exit 1
+ignore=$(mktemp "$cache.XXXXXX") && out=$(mktemp "$cache.XXXXXX") || exit 1
+trap 'rm -f "$ignore" "$out"' EXIT
+printf '%s\n' "$exclude" >"$ignore"
+printf '%s\n' "$key" "$(date +%s)" >"$out"
+rc=0
+for root; do
+	fd --base-directory "$root" --absolute-path --type d --hidden --no-ignore \
+		--prune --glob .git --ignore-file "$ignore" \
+		--exclude '.[!g]*' --exclude '.g[!i]*' --exclude '.gi[!t]*' --exclude '.git?*' >>"$out" || rc=1
+done
+cat "$out"
+[ "$rc" = 0 ] && mv -f "$out" "$cache"
+exit "$rc"
+]]
+
+local function scan_command(settings)
+	local argv = { "/bin/sh", "-c", SCAN_SH, "sh", CACHE_FILE, settings_key(settings), table.concat(settings.exclude, "\n") }
 	for _, root in ipairs(settings.roots) do
-		jobs[#jobs + 1] = rex.exec.start(login_command({
-			"fd", "--base-directory", expand(root), "--absolute-path", "--type", "d", "--hidden", "--no-ignore",
-			"--prune", "--glob", ".git", "--ignore-file", ignore,
-			"--exclude", ".[!g]*", "--exclude", ".g[!i]*", "--exclude", ".gi[!t]*", "--exclude", ".git?*",
-		}))
+		argv[#argv + 1] = expand(root)
 	end
-	local repos, seen, errors = {}, {}, {}
-	for i, job in ipairs(jobs) do
-		local r = job:wait(30)
-		if r and r.ok then
-			for line in r.stdout:gmatch("[^\n]+") do
-				local repo = line:gsub("/%.git/?$", "")
-				if not seen[repo] then -- root 가 겹치면 (~ 와 ~/dev) 한 번만
-					seen[repo] = true
-					repos[#repos + 1] = repo
-				end
-			end
-		else
-			errors[#errors + 1] = settings.roots[i] .. ": " .. ((r and r.stderr ~= "" and r.stderr) or "fd failed")
+	return login_command(argv)
+end
+
+-- 캐시 형식의 글 → 저장소 목록, 탐색한 때. 설정이 다르면 nil.
+local function parse_scan(text, settings)
+	local key, at, body = text:match("^([^\n]*)\n(%d+)\n(.*)$")
+	if key ~= settings_key(settings) then
+		return nil
+	end
+	local repos, seen = {}, {}
+	for line in body:gmatch("[^\n]+") do
+		local repo = line:gsub("/%.git/?$", "")
+		if not seen[repo] then -- root 가 겹치면 (~ 와 ~/dev) 한 번만
+			seen[repo] = true
+			repos[#repos + 1] = repo
 		end
 	end
-	os.remove(ignore)
 	table.sort(repos)
-	return repos, (#errors > 0 and table.concat(errors, "; ") or nil)
+	return repos, tonumber(at)
+end
+
+local function cached_repos(settings)
+	local f = io.open(CACHE_FILE)
+	if not f then
+		return nil
+	end
+	local text = f:read("*a")
+	f:close()
+	return parse_scan(text, settings)
+end
+
+-- 탐색이 끝날 때까지 기다린다. 저장소 목록, 탐색한 때, 오류(일부 root 만 실패해도)
+local function scan_repos(settings)
+	local r, e = rex.exec(scan_command(settings), { timeout = 30 })
+	local repos, at = parse_scan(r and r.stdout or "", settings)
+	local err
+	if not r then
+		err = tostring(e)
+	elseif r.timed_out then
+		err = "search timed out"
+	elseif not r.ok then
+		err = r.stderr ~= "" and r.stderr:gsub("%s+$", "") or "search failed"
+	end
+	return repos or {}, at, err
+end
+
+-- 기다리지 않고 캐시만 새로 만든다. detach 가 아니면 action 이 끝날 때 Rex 가 멈춘다.
+local function refresh_cache(settings)
+	return rex.exec.start(scan_command(settings), { detach = true, stdout = false, stderr = false })
+end
+
+local function ago(at)
+	local s = math.max(0, os.time() - (at or os.time()))
+	if s < 60 then
+		return "just now"
+	elseif s < 3600 then
+		return math.floor(s / 60) .. "m ago"
+	elseif s < 86400 then
+		return math.floor(s / 3600) .. "h ago"
+	end
+	return math.floor(s / 86400) .. "d ago"
 end
 
 local function sessions_by_label()
@@ -519,19 +587,36 @@ local function repository_settings(ctx)
 	end
 end
 
-local SETTINGS_ROW = "rex:settings" -- 저장소 id 는 절대 경로라 겹치지 않는다
+-- 저장소 id 는 절대 경로라 겹치지 않는다
+local RESCAN_ROW = "rex:rescan"
+local SETTINGS_ROW = "rex:settings"
 
 local function go_to_repository(ctx, args)
 	local path = args.path
-	local repos, err, scanned -- scanned: repos 를 찾을 때 쓴 설정
+	local repos, at, err, scanned -- scanned: repos 를 찾을 때 쓴 설정. nil 이면 아직 목록이 없다
+	local rescan = false -- 캐시를 건너뛰고 탐색한다
+	local refresh -- 뒤에서 도는 탐색
 	local typed -- 열지 못한 글자: 목록으로 돌아올 때 입력칸에 되살린다
 	while not path do
 		-- 목록으로 돌아올 때마다 설정은 다시 읽되, 탐색은 설정이 달라졌을 때만 한다
 		local settings, broken = load_settings()
-		local key = table.concat(settings.roots, "\n") .. "\n\n" .. table.concat(settings.exclude, "\n")
-		if key ~= scanned then
-			repos, err = scan_repos(settings)
-			scanned = key
+		local key = settings_key(settings)
+		if rescan or key ~= scanned then
+			if refresh then
+				refresh:kill() -- 옛 설정·옛 결과로 새 캐시를 덮어쓰지 않게
+				refresh = nil
+			end
+			repos = nil
+			if not rescan then
+				repos, at = cached_repos(settings)
+				err = nil
+			end
+			if repos then
+				refresh = refresh_cache(settings)
+			else
+				repos, at, err = scan_repos(settings)
+			end
+			scanned, rescan = key, false
 		end
 		local sessions = sessions_by_label()
 		local items = {}
@@ -544,6 +629,12 @@ local function go_to_repository(ctx, args)
 				detail = sessions[basename(repo)] and "open" or nil,
 			}
 		end
+		items[#items + 1] = {
+			id = RESCAN_ROW,
+			title = "Rescan…",
+			subtitle = "search again now · last searched " .. ago(at),
+			icon = "clock",
+		}
 		items[#items + 1] = {
 			id = SETTINGS_ROW,
 			title = "Search settings…",
@@ -561,7 +652,9 @@ local function go_to_repository(ctx, args)
 		if not picked then
 			return { cancelled = reason }
 		end
-		if picked == SETTINGS_ROW then
+		if picked == RESCAN_ROW then
+			rescan, typed = true, nil
+		elseif picked == SETTINGS_ROW then
 			if repository_settings(ctx) == "edit" then
 				return { edit = SETTINGS_FILE }
 			end
@@ -571,15 +664,19 @@ local function go_to_repository(ctx, args)
 			-- 열 수 없으면 알리고, 안내를 닫으면(enter·Esc 모두) 친 글자 그대로 목록으로 돌아간다
 			typed = text
 			if not text:match("^[/~]") then
-				notify("Go to Repository", "no match for '" .. text .. "' · type an absolute path (/… or ~/…) to open a directory")
+				notify("Go to Repository", "no match for '" .. text .. "' · choose Rescan… if it is new, or type an absolute path (/… or ~/…)")
 			else
 				path = real_dir(text)
 				if not path then
 					notify("Go to Repository", text .. " is not a directory (directories are not created)")
 				end
 			end
-		else
+		elseif real_dir(picked) then
 			path = picked
+		else
+			-- 캐시에는 있지만 그사이 지워졌거나 옮겨졌다
+			notify("Go to Repository", tilde(picked) .. " no longer exists · searching again")
+			rescan, typed = true, nil
 		end
 	end
 	path = expand(path):gsub("/+$", "")
