@@ -13,7 +13,8 @@
 #   tmux-dev project --layout <이름>  새 세션의 레이아웃. 없으면 저장소 설정 → 전역 설정 → plain (lib/layout.sh). --layouts 로 목록
 #   tmux-dev project --list [repo|dir|loc]  후보 목록만 출력 (디버그. loc 은 위치 피커)
 #
-# 피커 (fzf 순정 키는 그대로. 아래는 비어 있던 키와, 같은 뜻으로 덮은 enter·esc)
+# 피커 (fzf 순정 키는 그대로. / ~ ctrl-y 는 순정 동작에 경로 스위치만 얹었다.
+#   아래는 비어 있던 키와, 같은 뜻으로 덮은 enter·esc)
 #   alt-m / alt-n     모드 전환: 저장소(메인 체크아웃만) ↔ 디렉토리(모든 디렉토리). prefix W 와 같은 키 (tab 은 fzf 에 돌려줬다)
 #   모드 이름 클릭    그 모드로 (맨 위 헤더의 탭. fzf 의 click-header)
 #   enter             커서 항목으로 (고른 것을 연다). 세션은 바로 만든다. 걸리는 항목이 없으면 벨과 안내
@@ -50,10 +51,10 @@ esac
 # shellcheck source=../lib/picker.sh
 . "$LIB/picker.sh"           # 상태 디렉토리·판정·탭·테두리·위치 피커·레이아웃 목록. worktree 와 공유
 # shellcheck source=../lib/project-events.sh
-. "$LIB/project-events.sh"   # 키마다 도는 콜백(change, result)과 고르기(enter), 그것이 쓰는 푸터 함수
+. "$LIB/project-events.sh"   # 자주 도는 콜백(change, result)과 고르기(enter), 그것이 쓰는 푸터 함수
 
-# 빠른 길: 키마다(change) · 검색마다(result) 도는 콜백과 고르기(enter)는 여기서 끝낸다. 아래 정의와 dirs.sh·layout.sh 를
-# bash 가 읽지도 않게 하려는 것이다 (bash 는 스크립트를 읽는 대로 실행하므로 exit 뒤는 파싱하지 않는다). prefix W 와 같다
+# 빠른 길: 경로를 칠 때 키마다(change) · 검색마다(result) 도는 콜백과 고르기(enter)는 여기서 끝낸다. 아래 정의와
+# dirs.sh·layout.sh 를 bash 가 읽지도 않게 하려는 것이다 (bash 는 스크립트를 읽는 대로 실행하므로 exit 뒤는 파싱하지 않는다). prefix W 와 같다
 if [ "${1:-}" = --on ]; then
   case ${2:-} in
     change) on_change || true; exit 0 ;;
@@ -314,7 +315,7 @@ on_tab_click() {  # 헤더의 모드 이름을 클릭: 그 모드로. 이미 그
 }
 on_fill() {  # ctrl-]: 커서 항목의 경로를 검색어에 (끝 슬래시 없이. 이어서 /이름 을 치면 그 아래)
   [ -n "${1:-}" ] || return 0
-  printf '%s+rebind(result)+first+%s' "$(act change-query "$1")" "$(search_action "$1")"
+  printf 'rebind(%s,result)+%s+first+%s' "$KEY_PATH" "$(act change-query "$1")" "$(search_action "$1")"
 }
 on_help() {
   st_get help
@@ -331,14 +332,17 @@ pick() {
   style_opts
   # 정렬: --scheme=path 의 점수에 동점이면 파일 이름 일치 → 입력 순서(열린 세션 → 최근 → 탐색). path 의 기본 length 대신 index.
   # 바인딩은 fzf 기본 키와 겹치지 않는 것만. enter·esc·double-click 은 같은 뜻으로 덮는다(판정을 거치게).
+  # / ~ ctrl-y 는 제 일(put, yank)을 그대로 하면서 경로 스위치를 켠다 (lib/project-events.sh 의 "경로 스위치").
   # 모드 키는 alt-m / alt-n (prefix W 와 같다. W 는 tab 을 fzf 순정의 다중 선택으로 쓴다)
   # 테두리 라벨은 화면 제목(겹쳐 뜨는 위치·레이아웃 목록과 같은 문법), 모드 탭은 맨 위 헤더 (session-picker.md 화면 절).
   fzf --ansi --delimiter '\t' --with-nth 1,2 --nth 1 --tabstop 2 --scheme path --tiebreak pathname,index \
       "${STYLE[@]}" --border-label "$(main_label)" --header "$(tabs repo)" --header-first --prompt '> ' \
       --footer "$(hint)" --footer-border line \
       --preview "sleep 0.12; $SELF --preview {3}" --preview-window 'right,45%,border-left' \
-      --bind "start:unbind(result)$(notice_start_bind)" \
-      --bind "change:transform($SELF --on change)" \
+      --bind "start:unbind(result,$KEY_PATH)$(notice_start_bind)" \
+      --bind "change:first+trigger($KEY_HINT,$KEY_PATH)" \
+      --bind "$KEY_HINT:$(act change-footer "$(hint)")" --bind "$KEY_PATH:transform($SELF --on change)" \
+      --bind "/:rebind($KEY_PATH)+put" --bind "~:rebind($KEY_PATH)+put" --bind "ctrl-y:rebind($KEY_PATH)+yank" \
       --bind "result:bg-transform($SELF --on result)" \
       --bind "enter:transform($SELF --on enter {3})" \
       --bind "double-click:transform($SELF --on enter {3})" \

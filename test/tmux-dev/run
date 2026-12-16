@@ -8,7 +8,8 @@
 #   prefix W 의 change 콜백은 키를 누를 때마다 동기(transform)로 돈다. 그 시간만큼 fzf 가 다음 키를 받지 못하므로
 #   git·tmux 를 한 번도 띄우지 않아야 하고, 저장소 변수(MAIN, WT_LIST …)를 써서 set -u 로 조용히 죽어서도 안 된다.
 #   죽은 콜백은 빈 줄을 출력할 뿐이라 화면으로는 알아채기 어렵다. 그래서 여기서 본다.
-#   prefix S(tmux-dev project)의 change·result·enter 도 같은 규칙이다 (lib/project-events.sh).
+#   prefix S(tmux-dev project)의 change·result·enter 도 같은 규칙이다 (lib/project-events.sh). S 의 change 는 검색어에
+#   / 나 ~ 가 있을 때만 불린다(경로 스위치). 여기서는 콜백이 그 스위치를 제대로 켜고 끄는 액션을 내는지까지 본다.
 #   git·tmux 만이 아니라 dirname·basename·rm 같은 작은 도구도 센다: 보안 에이전트가 프로세스 실행마다 검사를 붙이는
 #   머신에서는 그것도 하나에 수십 ms 다.
 #
@@ -425,9 +426,17 @@ for mode in repo dir; do
 done
 st=$(mkstate repo)
 run "$st" abc 3 --on change
-expect "S change [repo]: create hint shows the query" "create repository"
+expect "S change [repo]: a name turns the path switch off" 'unbind(f12)'
+expect "S change [repo]: a name brings the key hint back" 'rebind(f11)+change-footer('
+run "$st" 'apps/web' 3 --on change
+if has "$OUT" 'unbind(f12)'; then no "S change [repo]: a name with a slash keeps the path switch on" "$OUT"; else ok "S change [repo]: a name with a slash keeps the path switch on"; fi
+if has "$OUT" 'search:'; then no "S change [repo]: a name with a slash stays fuzzy" "$OUT"; else ok "S change [repo]: a name with a slash stays fuzzy"; fi
 run "$st" '~/proj' 1 --on change
 expect "S change [repo]: a path query searches by prefix" 'search:^~/proj'
+expect "S change [repo]: a path query keeps its verdict in the footer" 'unbind(f11)'
+if has "$OUT" 'unbind(f12)'; then no "S change [repo]: a path query keeps the path switch on" "$OUT"; else ok "S change [repo]: a path query keeps the path switch on"; fi
+run "$st" '' 1 --on fill '~/proj'
+alive "S fill"; expect "S fill: turns the path switch on (no / or ~ key is pressed)" 'rebind(f12,'
 st=$(mkstate dir)
 run "$st" '~/nope/x' 0 --on result
 expect "S result [dir]: a missing path gets a verdict" "does not exist"
