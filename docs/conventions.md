@@ -102,6 +102,9 @@ man 페이지와 `test/git-shelf/run` 이 있다). 다른 도구는 이것을 �
 
 `figma-url` 은 Figma 의 식별자(file key, node id)나 URL 을 열 수 있는 깨끗한 URL 로 바꾸는 명령이다 (`test/figma-url/run`).
 에이전트가 가리킨 node 를 브라우저(`-o`)나 Figma 앱(`-a`, macOS)으로 여는 데 쓴다. 네트워크와 토큰을 쓰지 않고 글자만 바꾼다.
+위치 인자는 열 것(node id 나 URL)이고 파일은 `-f` 나 `FIGMA_FILE` 로 정한다. 자주 쓰는 파일은 `~/.config/figma-url/files` 에
+이름을 붙여 두고 `@이름` 으로 부른다. 그 파일과 `FIGMA_FILE` 의 값은 머신·프로젝트마다 손으로 정하고 이 저장소에 넣지 않는다
+(공개 저장소다).
 Figma 가 URL 을 어떻게 바로잡는지 실측한 것과 못 한 것은 스크립트 머리말과 man 페이지의 참고 절에 있다.
 
 `agent-state` 는 이 꼴이 아니다 (`docs/agent-state.md`). PATH 에 건 명령이 없고, 다른 도구가 기대는 계약은 명령이 아니라 tmux 패널
