@@ -22,7 +22,7 @@ key_worktree=$(opt @tmux-dev-worktree-key W)
 # -b: 런처는 패널을 띄우고 바로 끝나지만, 명령 큐를 붙잡지 않게 백그라운드로.
 # 레이아웃은 런처가 전역 기본값(@tmux-dev-layout)을 환경변수로 넘긴다. 명령줄 --layout 으로 넘기지 않는 이유: 스크립트가
 # "명령줄에서 명시한 값" 과 "전역 기본값" 을 구분해야 저장소별 git config tmux-dev.layout 이 그 사이에 끼어들 수 있다 (lib/layout.sh).
-tmux bind-key "$key_project" run-shell -b \
+tmux bind-key -N "Open a project session (tmux-dev)" "$key_project" run-shell -b \
   "$DIR/bin/tmux-dev open project '#{client_name}' '#{pane_id}' #{q:pane_current_path}"
-tmux bind-key "$key_worktree" run-shell -b \
+tmux bind-key -N "Open a worktree window (tmux-dev)" "$key_worktree" run-shell -b \
   "$DIR/bin/tmux-dev open worktree '#{client_name}' '#{pane_id}' #{q:pane_current_path}"
