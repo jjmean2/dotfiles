@@ -3,6 +3,7 @@
 #
 #   test/figma-url/run        실패한 항목이 있으면 종료 코드 1
 #
+# 이름표 파일(XDG_CONFIG_HOME)과 FIGMA_FILE 은 임시 디렉터리의 것으로 바꿔서, 이 머신의 설정이 섞이지 않는다.
 # -o · -a 는 PATH 앞의 가짜 open · xdg-open · uname 으로 본다: 무엇을 넘겼는지만 적고 아무것도 열지 않는다.
 # stdin 은 늘 정해 준다 (기본은 /dev/null). 이 스크립트를 부른 쪽의 stdin 이 닫히지 않는 파이프여도 멈추지 않게.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
@@ -15,9 +16,13 @@ pass=0; fail=0
 ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
 no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/       | /'; }
 
-unset LC_ALL LC_MESSAGES
+unset LC_ALL LC_MESSAGES FIGMA_FILE
 export LANG=C
+# 이 머신의 이름표 파일과 FIGMA_FILE 이 섞이지 않게 한다
+export XDG_CONFIG_HOME=$T/cfg
+FILES=$XDG_CONFIG_HOME/figma-url/files
 K=kL9xQn2VwM8pYrTb4ZcHjF
+K2=BoardKey0123456789abcd
 BASE=https://www.figma.com
 U="$BASE/design/$K/Design-System---%ED%95%9C%EA%B8%80?node-id=14-2&t=abc123-11"
 
@@ -39,28 +44,43 @@ err() {  # <설명> <찾을 말> <인자...>
   run "$@"
   if [ "$RC" = 2 ] && has "$want"; then ok "$what"; else no "$what (rc=$RC)" "$OUT"; fi
 }
+with_file() {  # <FIGMA_FILE 값> <is | err> <인자...> — FIGMA_FILE 을 정하고 본다
+  local v=$1 f=$2; shift 2
+  FIGMA_FILE=$v; export FIGMA_FILE
+  "$f" "$@"
+  unset FIGMA_FILE
+}
 
-# --- 식별자 → URL ------------------------------------------------------------------
-is "file key 만" "$BASE/design/$K" "$K"
-is "node id 의 콜론은 하이픈으로" "$BASE/design/$K?node-id=14-2" "$K" 14:2
-is "하이픈으로 준 node id 는 그대로" "$BASE/design/$K?node-id=14-2" "$K" 14-2
-is "%3A 로 준 node id" "$BASE/design/$K?node-id=14-2" "$K" 14%3A2
-is "페이지 node" "$BASE/design/$K?node-id=0-1" "$K" 0:1
-is "인스턴스 안쪽 id 의 ; 는 %3B" "$BASE/design/$K?node-id=I4005-6111%3B30-8005" "$K" 'I4005:6111;30:8005'
-is "-d 는 m=dev" "$BASE/design/$K?node-id=14-2&m=dev" -d "$K" 14:2
-is "node 없이 -d" "$BASE/design/$K?m=dev" -d "$K"
-is "-t 는 종류 칸" "$BASE/board/$K?node-id=0-1" -t board "$K" 0:1
-is "붙여 쓴 옵션 -dt board" "$BASE/board/$K?node-id=0-1&m=dev" -dt board "$K" 0:1
-is "값을 붙여 쓴 -tboard" "$BASE/board/$K" -tboard "$K"
-is "-- 뒤는 인자" "$BASE/design/$K?node-id=14-2" -- "$K" 14:2
+# --- -f 와 node → URL --------------------------------------------------------------
+is "-f 만 주면 파일" "$BASE/design/$K" -f "$K"
+is "node id 의 콜론은 하이픈으로" "$BASE/design/$K?node-id=14-2" -f "$K" 14:2
+is "하이픈으로 준 node id 는 그대로" "$BASE/design/$K?node-id=14-2" -f "$K" 14-2
+is "%3A 로 준 node id" "$BASE/design/$K?node-id=14-2" -f "$K" 14%3A2
+is "페이지 node" "$BASE/design/$K?node-id=0-1" -f "$K" 0:1
+is "인스턴스 안쪽 id 의 ; 는 %3B" "$BASE/design/$K?node-id=I4005-6111%3B30-8005" -f "$K" 'I4005:6111;30:8005'
+is "숫자만인 인자도 node 다 (file key 로 읽지 않는다)" "$BASE/design/$K?node-id=14" -f "$K" 14
+is "-d 는 m=dev" "$BASE/design/$K?node-id=14-2&m=dev" -d -f "$K" 14:2
+is "node 없이 -d" "$BASE/design/$K?m=dev" -d -f "$K"
+is "-t 는 종류 칸" "$BASE/board/$K?node-id=0-1" -t board -f "$K" 0:1
+is "붙여 쓴 옵션 -dt board" "$BASE/board/$K?node-id=0-1&m=dev" -dt board -f "$K" 0:1
+is "값을 붙여 쓴 -tboard" "$BASE/board/$K" -tboard -f "$K"
+is "값을 붙여 쓴 -f" "$BASE/design/$K?node-id=14-2" "-f$K" 14:2
+is "붙여 쓴 옵션 끝의 -f" "$BASE/design/$K?node-id=14-2&m=dev" -df "$K" 14:2
+is "-- 뒤는 인자" "$BASE/design/$K?node-id=14-2" -f "$K" -- 14:2
+is "-f 는 뒤의 것이 이긴다" "$BASE/design/$K?node-id=1-2" -f "$K2" -f "$K" 1:2
+
+# -f 에 URL: file key 와 종류만 쓴다
+is "-f 의 URL 에서 file key 를 쓴다" "$BASE/design/$K?node-id=18-2" -f "$U" 18:2
+is "-f 의 URL 의 node 와 m=dev 는 쓰지 않는다" "$BASE/design/$K" -f "$BASE/design/$K/Name?node-id=14-2&m=dev"
+is "-f 의 URL 의 종류를 지킨다" "$BASE/board/$K?node-id=1-2" -f "$BASE/board/$K/Name" 1:2
+is "-t 는 -f 의 URL 의 종류를 이긴다" "$BASE/design/$K?node-id=1-2" -t design -f "$BASE/board/$K/Name" 1:2
+is "-f 의 branch URL 은 branch key 를 쓴다" "$BASE/design/BranchKey0123456789ab?node-id=1-2" -f "$BASE/design/$K/branch/BranchKey0123456789ab/Name" 1:2
 
 # --- URL → URL ---------------------------------------------------------------------
 is "URL 은 이름과 t= 를 버리고 node 를 지킨다" "$BASE/design/$K?node-id=14-2" "$U"
-is "node 를 주면 URL 의 것을 갈아 끼운다" "$BASE/design/$K?node-id=18-2" "$U" 18:2
 is "URL 의 종류를 지킨다" "$BASE/board/$K?node-id=1-2" "$BASE/board/$K/Name?node-id=1-2"
 is "-t 는 URL 의 종류를 이긴다" "$BASE/design/$K?node-id=1-2" -t design "$BASE/file/$K/Name?node-id=1-2"
 is "URL 의 m=dev 를 지킨다" "$BASE/design/$K?node-id=14-2&m=dev" "$BASE/design/$K/Name?node-id=14%3A2&m=dev"
-is "node 를 갈아 끼워도 m=dev 는 남는다" "$BASE/design/$K?node-id=18-2&m=dev" "$BASE/design/$K/Name?m=dev&node-id=14-2&t=x" 18:2
 is "node-id 가 없는 URL" "$BASE/design/$K" "$BASE/design/$K/Name?t=abc"
 is "이름 칸도 질의도 없는 URL" "$BASE/design/$K" "$BASE/design/$K"
 is "# 뒤는 버린다" "$BASE/design/$K?node-id=14-2" "$BASE/design/$K/Name?node-id=14-2#123"
@@ -68,35 +88,80 @@ is "www 없는 주소" "$BASE/design/$K?node-id=14-2" "https://figma.com/design/
 is "figma.com 의 다른 호스트" "$BASE/proto/$K?node-id=0-3" "https://embed.figma.com/proto/$K?embed-host=x&node-id=0-3"
 is "branch URL 은 branch key 를 쓴다" "$BASE/design/BranchKey0123456789ab?node-id=1-2" "$BASE/design/$K/branch/BranchKey0123456789ab/Name?node-id=1-2"
 
+# --- FIGMA_FILE --------------------------------------------------------------------
+with_file "$K" is "FIGMA_FILE 의 파일에서 node" "$BASE/design/$K?node-id=14-2" 14:2
+with_file "$K" is "인자가 없으면 FIGMA_FILE 의 파일" "$BASE/design/$K"
+with_file "$BASE/board/$K/Name?node-id=9-9&m=dev" is "FIGMA_FILE 의 URL 은 key 와 종류만" "$BASE/board/$K?node-id=1-2" 1:2
+with_file "$K2" is "-f 는 FIGMA_FILE 을 이긴다" "$BASE/design/$K?node-id=1-2" -f "$K" 1:2
+with_file "$K2" is "URL 은 FIGMA_FILE 을 이긴다" "$BASE/design/$K?node-id=14-2" "$U"
+with_file "" err "빈 FIGMA_FILE 은 없는 것과 같다" "no file: give -f <file> or set FIGMA_FILE" 1:2
+with_file "not a key" err "FIGMA_FILE 이 틀리면 2, 어디서 왔는지 알린다" "FIGMA_FILE is not a file key, Figma URL or @name: not a key" 1:2
+with_file "not a key" is "URL 을 주면 틀린 FIGMA_FILE 을 보지 않는다" "$BASE/design/$K?node-id=14-2" "$U"
+
+# --- 이름표 (@이름) ----------------------------------------------------------------
+err "이름표 파일이 없으면 2" "no file named @ds: $FILES does not exist" -f @ds 1:2
+mkdir -p "${FILES%/*}"
+printf '%s\n' "# 주석" "" "ds $K" "  jam    $BASE/board/$K2/Name?node-id=9-9   뒤의 말은 버린다" "ds $K2" \
+  "my-app_2.x $K2" "broken not/a/key" "loop @ds" > "$FILES"
+printf 'crlf %s\r\nlast %s' "$K" "$K2" >> "$FILES"
+is "-f @이름" "$BASE/design/$K?node-id=14-2" -f @ds 14:2
+is "이름표의 URL 은 종류를 지킨다" "$BASE/board/$K2?node-id=1-2" -f @jam 1:2
+is "같은 이름은 처음 것" "$BASE/design/$K" -f @ds
+is "이름에 - _ . 을 쓸 수 있다" "$BASE/design/$K2" -f @my-app_2.x
+is "CRLF 로 끝나는 줄" "$BASE/design/$K" -f @crlf
+is "줄 끝이 없는 마지막 줄" "$BASE/design/$K2" -f @last
+with_file @ds is "FIGMA_FILE 에 @이름" "$BASE/design/$K?node-id=14-2" 14:2
+err "없는 이름은 2" "no file named @nope in $FILES" -f @nope 1:2
+err "주석 줄은 이름이 아니다" "not a file key, Figma URL or @name: @#" -f '@#' 1:2
+err "이름의 꼴이 아니면 2" "not a file key, Figma URL or @name: @a/b" -f @a/b 1:2
+err "@ 만 주면 2" "not a file key, Figma URL or @name: @" -f @ 1:2
+err "이름표의 값이 틀리면 2, 어느 줄인지 알린다" "@broken in $FILES is not a file key or Figma URL: not/a/key" -f @broken 1:2
+err "이름표가 이름표를 가리킬 수는 없다" "@loop in $FILES is not a file key or Figma URL: @ds" -f @loop 1:2
+
 # --- stdin (-) ---------------------------------------------------------------------
 is_in "- 는 stdin 의 URL" "$BASE/design/$K?node-id=14-2" "$U
 " -
-is_in "- 뒤에 node" "$BASE/design/$K?node-id=18-2" "$U
-" - 18:2
-is_in "옵션 뒤의 -" "$BASE/design/$K?node-id=18-2&m=dev" "$U
-" -d - 18-2
+is_in "옵션 뒤의 -" "$BASE/design/$K?node-id=14-2&m=dev" "$U
+" -d -
 is_in "줄 끝이 없는 stdin" "$BASE/design/$K?node-id=14-2" "$U" -
 is_in "앞뒤 공백과 CRLF 는 뗀다" "$BASE/design/$K?node-id=14-2" "  $U "$'\r\n' -
 is_in "첫 줄만 읽는다" "$BASE/design/$K?node-id=14-2" "$U
 second line
 " -
-is_in "stdin 의 file key" "$BASE/design/$K?node-id=1-2" "$K
-" - 1:2
+is_in "stdin 의 node id" "$BASE/design/$K?node-id=14-2" "14:2
+" -f "$K" -
+is_in "-f - 는 stdin 의 URL 에서 파일을" "$BASE/design/$K?node-id=18-2" "$U
+" -f - 18:2
+is_in "-f - 에 file key" "$BASE/design/$K?node-id=1-2" "$K
+" -f - 1:2
 is_in "- 가 없으면 stdin 을 읽지 않는다" "$BASE/design/$K?node-id=18-2" "garbage
-" "$K" 18:2
+" -f "$K" 18:2
 
 run_in "my secret password
 " -
-if [ "$RC" = 2 ] && has "stdin is not a Figma URL or file key" && ! has "secret"; then ok "stdin 의 엉뚱한 값은 2, 되찍지 않는다"
+if [ "$RC" = 2 ] && has "stdin is not a Figma URL or node id" && ! has "secret"; then ok "stdin 의 엉뚱한 값은 2, 되찍지 않는다"
 else no "stdin 의 엉뚱한 값 (rc=$RC)" "$OUT"; fi
 run_in "https://example.com/design/abc?node-id=1-2&token=secret
 " -
 if [ "$RC" = 2 ] && has "stdin is not a Figma URL" && ! has "secret"; then ok "stdin 의 다른 사이트 URL 은 2, 되찍지 않는다"
 else no "stdin 의 다른 사이트 URL (rc=$RC)" "$OUT"; fi
+run_in "$BASE/design/$K/Name?node-id=secret
+" -
+if [ "$RC" = 2 ] && has "stdin is not a Figma URL" && ! has "secret"; then ok "stdin 의 URL 속 틀린 node 도 되찍지 않는다"
+else no "stdin 의 URL 속 틀린 node (rc=$RC)" "$OUT"; fi
+run_in "my secret password
+" -f - 1:2
+if [ "$RC" = 2 ] && has "stdin is not a Figma URL or file key" && ! has "secret"; then ok "-f - 의 엉뚱한 값은 2, 되찍지 않는다"
+else no "-f - 의 엉뚱한 값 (rc=$RC)" "$OUT"; fi
+run_in "@ds
+" -f - 1:2
+if [ "$RC" = 2 ] && has "stdin is not a Figma URL or file key"; then ok "-f - 는 @이름을 받지 않는다"
+else no "-f - 의 @이름 (rc=$RC)" "$OUT"; fi
 run -
 if [ "$RC" = 2 ] && has "stdin is not a Figma URL"; then ok "빈 stdin 은 2"; else no "빈 stdin (rc=$RC)" "$OUT"; fi
+err "- 는 한 자리에만" "stdin gives one line" -f - -
 
-# 인자가 모자랄 때 stdin 을 기다리지 않는다: 닫히지 않는 stdin 을 물려도 바로 끝난다
+# stdin 을 기다리지 않는다: 닫히지 않는 stdin 을 물려도 바로 끝난다
 mkfifo "$T/fifo"; exec 9<>"$T/fifo"
 never() {  # <설명> <인자...> — 2초 안에 끝나야 한다
   local what=$1 pid i=0; shift
@@ -107,27 +172,39 @@ never() {  # <설명> <인자...> — 2초 안에 끝나야 한다
 }
 never "인자가 없으면 stdin 을 기다리지 않는다"
 never "node 만 주어도 stdin 을 기다리지 않는다" 18:2
+never "-f 와 node 를 주어도 stdin 을 기다리지 않는다" -f "$K" 18:2
+FIGMA_FILE=$K; export FIGMA_FILE
+never "FIGMA_FILE 만 있어도 stdin 을 기다리지 않는다"
+unset FIGMA_FILE
 exec 9<&-
 
 # --- 오류 --------------------------------------------------------------------------
-err "인자가 없으면 2 와 사용법" "usage: figma-url"
-err "인자 셋은 2" "too many arguments" "$K" 1:2 3:4
-err "file key 가 아닌 값은 2" "not a Figma URL or file key: 18:2" 18:2
-err "다른 사이트의 URL 은 2" "not a Figma URL or file key" "https://notfigma.com/design/$K"
-err "호스트 뒤에 figma.com 이 붙은 다른 사이트" "not a Figma URL or file key" "https://figma.com.example.org/design/$K"
-err "경로가 없는 URL 은 2" "not a Figma URL or file key" "https://www.figma.com"
-err "file key 칸이 없는 URL 은 2" "not a Figma URL or file key" "https://www.figma.com/files/"
-err "node id 가 아닌 값은 2" "not a node id: 1:2&x=y" "$K" '1:2&x=y'
-err "가운데에 다른 글자가 낀 node 는 2" "not a node id: 14.2" "$K" 14.2
-err "가운데에 영문자가 낀 node 는 2" "not a node id: 1a2" "$K" 1a2
-err "숫자로 끝나지 않는 node 는 2" "not a node id: 14:" "$K" 14:
-err "글자로 된 node 는 2" "not a node id: Frame" "$K" Frame
-err "순서를 바꾸면 2" "not a Figma URL or file key: 14:2" 14:2 "$K"
-err "node 자리에 file key 는 2" "not a node id: $K" "$K" "$K"
-err "모르는 옵션은 2" "unknown option: -x" -x "$K"
-err "붙여 쓴 옵션 속의 모르는 옵션은 2" "unknown option: -x" -dx "$K"
+err "인자도 파일도 없으면 2 와 사용법" "usage: figma-url"
+err "node 만 있고 파일이 없으면 2" "no file: give -f <file> or set FIGMA_FILE" 18:2
+err "인자 둘은 2, 파일은 -f 라고 알린다" "the file goes with -f" "$K" 1:2
+err "옛 꼴: file key 만 주면 -f 를 알린다" "not a node id: $K (a file key goes with -f)" "$K"
+err "옛 꼴: @이름만 주면 -f 를 알린다" "not a node id: @ds (a file goes with -f)" @ds
+err "URL 과 -f 는 같이 못 쓴다" "-f does not go with a URL" -f "$K" "$U"
+err "-f 의 값이 틀리면 2" "not a file key, Figma URL or @name: bad key" -f 'bad key' 1:2
+err "-f 에 다른 사이트의 URL 은 2" "not a file key, Figma URL or @name" -f "https://notfigma.com/design/$K" 1:2
+err "다른 사이트의 URL 은 2" "not a Figma URL: https://notfigma.com" "https://notfigma.com/design/$K"
+err "호스트 뒤에 figma.com 이 붙은 다른 사이트" "not a Figma URL" "https://figma.com.example.org/design/$K"
+err "경로가 없는 URL 은 2" "not a Figma URL" "https://www.figma.com"
+err "file key 칸이 없는 URL 은 2" "not a Figma URL" "https://www.figma.com/files/"
+err "종류 칸이 꼴이 아닌 URL 은 2" "not a Figma URL" "https://www.figma.com/De%20sign/$K"
+err "URL 속의 node 가 틀리면 2" "not a node id in the URL: Frame" "$BASE/design/$K/Name?node-id=Frame"
+err "node id 가 아닌 값은 2" "not a node id: 1:2&x=y" -f "$K" '1:2&x=y'
+err "가운데에 다른 글자가 낀 node 는 2" "not a node id: 14.2" -f "$K" 14.2
+err "가운데에 영문자가 낀 node 는 2" "not a node id: 1a2" -f "$K" 1a2
+err "숫자로 끝나지 않는 node 는 2" "not a node id: 14:" -f "$K" 14:
+err "글자로 된 node 는 2" "not a node id: Frame" -f "$K" Frame
+err "빈 인자는 2" "not a node id: " -f "$K" ""
+err "node 가 틀리면 파일이 없다는 말보다 먼저 알린다" "not a node id: 14.2" 14.2
+err "모르는 옵션은 2" "unknown option: -x" -x -f "$K"
+err "붙여 쓴 옵션 속의 모르는 옵션은 2" "unknown option: -x" -dx -f "$K"
 err "-t 에 값이 없으면 2" "-t needs a value" -t
-err "-t 의 값이 종류 꼴이 아니면 2" "not a file type" -t 'a/b' "$K"
+err "-t 의 값이 종류 꼴이 아니면 2" "not a file type" -t 'a/b' -f "$K"
+err "-f 에 값이 없으면 2" "-f needs a value" -f
 
 # --- 열기 (-o, -a) -----------------------------------------------------------------
 mkdir -p "$T/mac" "$T/linux" "$T/none"
@@ -154,26 +231,29 @@ open_run() {  # <mac|linux|none> <인자...>
   OUT=$(PATH=$T/$os "$T/$os/bash" "$D" "$@" 2>&1 </dev/null); RC=$?
   LOG=$(cat "$FAKE_LOG")
 }
-open_run mac -o "$K" 14:2
+open_run mac -o -f "$K" 14:2
 if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ "$LOG" = "open [$BASE/design/$K?node-id=14-2]" ]; then ok "-o 는 open 에 URL 을 넘기고 찍지 않는다"
 else no "-o (rc=$RC)" "$OUT$LOG"; fi
-open_run mac -a "$K" 14:2
+open_run mac -a -f "$K" 14:2
 if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ "$LOG" = "open [-a] [Figma] [$BASE/design/$K?node-id=14-2]" ]; then ok "-a 는 open -a Figma 에 https URL 을 넘긴다"
 else no "-a (rc=$RC)" "$OUT$LOG"; fi
-open_run mac -ad "$U" 18:2
-if [ "$RC" = 0 ] && [ "$LOG" = "open [-a] [Figma] [$BASE/design/$K?node-id=18-2&m=dev]" ]; then ok "-ad 와 URL"
+open_run mac -ad "$U"
+if [ "$RC" = 0 ] && [ "$LOG" = "open [-a] [Figma] [$BASE/design/$K?node-id=14-2&m=dev]" ]; then ok "-ad 와 URL"
 else no "-ad (rc=$RC)" "$OUT$LOG"; fi
-FAKE_OPEN_RC=7 open_run mac -o "$K"
+FAKE_OPEN_RC=7 open_run mac -o -f "$K"
 if [ "$RC" = 7 ]; then ok "open 이 실패하면 그 종료 상태"; else no "open 실패 (rc=$RC)" "$OUT"; fi
-open_run linux -o "$K" 14:2
+open_run linux -o -f "$K" 14:2
 if [ "$RC" = 0 ] && [ "$LOG" = "xdg-open [$BASE/design/$K?node-id=14-2]" ]; then ok "open 이 없으면 xdg-open"
 else no "xdg-open (rc=$RC)" "$OUT$LOG"; fi
-open_run linux -a "$K" 14:2
+open_run linux -a -f "$K" 14:2
 if [ "$RC" = 1 ] && has "macOS" && [ -z "$LOG" ]; then ok "-a 는 macOS 가 아니면 1, 아무것도 열지 않는다"
 else no "-a linux (rc=$RC)" "$OUT$LOG"; fi
-open_run none -o "$K"
+open_run none -o -f "$K"
 if [ "$RC" = 1 ] && has "no open or xdg-open"; then ok "-o 에 열 수단이 없으면 1"; else no "-o none (rc=$RC)" "$OUT"; fi
-open_run mac -o 'bad key'
+FIGMA_FILE=@ds open_run mac -a 14:2
+if [ "$RC" = 0 ] && [ "$LOG" = "open [-a] [Figma] [$BASE/design/$K?node-id=14-2]" ]; then ok "FIGMA_FILE=@이름 과 -a"
+else no "FIGMA_FILE 과 -a (rc=$RC)" "$OUT$LOG"; fi
+open_run mac -o -f 'bad key' 1:2
 if [ "$RC" = 2 ] && [ -z "$LOG" ]; then ok "값이 틀리면 열지 않는다"; else no "틀린 값에 -o (rc=$RC)" "$OUT$LOG"; fi
 
 # --- 문서 --------------------------------------------------------------------------
@@ -182,7 +262,7 @@ if [ "$RC" = 0 ] && has "usage: figma-url" && has "pbpaste | figma-url"; then ok
 OUT=$(LANG=ko_KR.UTF-8 bash "$D" -h 2>&1)
 if has "사용법: figma-url"; then ok "-h 한국어 로캘"; else no "-h 한국어" "$OUT"; fi
 # 짧은 사용법의 예가 실제로 그 URL 을 낸다
-is "-h 의 예" "$BASE/design/$K?node-id=14-2" $(LANG=C bash "$D" -h | sed -n 's/^ *figma-url \([A-Za-z0-9]\{1,\} [0-9:]\{1,\}\)$/\1/p')
+is "-h 의 예" "$BASE/design/$K?node-id=14-2" $(LANG=C bash "$D" -h | sed -n 's/^ *figma-url \(-f [A-Za-z0-9]\{1,\} [0-9:]\{1,\}\)$/\1/p')
 # case 문의 옵션이 짧은 사용법 두 벌과 man 페이지 두 벌에 모두 있는가
 opts=$(sed -n '/^main()/,/^}/p' "$D" | grep -oE '^ +-[^)]*\)' | tr '|' '\n' | sed -E 's/^ +//; s/[)=*]+$//' \
   | grep -E '^-[a-z]$|^--[a-z][a-z-]+$' | sort -u)
@@ -205,9 +285,9 @@ if command -v man >/dev/null 2>&1; then
   mkdir -p "$T/inst/bin" "$T/inst/share/man/man1" "$T/inst/share/man/ko.UTF-8/man1"
   cp "$D" "$T/inst/bin/figma-url"; cp "$MAN_EN" "$T/inst/share/man/man1/"; cp "$MAN_KO" "$T/inst/share/man/ko.UTF-8/man1/"
   OUT=$(LANG=C bash "$T/inst/bin/figma-url" --help 2>&1 </dev/null); RC=$?
-  if [ "$RC" = 0 ] && has "IDENTIFIERS" && has "pbpaste | figma-url - 18:2"; then ok "--help 는 영어 man 페이지"; else no "--help 영어 (rc=$RC)" "$OUT"; fi
+  if [ "$RC" = 0 ] && has "IDENTIFIERS" && has "pbpaste | figma-url -f - 18:2"; then ok "--help 는 영어 man 페이지"; else no "--help 영어 (rc=$RC)" "$OUT"; fi
   OUT=$(LANG=ko_KR.UTF-8 bash "$T/inst/bin/figma-url" --help 2>&1 </dev/null); RC=$?
-  if [ "$RC" = 0 ] && has "식별자" && has "pbpaste | figma-url - 18:2"; then ok "--help 는 한국어 로캘에서 한국어판"; else no "--help 한국어 (rc=$RC)" "$OUT"; fi
+  if [ "$RC" = 0 ] && has "식별자" && has "pbpaste | figma-url -f - 18:2"; then ok "--help 는 한국어 로캘에서 한국어판"; else no "--help 한국어 (rc=$RC)" "$OUT"; fi
 fi
 if command -v mandoc >/dev/null 2>&1; then
   for m in "$MAN_EN" "$MAN_KO"; do
