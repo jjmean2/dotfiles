@@ -56,7 +56,8 @@ end
 ----------------------------------------------------------------------------------------------------
 -- 도구 메뉴: tmux 의 prefix y (display-menu + scripts/float-tool) 를 옮긴 것.
 --   prefix y <글자>  그 도구를 지금 창의 floating layer 로 (글자는 tmux 메뉴와 같다)
---   prefix y space   명령 팔레트에 도구 목록 — 글자를 잊었을 때
+--   prefix y space   명령 팔레트에 도구 목록 — 글자를 잊었을 때 (설명 앞에 글자를 보여 준다: "y b · 자원 모니터").
+--                    안내일 뿐이다: 목록에서 글자를 치면 검색어가 된다
 -- tag 가 있는 도구는 창마다 하나이고 3단계 토글: 없으면 띄우고, 다른 데 있으면 그리로(최소화면 복원),
 -- 이미 거기 있으면 최소화. tag 가 없으면(nvim·명령 실행) 매번 새로.
 -- 도구는 블록 label "tool:<tag>" 로 알아본다 (Rex 블록에는 tmux 의 @옵션 같은 메타데이터가 없다).
@@ -707,7 +708,8 @@ return function(prefix)
 			local items = {}
 			for _, t in ipairs(TOOLS) do
 				if not t.needs or has_command(t.needs) then
-					items[#items + 1] = { id = t.id, title = t.title, subtitle = t.subtitle, icon = "terminal" }
+					local hint = "y " .. t.key .. (t.subtitle and " · " .. t.subtitle or "")
+					items[#items + 1] = { id = t.id, title = t.title, subtitle = hint, icon = "terminal" }
 				end
 			end
 			local id, reason = rex.ui.pick({ title = "Tools", placeholder = "tool", items = items })
