@@ -229,11 +229,11 @@ if [ -n "$key_tree" ]; then
   # 묶을 명령은 if 에 문자열 하나로 넘기고 tmux 가 키를 누를 때 파싱한다. 값마다 작은따옴표로 싼다(값에 작은따옴표는 없다).
   open="new-pane -O -E -x '${size%,*}' -y '${size#*,}' -s '$fs' -S '$fb' -R '$fb' -B '$fl' ; move-pane -P centre ;"
   open+=" choose-tree -hk -f '$pick' -F '$line'"
-  tmux bind-key "$key_tree" if-shell -F '#{pane_modal_flag}' '' "$open"
+  tmux bind-key -N "List agent panes (agent-state)" "$key_tree" if-shell -F '#{pane_modal_flag}' '' "$open"
 fi
 # prefix : agent-status. 번호를 고정해 다시 읽어도 쌓이지 않는다 (100~103 은 tmux.conf 의 resurrect 가 쓴다).
 # 110 은 없앤 목록 명령(agent-ls)의 자리였다: 떠 있는 서버에 남은 것을 거둔다.
 tmux set-option -su 'command-alias[110]' 2>/dev/null || true
 tmux set-option -s 'command-alias[111]' "agent-status=run-shell '$DIR/agent-state.tmux status'"
-[ -z "$key_jump" ] || tmux bind-key "$key_jump" run-shell -b "$DIR/bin/agent-state-jump '#{client_name}' '#{pane_id}'"
-[ -z "$key_clear" ] || tmux bind-key "$key_clear" run-shell -b "$DIR/bin/agent-state-ack '#{pane_id}'"
+[ -z "$key_jump" ] || tmux bind-key -N "Jump to the next agent needing attention (agent-state)" "$key_jump" run-shell -b "$DIR/bin/agent-state-jump '#{client_name}' '#{pane_id}'"
+[ -z "$key_clear" ] || tmux bind-key -N "Clear the agent mark on this pane (agent-state)" "$key_clear" run-shell -b "$DIR/bin/agent-state-ack '#{pane_id}'"
