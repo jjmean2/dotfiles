@@ -105,7 +105,7 @@ tmux 세션 (세션 디렉토리 = session_path)
 - **enter 는 고른 것, alt-enter 는 친 것.** 워크트리가 이미 있는 행의 enter 는 바로 연다(창은 tmux 안의 것이다). 워크트리를
   만들어야 하는 행의 enter 만 확인 목록을 만난다. 무심코 누른 enter 가 디렉토리를 만들고 setup 을 돌리지 않게 하는 장치다.
 - **alt-enter 는 늘 거친다.** 친 이름이 새 것인지, 이미 있는 브랜치인지, 워크트리까지 있는지는 저장소를 봐야 알고, 메인 목록의
-  푸터는 저장소를 보지 않고(키마다 git 을 띄우지 않으려고) "create branch 'x' from main" 이라고만 말한다. 그래서 확인 목록의
+  푸터는 저장소를 보지 않는다(키마다 git 을 띄우지 않으려고. 2026-12-18 부터는 키 안내뿐이다, 결정 19). 그래서 확인 목록의
   제목이 실제로 일어날 일을 알린다(`already exists` …). 2026-11-29 까지는 워크트리가 있는 이름이면 말없이 그 창으로 갔다.
 - **행은 할 수 있는 일들과 맨 끝의 `back`.** 대개 하나이고, 새 브랜치는 시작점마다 하나다(그것이 확인을 겸한다). `back` 은
   esc 와 같다: 한 행짜리 목록이 "확인" 으로 읽히게 하는 행이다. 첫 행은 하는 쪽이다: 워크트리 만들기는 `ctrl-x` → `enter` 로
@@ -462,13 +462,29 @@ prefix S 와 같다 (session-picker.md "띄우기" 절): `run-shell -b "tmux-dev
     닫기)이다. `wtr` 가 없으면 대신 하지 않고 멈춘다. 같이 없앤 것: `--path`, `--archived`, `--empty-trash`, Claude 훅
     (`--hook-create`·`--hook-remove`. claude-code.md), `tmux-dev.worktree.*` 설정, 행 상태 캐시. 자세히는 "정리", "머지 판정",
     "워크트리 위치와 만들기" 절의 2026-12-07 항목.
+19. **이름을 칠 때는 콜백을 띄우지 않는다: 경로 스위치 (2026-12-18)**: prefix S 의 결정 19(session-picker.md)를 W 에 옮겼다.
+    worktree 모드는 늘 퍼지라 `change` 콜백이 하던 일이 `first` 와 푸터 문구뿐이었다. 이제 `change` 는
+    `first+trigger(f10,f11,f12)` 이고 콜백(`f12`)은 디렉토리 두 모드에서 검색어에 `/` 나 `~` 가 있을 때만 돈다.
+    - 키 넷(`lib/worktree-events.sh` 의 "경로 스위치"): `f12` 콜백, `f9` 는 `f12` 를 켠다(`/` `~` `ctrl-y` 가 `trigger` 한다),
+      `f10`·`f11` 은 worktree·디렉토리 모드의 키 안내 푸터. 안내 문구가 모드마다 달라 둘이다(fzf 는 바인딩의 액션을 바꿀 수 없다).
+      피커의 `start` 와 모드를 바꾸는 `to_mode` 가 지금 모드의 것만 켠다. worktree 모드에서는 `f9` 가 꺼져 있어
+      `feature/x` 같은 브랜치 이름의 `/` 로도 콜백이 켜지지 않는다. `ctrl-y` 를 풀지 않고 `f9` 를 두는 까닭: 순정 yank 는 남겨야 한다.
+    - `change` 콜백에 기대던 둘을 옮겼다. ctrl-t(검색어가 있으면 지운 뒤 merged 를 고른다): 검색어를 지우는 `change` 가 푸터를
+      안내로 바꾸고, 그 뒤에 오는 `result` 가 "selected N merged" 로 덮는다(실제 fzf 로 확인). 정리 뒤 검색어 지우기: `cleanup_tick`
+      이 `clear-query` 앞에서 `f10` 을 끄고, 이어서 오는 `load`(마커 목록으로 바꿔 끼우는 `on_marks`)가 다시 켠다. 그래서 결과
+      푸터가 남고 다음 키에 안내로 돌아온다. 상태 `after_cleanup` 은 없앴다.
+    - 같이 고친 것: 디렉토리 모드에서 경로를 친 채 worktree 모드로 바꾸면 접두 일치가 남아 다음 키까지 목록이 비어 보였다.
+      `to_mode` 가 친 글자 그대로의 퍼지 검색(`search:<검색어>`)으로 되돌리고, 반대로 디렉토리 모드로 갈 때는 스위치를 켜고 접두
+      일치를 건다. `--on marks` 는 빠른 길로 옮겼다(저장소 문맥이 필요 없다. 이 머신에서 34ms → 13ms, git 2개와 cut 1개가 빠진다).
+    - 대가: 푸터의 "alt-enter create branch 'x' from main" 이 없다(S 와 같다). 친 이름은 입력창에 있고, 브랜치와 시작점은
+      alt-enter 뒤의 확인 목록이 말한다. 걸리는 행이 없을 때의 enter 는 여전히 그 문구로 안내한다.
 
 ## 구현 구조와 시험
 
 - `libexec/executable_tmux-dev-worktree`: `wtr` 를 부르는 곳(`wt_add`, `wt_dir`, `rm_dry`), 후보(`rows_worktree`, `rows_dir`), 화면,
   콜백(`--on …`), 미리보기, 피커, 실행(`apply_decision`, `open_target`), 정리(`clean_items`). 2026-12-07 전에는 저장소·경로 규칙,
   머지 판정, Claude Code 훅도 여기 있었다. 공용은 `lib/picker.sh`, 탐색은 `lib/dirs.sh`,
-  레이아웃은 `lib/layout.sh`, 윈도우 찾기(패널의 주인)는 `lib/panes.sh`. 키마다 도는 콜백(`change`·`result`·`enter`)과 그것이 쓰는 푸터·모드 함수는 `lib/worktree-events.sh`
+  레이아웃은 `lib/layout.sh`, 윈도우 찾기(패널의 주인)는 `lib/panes.sh`. 자주 도는 콜백(`change`·`result`·`enter`·`marks`)과 그것이 쓰는 푸터·모드 함수는 `lib/worktree-events.sh`
   (진입 스크립트 머리의 빠른 길이 이것만 읽고 끝낸다. 아래 2026-11-23).
 - 콜백은 `--on <이벤트>` 로 같은 스크립트를 다시 부른다. 매번 새 프로세스라 문맥을 다시 갖춰야 하는데, 그 문맥은 세 가지다.
   - **피커가 정해 둔 값** (상태 `session`·`base`·`root`·`mode`): `pick` 이 뜰 때 한 번 쓰고 `picker_ctx` 가 읽는다. bash 내장
@@ -484,6 +500,7 @@ prefix S 와 같다 (session-picker.md "띄우기" 절): `run-shell -b "tmux-dev
     90ms). 콜백 시간이 키 간격을 넘으면 입력이 쌓인다: 워크트리 61개에서 10타를 62ms 간격으로 치면 마지막 글자가 328ms 뒤에
     떴고(마커 목록이 끝난 뒤), 피커가 뜨자마자 치면(마커 계산·fetch 대기와 겹친다) 약 690ms 뒤였다. 지금은 각각 18ms,
     27ms 다. 남는 약 30ms 는 bash 기동과 스크립트를 읽는 비용이다(prefix S 의 `change`, `--cleanup-tick` 과 같다).
+    2026-12-18 부터는 이름을 칠 때 `change` 콜백 자체가 뜨지 않는다(결정 19).
   - 규칙: 이 둘의 콜백은 상태 파일과 fzf 환경변수만 읽는다. git·tmux 를 띄우지 않고, 저장소 변수를 쓰지 않는다(비어 있어서
     `set -u` 로 죽는데, 죽은 콜백은 빈 줄을 낼 뿐이라 화면으로는 알기 어렵다). `result` 의 없는 경로 판정(`classify` 의 git
     한 번, 백그라운드)만 예외다. `test/tmux-dev/run` 이 가짜 git·tmux 를 PATH 앞에 두고 모드 × 검색어마다 확인한다.

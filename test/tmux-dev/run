@@ -5,11 +5,12 @@
 #   test/tmux-dev/run          실패한 항목이 있으면 종료 코드 1
 #
 # 무엇을 지키나 (docs/tmux-dev/design/worktree-picker.md 의 "자주 도는 콜백은 가볍게"):
-#   prefix W 의 change 콜백은 키를 누를 때마다 동기(transform)로 돈다. 그 시간만큼 fzf 가 다음 키를 받지 못하므로
+#   prefix W 의 change 콜백은 동기(transform)로 돈다(디렉토리 모드에서 검색어에 / 나 ~ 가 있을 때만. 경로 스위치).
+#   그 시간만큼 fzf 가 다음 키를 받지 못하므로
 #   git·tmux 를 한 번도 띄우지 않아야 하고, 저장소 변수(MAIN, WT_LIST …)를 써서 set -u 로 조용히 죽어서도 안 된다.
 #   죽은 콜백은 빈 줄을 출력할 뿐이라 화면으로는 알아채기 어렵다. 그래서 여기서 본다.
-#   prefix S(tmux-dev project)의 change·result·enter 도 같은 규칙이다 (lib/project-events.sh). S 의 change 는 검색어에
-#   / 나 ~ 가 있을 때만 불린다(경로 스위치). 여기서는 콜백이 그 스위치를 제대로 켜고 끄는 액션을 내는지까지 본다.
+#   prefix S(tmux-dev project)의 change·result·enter 도 같은 규칙이다 (lib/project-events.sh). S 의 change 도 검색어에
+#   / 나 ~ 가 있을 때만 불린다. 여기서는 콜백(과 모드 전환·정리·fill)이 그 스위치를 제대로 켜고 끄는 액션을 내는지까지 본다.
 #   git·tmux 만이 아니라 dirname·basename·rm 같은 작은 도구도 센다: 보안 에이전트가 프로세스 실행마다 검사를 붙이는
 #   머신에서는 그것도 하나에 수십 ms 다.
 #
@@ -99,13 +100,10 @@ for mode in worktree subdirectory directory; do
     if [ -n "$OUT" ]; then ok "$name: prints an action"; else no "$name: prints an action"; fi
   done
 done
+# worktree 모드에서는 스위치가 꺼져 있어 불리지 않는다. 혹시 켜져 있었다면 끄기만 한다
 st=$(mkstate worktree)
-run "$st" abc 3 --on change
-expect "change [worktree]: resets the cursor"          'first'
-expect "change [worktree]: create hint shows the query" "create branch"
-expect "change [worktree]: base comes from the state"   "from trunk"
-run "$st" '' 3 --on change
-expect "change [worktree]: empty query shows the key hint" "alt-enter new"
+run "$st" feat/x 3 --on change
+if [ "$OUT" = 'unbind(f12)' ]; then ok "change [worktree]: only turns the path switch off"; else no "change [worktree]: only turns the path switch off" "$OUT"; fi
 # 정리가 끝난 틱: 검색어로 찾은 하나를 지웠으면 검색어도 지운다 (남기면 빈 목록으로 돌아온다)
 US=$(printf '\037')
 fin() {  # fin <job 의 둘째 칸: 빈 값 | keep> <fail: 빈 값 | 1> → 끝난 정리의 상태를 새로 만든다
@@ -115,11 +113,15 @@ fin() {  # fin <job 의 둘째 칸: 빈 값 | keep> <fail: 빈 값 | 1> → 끝�
 fin '' ''; run "$st" 'done' 1 --cleanup-tick
 expect "cleanup-tick: clears the query when the only match was cleaned up" 'clear-query+'
 expect "cleanup-tick: still reloads and shows the result"                   'reload('
-if [ -f "$st/after_cleanup" ]; then ok "cleanup-tick: marks the query change as its own"; else no "cleanup-tick: marks the query change as its own"; fi
-run "$st" '' 5 --on change
-if [ "$OUT" = first ] && [ ! -f "$st/after_cleanup" ]; then ok "change after clean-up: keeps the result footer (once)"; else no "change after clean-up: keeps the result footer (once)" "$OUT"; fi
-run "$st" '' 5 --on change
-expect "change after that: back to the key hint" "alt-enter new"
+expect "cleanup-tick: turns the key hint off so the result footer stays"    'unbind(f10)+clear-query+'
+# 다시 켜는 것은 reload 뒤의 load 이벤트다 (on_marks). 빠른 길이라 프로세스를 띄우지 않는다
+run "$st" '' 5 --on marks
+alive "marks [worktree]"; no_spawn "marks [worktree]"
+expect "marks [worktree]: brings the key hint back"  'rebind(f10)+'
+expect "marks [worktree]: swaps in the marked list"  'reload-sync('
+st=$(mkstate subdirectory); run "$st" '' 5 --on marks
+alive "marks [subdirectory]"; no_spawn "marks [subdirectory]"
+if [ -z "$OUT" ]; then ok "marks [subdirectory]: nothing to do"; else no "marks [subdirectory]: nothing to do" "$OUT"; fi
 nocq() { if has "$OUT" 'clear-query'; then no "$1" "$OUT"; else ok "$1"; fi; }
 fin '' '';     run "$st" 'feat' 3 --cleanup-tick; nocq "cleanup-tick: keeps the query when other rows still match"
 fin keep '';   run "$st" 'done' 1 --cleanup-tick; nocq "cleanup-tick: keeps the query when the branch is kept (its row stays)"
@@ -130,8 +132,14 @@ alive "cleanup-tick"
 st=$(mkstate subdirectory)
 run "$st" '~/proj' 1 --on change
 expect "change [subdirectory]: a path query searches by prefix" 'search:^~/proj'
+expect "change [subdirectory]: a path query keeps its verdict in the footer" 'unbind(f11)'
+if has "$OUT" 'unbind(f12)'; then no "change [subdirectory]: a path query keeps the path switch on" "$OUT"; else ok "change [subdirectory]: a path query keeps the path switch on"; fi
 run "$st" abc 0 --on change
-expect "change [subdirectory]: create hint shows the query" "create directory"
+expect "change [subdirectory]: a name turns the path switch off" 'unbind(f12)'
+expect "change [subdirectory]: a name brings the key hint back" 'rebind(f11)+change-footer('
+run "$st" 'apps/web' 3 --on change
+if has "$OUT" 'unbind(f12)'; then no "change [subdirectory]: a name with a slash keeps the path switch on" "$OUT"; else ok "change [subdirectory]: a name with a slash keeps the path switch on"; fi
+if has "$OUT" 'search:'; then no "change [subdirectory]: a name with a slash stays fuzzy" "$OUT"; else ok "change [subdirectory]: a name with a slash stays fuzzy"; fi
 
 # --- result: 검색이 끝날 때마다, 백그라운드 ------------------------------------------
 # tmux 는 띄우지 않는다. git 은 디렉토리 모드에서 "없는 경로가 어느 저장소 안인가"(classify 의 rev-parse) 하나만 허용한다
@@ -148,12 +156,9 @@ done
 st=$(mkstate directory)
 run "$st" '~/nope/x' 0 --on result
 expect "result [directory]: a missing path gets a verdict" "does not exist"
-# ctrl-t 가 검색어를 지운 뒤 (상태 select_merged): change 는 result 를 기다리고, result 는 상태 rows 에서 고른다
+# ctrl-t 가 검색어를 지운 뒤 (상태 select_merged): result 는 상태 rows 에서 고른다 (change 는 키 안내만, 콜백 없음)
 st=$(mkstate worktree); printf '1\n' > "$st/select_merged"
 printf 'feat\t+1\tbranch\t\tfeat\n' > "$st/rows"
-run "$st" '' 1 --on change
-alive "change [worktree] after ctrl-t"; no_spawn "change [worktree] after ctrl-t"
-expect "change [worktree] after ctrl-t: waits for result" 'rebind(result)'
 run "$st" '' 1 --on result
 alive "result [worktree] after ctrl-t"; no_git_tmux "result [worktree] after ctrl-t"
 expect "result [worktree] after ctrl-t: reports nothing merged" 'nothing merged'
@@ -523,6 +528,29 @@ run "$st" '' 3 --preview worktree "$T/clone-haswt" haswt
 expect "preview [worktree]: how it stands against the base" 'new: no commits yet (same as main)'
 run "$st" '' 3 --preview worktree "$T/clone" main
 expect "preview [worktree main]: against its upstream" 'not pushed to origin/main'
+
+# --- 모드 전환·fill: 검색어를 둔 채 경로 스위치를 새 모드에 맞춘다 (lib/worktree-events.sh) ----------------
+# 다음 키에는 콜백이 없을 수 있으므로 to_mode 가 직접 맞춘다. 전체 스크립트(저장소 문맥)라 git 은 띄운다
+st=$(mkstate worktree)
+run "$st" '~/proj' 1 --on mode next
+alive "mode → subdirectory with a path query"
+expect "mode → subdirectory with a path query: path switch on"      'rebind(f12,result)'
+expect "mode → subdirectory with a path query: verdict footer stays" 'unbind(f11)'
+expect "mode → subdirectory with a path query: key hint of worktree off" 'unbind(tab,shift-tab,f10)'
+expect "mode → subdirectory with a path query: searches by prefix"   'search:^~/proj'
+run "$st" abc 1 --on mode next
+expect "mode → directory with a name: path switch off"  'unbind(f12)+'
+expect "mode → directory with a name: key hint on"      'rebind(f11)+'
+if has "$OUT" 'search:'; then no "mode → directory with a name: stays fuzzy" "$OUT"; else ok "mode → directory with a name: stays fuzzy"; fi
+run "$st" '~/proj' 1 --on mode next
+alive "mode → worktree with a path query"
+expect "mode → worktree: switches off what the directory modes use" 'unbind(result,f9,f12,f11)'
+expect "mode → worktree: key hint of worktree on"   'rebind(load,tab,shift-tab,f10)'
+case $OUT in *'+search:~/proj') ok "mode → worktree with a path query: back to a fuzzy search of the typed text" ;;
+  *) no "mode → worktree with a path query: back to a fuzzy search of the typed text" "$OUT" ;; esac
+st=$(mkstate subdirectory)
+run "$st" '' 1 --on fill "$T/home/proj"
+alive "fill"; expect "fill: turns the path switch on (no / or ~ key is pressed)" 'rebind(f12,result)+unbind(f11)'
 
 # --- 대조: 가짜 도구가 실제로 끼어드는지 ---------------------------------------------
 # 저장소 문맥을 만드는 콜백(모드 전환)은 git 을 띄운다. 이것이 잡히지 않으면 위의 "no git/tmux" 는 아무것도 증명하지 못한다
