@@ -1,16 +1,32 @@
 # shellcheck shell=bash
-# tmux-dev worktree(prefix W) 피커의 "키마다 도는" 콜백과 그것이 쓰는 작은 함수들. libexec/tmux-dev-worktree 가 source 한다.
+# tmux-dev worktree(prefix W) 피커의 "자주 도는" 콜백과 그것이 쓰는 작은 함수들. libexec/tmux-dev-worktree 가 source 한다.
 #
-# 왜 따로 두나: fzf 의 change 이벤트는 키를 누를 때마다 동기(transform)로 이 콜백을 띄운다. 그 시간만큼 fzf 가 다음 키를
-# 받지 못한다. 진입 스크립트는 1700줄이 넘고 lib 도 넷이라 bash 가 읽기만 해도 20ms 를 넘겼고(빈 bash 는 2ms), 마커 계산이
-# CPU 를 쓰는 동안에는 몇 배로 늘어 입력이 멈춘 것처럼 느껴졌다. 그래서 진입 스크립트는 --on change|result 를 이 파일과
-# common.sh·picker.sh 만 읽은 뒤 바로 처리하고 끝낸다 (나머지 정의를 읽지 않는다). 여기의 함수는 그 밖의 콜백도 함께 쓴다.
+# 왜 따로 두나: fzf 의 change 콜백은 동기(transform)로 돌고, 그 시간만큼 fzf 가 다음 키를 받지 못한다. 진입 스크립트는
+# 1500줄이 넘고 lib 도 넷이라 bash 가 읽기만 해도 20ms 를 넘겼고(빈 bash 는 2ms), 마커 계산이 CPU 를 쓰는 동안에는 몇 배로
+# 늘어 입력이 멈춘 것처럼 느껴졌다. 그래서 진입 스크립트는 --on change|result|enter|marks 를 이 파일과 common.sh·picker.sh
+# 만 읽은 뒤 바로 처리하고 끝낸다 (나머지 정의를 읽지 않는다). 여기의 함수는 그 밖의 콜백도 함께 쓴다.
+# 그 위에 change 콜백은 디렉토리 모드에서 검색어에 / 나 ~ 가 있을 때만 돈다 (아래 "경로 스위치"). 이름을 칠 때는 0개다.
 #
 # 규칙: 여기서는 git·tmux 를 띄우지 않는다 (classify 의 없는 경로 판정에서 git 한 번만 예외. result 는 백그라운드다).
 # 저장소 변수(MAIN, WT_LIST …)도 쓰지 않는다: 빠른 길에서는 비어 있어 set -u 로 조용히 죽는다. test/tmux-dev/run 이 확인한다.
 # 필요한 값은 피커가 뜰 때 상태에 써 둔 것(session, base, root, mode)을 picker_ctx 로 읽는다.
 
 : "${IN_REPO:=}"   # 진입 스크립트의 repo_try 가 저장소를 찾았으면 1. 빠른 길에서는 늘 비어 있다
+
+# --- 경로 스위치 -------------------------------------------------------------------
+# prefix S(lib/project-events.sh)와 같은 방식이다. 콜백이 필요한 것은 디렉토리 모드의 경로 모양 검색어(접두 일치로 거른다)
+# 뿐이고, 그런 검색어에는 반드시 / 나 ~ 가 있다. worktree 모드는 늘 퍼지라 콜백이 전혀 필요 없다 (feature/x 같은 브랜치
+# 이름의 / 로도 켜지지 않는다). fzf 에는 조건문이 없어서 안 쓰는 키 넷을 스위치로 쓴다. unbind 된 키는 trigger 해도 아무 일도 안 한다.
+#   KEY_PATH     --on change 를 부른다. 디렉토리 모드에서 검색어에 / 나 ~ 가 있는 동안 켜져 있다
+#   KEY_ARM      KEY_PATH 를 켠다. / · ~ · ctrl-y 가 부른다. 디렉토리 모드에서만 켜져 있다
+#   KEY_HINT_WT  푸터를 worktree 모드의 키 안내로. worktree 모드에서만 켜져 있다 (정리 결과를 보이는 동안은 꺼 둔다)
+#   KEY_HINT_DIR 푸터를 디렉토리 모드의 키 안내로. 디렉토리 모드에서, 경로 모양이 아닌 동안 켜져 있다
+# change 는 first+trigger(KEY_HINT_WT,KEY_HINT_DIR,KEY_PATH) 다. 모드를 바꾸는 to_mode 와 피커의 start 가 지금 모드의 것만 켠다.
+# shellcheck disable=SC2034  # 진입 스크립트(바인딩, to_mode)가 쓴다
+KEY_ARM=f9
+KEY_HINT_WT=f10
+KEY_HINT_DIR=f11
+KEY_PATH=f12
 
 # 콜백·목록·미리보기는 피커가 띄운 것이라 피커가 정해 둔 값을 상태에서 읽는다 (pick 이 쓴 session·base·root). 프로세스를
 # 띄우지 않는다. 상태가 없으면(셸에서 부른 --list 등) 아무것도 바꾸지 않는다: 지금 디렉토리, 인자로 받은 값 그대로.
@@ -41,7 +57,7 @@ hint() {
   else printf '%s' "${D}enter open · alt-enter new · alt-l layout · alt-m mode · alt-h keys${R}"; fi
 }
 
-create_hint() {  # $1 검색어 $2 모드. 검색어가 있으면 늘 보이는 만들기 안내
+create_hint() {  # $1 검색어 $2 모드. 걸리는 것이 없을 때 enter 가 보이는 만들기 안내 (alt-enter 는 친 이름으로 만든다)
   local q=${1%/}
   if [ "$2" = worktree ]; then printf '%s' "alt-enter create branch ${B}'$q'${R} from $(base) ${D}· enter open · alt-h keys${R}"
   else printf '%s' "alt-enter create directory ${B}'$q'${R} ${D}· enter open · alt-h keys${R}"; fi
@@ -49,26 +65,33 @@ create_hint() {  # $1 검색어 $2 모드. 검색어가 있으면 늘 보이는 
 
 footer_now() {  # 지금 모드의 푸터 (검색어에 따라)
   local q=${FZF_QUERY:-}; cur_mode
-  if [ -z "$q" ]; then hint "$MODE"
-  elif [ "$MODE" != worktree ] && pathish "$q"; then
+  if [ "$MODE" != worktree ] && pathish "$q"; then
     if [ "${FZF_MATCH_COUNT:-1}" -eq 0 ]; then classify "$q" dir; printf '%s' "$J_SAY"
     else printf '%s' "enter open the item ${D}· alt-enter create at the typed path${R}"; fi
-  else create_hint "$q" "$MODE"; fi
+  else hint "$MODE"; fi   # 이름을 쳤으면 늘 같은 안내: KEY_HINT_* 의 고정 문구와 같아야 한다 (친 이름은 입력창에 이미 있다)
 }
 
-on_change() {  # 디렉토리 모드의 경로 모양 검색어는 접두 일치로
-  local out=""
-  st_get select_merged; [ "$ST" = 1 ] && { printf 'rebind(result)'; return 0; }   # ctrl-t 가 검색어를 지운 것: result 를 기다린다
-  st_get after_cleanup; [ "$ST" = 1 ] && { st_del after_cleanup; printf 'first'; return 0; }   # 정리가 검색어를 지운 것: 결과 푸터를 둔다
-  cur_mode
-  # 이전 검색어로 돌던 푸터 판정(result 의 bg-transform)을 버린다. 그것은 디렉토리 모드에서만 돈다. bg-cancel 은 돌고 있는
-  # bg-transform 을 모두 끊어서 피커가 뜰 때 띄운 백그라운드 fetch 도 죽이므로, worktree 모드에서는 보내지 않는다
-  [ "$MODE" != worktree ] && out="bg-cancel+"
-  if [ "$MODE" != worktree ] && pathish "${FZF_QUERY:-}"; then printf '%srebind(result)+first+%s' "$out" "$(search_action "$FZF_QUERY")"
-  else printf '%sunbind(result)+first+%s' "$out" "$(act change-footer "$(footer_now)")"; fi
+path_switch() {  # $1 검색어 → 디렉토리 모드에서 스위치를 그 검색어에 맞추는 액션 (끝에 +)
+  if pathish "$1"; then printf 'rebind(%s,result)+unbind(%s)+' "$KEY_PATH" "$KEY_HINT_DIR"; return; fi
+  # 경로 모양이 아니어도 / 나 ~ 가 남아 있으면(apps/web) 켜 둔다: 앞 글자를 지우면 그 키 없이도 경로 모양이 된다
+  case $1 in */*|*'~'*) printf 'rebind(%s)+' "$KEY_PATH" ;; *) printf 'unbind(%s)+' "$KEY_PATH" ;; esac
+  printf 'unbind(result)+rebind(%s)+' "$KEY_HINT_DIR"
 }
 
-on_result() {
+on_change() {  # KEY_PATH 가 켜져 있을 때만 불린다 (디렉토리 모드). first 와 푸터 안내는 fzf 의 change 바인딩이 이미 했다
+  local q=${FZF_QUERY:-}
+  cur_mode; [ "$MODE" = worktree ] && { printf 'unbind(%s)' "$KEY_PATH"; return 0; }   # 그럴 일은 없지만 켜져 있었다면 끈다
+  # 이전 검색어로 돌던 푸터 판정(result 의 bg-transform)을 버린다. 늦게 끝난 낡은 결과가 덮지 않게. bg-cancel 은 피커가 뜰 때
+  # 띄운 백그라운드 fetch 도 끊지만, 그것은 worktree 모드에서만 쓸모가 있다 (이 콜백은 worktree 모드에서 돌지 않는다)
+  printf 'bg-cancel+%s' "$(path_switch "$q")"
+  if pathish "$q"; then search_action "$q"; else act change-footer "$(hint "$MODE")"; fi
+}
+
+# load 이벤트 (목록이 처음 다 들어왔을 때, 그리고 정리 뒤 다시 읽었을 때): 마커를 붙인 목록으로 바꿔 끼운다.
+# KEY_HINT_WT 도 다시 켠다: 정리가 검색어를 지울 때 결과 푸터가 키 안내로 덮이지 않게 꺼 둔 것이다 (cleanup_tick)
+on_marks() { cur_mode; [ "$MODE" = worktree ] && printf 'rebind(%s)+reload-sync(%s --list worktree --marks)' "$KEY_HINT_WT" "$SELF"; return 0; }
+
+on_result() {  # result 는 디렉토리 모드의 경로 모양 검색어, 그리고 ctrl-t 가 검색어를 지운 뒤에만 묶인다
   st_get select_merged; if [ "$ST" = 1 ]; then st_del select_merged; printf 'unbind(result)+'; select_merged_actions; return 0; fi
   cur_mode; [ "$MODE" != worktree ] && pathish "${FZF_QUERY:-}" && act change-footer "$(footer_now)"; return 0
 }
