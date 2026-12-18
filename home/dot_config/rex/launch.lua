@@ -144,7 +144,7 @@ end
 --   cmd+p          Go to Anything…     (Rex 기본) 이미 열린 세션·블록으로
 --   shift+cmd+g    Go to Directory…    (Rex 기본) 아무 디렉토리로 — 경로 입력은 이것에 맡긴다
 --   prefix S       Go to Repository…   저장소를 골라 그 세션으로
---   prefix W       Worktree → Tab…     지금 세션의 저장소에서 브랜치를 골라 그 워크트리를 탭으로
+--   prefix W       Worktree → Tab…     지금 세션의 저장소에서 브랜치를 골라 그 워크트리를 탭으로 (맨 아래 행은 워크트리 지우기)
 -- 디렉토리·저장소는 만들지 않는다. 무엇이 열려 있는지는 파일에 적지 않고 Rex 가 이미 아는 것(세션 이름, 패널 cwd)으로 알아본다.
 
 ----------------------------------------------------------------------------------------------------
@@ -341,12 +341,12 @@ end
 -- 이미 열려 있으면 새로 열지 않고 그리로 간다: 지금 세션에서 패널의 foreground cwd 가 그 워크트리 안인 탭.
 -- 피커 없이도 부를 수 있다: rex do worktree_tab branch=<브랜치> [dir=<저장소 안 경로>]
 
-local function wtr(dir, args)
+local function wtr(dir, args, timeout)
 	local argv = { "wtr", "-C", dir }
 	for _, a in ipairs(args) do
 		argv[#argv + 1] = a
 	end
-	return rex.exec(login_command(argv), { timeout = 30 })
+	return rex.exec(login_command(argv), { timeout = timeout or 30 })
 end
 
 local function split_tabs(line)
@@ -373,9 +373,15 @@ local function under(dir, root)
 	return dir == root or dir:sub(1, #root + 1) == root .. "/"
 end
 
--- `wtr ls -a --porcelain` 의 행들. 칸: kind path branch head flags managed commit_time dirty state upstream ...
-local function list_worktrees(dir)
-	local r, err = wtr(dir, { "ls", "-a", "--porcelain" })
+-- "-" 는 빈 칸
+local function field(f, i)
+	return f[i] ~= "-" and f[i] or nil
+end
+
+-- `wtr ls --porcelain` 의 행들. 칸: kind path branch head flags managed commit_time dirty state upstream ...
+-- which: "-a" (워크트리 없는 브랜치까지) 또는 "--status" (dirty·state 를 채운다. 느리다: 워크트리 28개에 1.2초)
+local function list_worktrees(dir, which)
+	local r, err = wtr(dir, { "ls", which, "--porcelain" })
 	if not r then
 		return nil, err
 	end
@@ -385,7 +391,14 @@ local function list_worktrees(dir)
 	local rows = {}
 	for line in r.stdout:gmatch("[^\n]+") do
 		local f = split_tabs(line)
-		rows[#rows + 1] = { kind = f[1], path = f[2] ~= "-" and f[2] or nil, branch = f[3] ~= "-" and f[3] or nil }
+		rows[#rows + 1] = {
+			kind = f[1],
+			path = field(f, 2),
+			branch = field(f, 3),
+			flags = field(f, 5) or "",
+			dirty = field(f, 8),
+			state = field(f, 9),
+		}
 	end
 	return rows
 end
@@ -401,9 +414,9 @@ local function owner_of(dir, rows)
 	return best
 end
 
--- 지금 세션에서 워크트리별로 그것을 연 탭 (패널 하나라도 그 안에 있으면)
-local function open_tabs(view, rows)
-	local tabs = {}
+-- 세션의 패널들과 각각이 있는 워크트리 (foreground cwd 로 본다. 워크트리 밖이면 path 가 nil)
+local function owned_blocks(view, rows)
+	local out = {}
 	for _, w in ipairs(view.windows or {}) do
 		for _, l in ipairs(w.layers or {}) do
 			for _, b in ipairs(l.blocks or {}) do
@@ -412,11 +425,23 @@ local function open_tabs(view, rows)
 					{ session_id = view.session_id, block_id = b.block_id, method = "process" }
 				)
 				local cwd = p and p.foreground and p.foreground.cwd
-				local path = cwd and owner_of(cwd, rows)
-				if path and not tabs[path] then
-					tabs[path] = w.window_id
-				end
+				out[#out + 1] = {
+					block_id = b.block_id,
+					window_id = w.window_id,
+					path = cwd and owner_of(cwd, rows),
+				}
 			end
+		end
+	end
+	return out
+end
+
+-- 지금 세션에서 워크트리별로 그것을 연 탭 (패널 하나라도 그 안에 있으면)
+local function open_tabs(view, rows)
+	local tabs = {}
+	for _, b in ipairs(owned_blocks(view, rows)) do
+		if b.path and not tabs[b.path] then
+			tabs[b.path] = b.window_id
 		end
 	end
 	return tabs
@@ -432,9 +457,255 @@ local function shell_layout(path)
 	return rex.layout.block({ flavor = SHELL_FLAVOR, options = { cwd = path } })
 end
 
+-- Remove worktrees…: 지울 워크트리를 여러 개 골라 브랜치와 함께 지우고, 지금 세션에서 그 안에 있던 패널을 닫는다.
+-- rex.ui.pick 은 어떤 키로 골랐는지 알려 주지 않아(Rex 1.0.1) tmux 의 ctrl-x 대신 W 목록의 행으로 들어온다.
+-- 무엇을 지워도 되는지는 모두 `wtr rm` 이 정한다: dirty·잠긴 것은 막고, 머지 안 된 브랜치는 남기고, 지우는 브랜치는
+-- 먼저 보관한다. 강제로 지우는 길은 여기 없다 (터미널에서 wtr rm -f).
+-- 탭이 아니라 패널 단위로 닫는다: 한 탭에 다른 워크트리의 패널이 같이 있을 수 있다. 다른 세션의 패널은 건드리지 않는다.
+
+local function plural(n, word)
+	return n .. " " .. word .. (n == 1 and "" or "s")
+end
+
+local function remove_target(w)
+	return w.branch or w.path -- detached 워크트리는 경로로
+end
+
+-- `wtr rm --porcelain` 을 돌린다. 막힌 것이 있으면 1 로 끝나므로 종료 코드가 아니라 나온 행으로 본다.
+local function run_rm(repo, flag, targets)
+	local argv = { "rm", flag, "--porcelain", "--" }
+	for _, t in ipairs(targets) do
+		argv[#argv + 1] = t
+	end
+	local r, err = wtr(repo, argv, 300)
+	local results = {}
+	for line in ((r and r.stdout) or ""):gmatch("[^\n]+") do
+		local f = split_tabs(line)
+		results[#results + 1] = {
+			target = f[1],
+			result = f[2],
+			branch = field(f, 3),
+			path = field(f, 4),
+			unmerged = field(f, 7),
+			branch_kept = field(f, 8),
+			detail = field(f, 9),
+		}
+	end
+	if #results < #targets then
+		local why = not r and tostring(err) or r.timed_out and "timed out" or r.stderr
+		return results, why ~= "" and why or "wtr rm failed"
+	end
+	return results
+end
+
+-- 워크트리 → 그 안에 있는 패널들
+local function blocks_in(blocks, path)
+	local out = {}
+	for _, b in ipairs(blocks) do
+		if b.path == path then
+			out[#out + 1] = b
+		end
+	end
+	return out
+end
+
+-- 확인 목록. 안전한 행이 맨 위, 그 아래에 대상마다 어떻게 될지. 지우기로 했으면 true.
+local function confirm_remove(plan, blocks)
+	local info, removable, panes = {}, 0, 0
+	for i, p in ipairs(plan) do
+		local what
+		if p.result == "blocked" then
+			what = "will not be removed · " .. (p.detail or "blocked")
+		else
+			removable = removable + 1
+			if p.branch_kept then
+				what = "worktree only · keeps the branch (" .. (p.unmerged and "+" .. p.unmerged or "not merged") .. ")"
+			else
+				what = p.branch and "worktree and branch" or "worktree"
+			end
+			if p.result == "pruned" then
+				what = what .. " · directory is already gone"
+			end
+			local n = p.path and #blocks_in(blocks, p.path) or 0
+			if n > 0 then
+				panes = panes + n
+				what = what .. " · closes " .. plural(n, "pane")
+			end
+		end
+		info[#info + 1] = {
+			id = "info:" .. i,
+			title = tilde(p.target),
+			subtitle = what,
+			icon = p.result == "blocked" and "tag" or "folder",
+		}
+	end
+	local items = { { id = "keep", title = "Keep", subtitle = "back to the list" } }
+	if removable > 0 then
+		items[2] = {
+			id = "remove",
+			title = "Remove " .. plural(removable, "worktree"),
+			subtitle = panes > 0 and "also ends the programs in " .. plural(panes, "pane") or nil,
+		}
+	end
+	for _, item in ipairs(info) do
+		items[#items + 1] = item
+	end
+	while true do
+		local act = rex.ui.pick({
+			title = removable > 0 and "Remove " .. plural(removable, "worktree") .. "?" or "Nothing can be removed",
+			items = items,
+		})
+		if act == "remove" then
+			return true
+		elseif not act or act == "keep" then
+			return false
+		end
+		-- 설명 행을 골랐다: 다시 묻는다
+	end
+end
+
+-- 패널을 닫는다. 세션의 패널이 모두 닫힐 참이면 메인 체크아웃 탭을 먼저 열어 세션이 남게 한다.
+local function close_blocks(view, blocks, closing, repo)
+	if #closing == 0 then
+		return
+	end
+	if #closing == #blocks then
+		local w = assert(rex.session.new_window({ window_label = basename(repo), layout = shell_layout(repo) }))
+		rex.client.queue("session.select", { session_id = view.session_id, window_id = w.window_id })
+	end
+	for _, b in ipairs(closing) do
+		local ok, err = rex.call("block.close", { session_id = view.session_id, block_id = b.block_id })
+		if not ok then
+			rex.log("warn", "block.close: " .. tostring(err)) -- 그사이 스스로 끝났다
+		end
+	end
+end
+
+-- 지웠으면 결과, 그냥 물러났으면 "back"
+local function remove_worktrees(dir)
+	local all, err = list_worktrees(dir, "--status")
+	if not all then
+		return notify("Remove worktrees", err)
+	end
+	if #all == 0 then
+		return notify("Remove worktrees", tilde(dir) .. " is not in a git repository")
+	end
+	local repo = all[1].path
+
+	-- 메인 체크아웃과 베이스 브랜치는 지울 수 없으니 뺀다. 상태가 없는 브랜치가 있을 때만 베이스인지 물어본다.
+	local base
+	local rows = {}
+	for _, w in ipairs(all) do
+		if w.kind == "linked" then
+			if w.branch and not w.state and not base then
+				local r = wtr(repo, { "info", "--porcelain" })
+				base = r and ("\n" .. r.stdout):match("\nbase\t([^\n]*)") or ""
+			end
+			if not w.branch or w.branch ~= base then
+				rows[#rows + 1] = w
+			end
+		end
+	end
+	if #rows == 0 then
+		return notify("Remove worktrees", "no worktrees to remove in " .. basename(repo))
+	end
+
+	local ticked = {}
+	while true do
+		local view = assert(rex.session.view({}))
+		local blocks = owned_blocks(view, all)
+		local items = {}
+		for _, w in ipairs(rows) do
+			local marks = {}
+			if w.flags:find("locked", 1, true) then
+				marks[#marks + 1] = "locked"
+			end
+			if w.flags:find("missing", 1, true) then
+				marks[#marks + 1] = "missing"
+			end
+			if w.dirty and w.dirty ~= "0" then
+				marks[#marks + 1] = "dirty"
+			end
+			if w.state then
+				marks[#marks + 1] = w.state:match("^[^:]+") -- merged:rebase → merged
+			end
+			if #blocks_in(blocks, w.path) > 0 then
+				marks[#marks + 1] = "open"
+			end
+			local id = remove_target(w)
+			items[#items + 1] = {
+				id = id,
+				title = w.branch or ("(detached) " .. basename(w.path)),
+				subtitle = tilde(w.path),
+				icon = "folder",
+				detail = #marks > 0 and table.concat(marks, " · ") or nil,
+				selected = ticked[id],
+			}
+		end
+		local picked = rex.ui.pick({
+			title = "Remove worktrees · " .. basename(repo),
+			placeholder = "tick worktrees to remove",
+			confirm = "Remove…",
+			multiple = true,
+			items = items,
+		})
+		if not picked or #picked == 0 then
+			return "back"
+		end
+		ticked = {}
+		for _, id in ipairs(picked) do
+			ticked[id] = true
+		end
+
+		local plan, plan_err = run_rm(repo, "--dry-run", picked)
+		if plan_err then
+			return notify("wtr rm", plan_err)
+		end
+		if confirm_remove(plan, blocks) then
+			-- 막힌 것은 빼고 부른다: 확인 화면에서 지우지 않는다고 한 것이 그사이 풀려도 지우지 않게
+			local targets = {}
+			for _, p in ipairs(plan) do
+				if p.result ~= "blocked" then
+					targets[#targets + 1] = p.target
+				end
+			end
+			-- 확인하는 동안 바뀌었을 수 있어 패널을 다시 본다. 지운 뒤에는 cwd 로 알아볼 수 없으니 지우기 전에.
+			view = assert(rex.session.view({}))
+			blocks = owned_blocks(view, all)
+			-- --defer 는 휴지통으로 옮기기만 해 바로 끝난다. 실제 삭제는 뒤에서 wtr gc 가 한다.
+			local results, rm_err = run_rm(repo, "--defer", targets)
+			rex.exec.start(
+				login_command({ "wtr", "-C", repo, "gc" }),
+				{ detach = true, stdout = false, stderr = false }
+			)
+
+			local closing, problems = {}, {}
+			for _, r in ipairs(results) do
+				if r.result == "blocked" or r.branch_kept == "failed" then
+					problems[#problems + 1] = r.target .. ": " .. (r.detail or r.result)
+				end
+				if r.result ~= "blocked" and r.path then
+					for _, b in ipairs(blocks_in(blocks, r.path)) do
+						closing[#closing + 1] = b
+					end
+				end
+			end
+			problems[#problems + 1] = rm_err
+			close_blocks(view, blocks, closing, repo)
+			if #problems > 0 then
+				notify("Remove worktrees", table.concat(problems, " · "))
+			end
+			return { removed = #results, closed = #closing, problems = problems }
+		end
+	end
+end
+
+-- 브랜치 이름에는 ":" 가 들어갈 수 없어 겹치지 않는다
+local REMOVE_ROW = "rex:remove"
+
 local function pick_worktree(ctx, args)
 	local dir = args.dir or current_dir(ctx)
-	local rows, err = list_worktrees(dir)
+	local rows, err = list_worktrees(dir, "-a")
 	if not rows then
 		return notify("Worktrees", err)
 	end
@@ -447,9 +718,11 @@ local function pick_worktree(ctx, args)
 	local tabs = open_tabs(view, rows)
 
 	local branch = args.branch
-	if not branch then
+	while not branch do
 		local items, seen = {}, {}
+		local linked = false
 		for _, w in ipairs(rows) do
+			linked = linked or w.kind == "linked"
 			local id = w.branch or w.path -- detached 워크트리는 경로로
 			if not seen[id] then
 				seen[id] = true
@@ -463,6 +736,14 @@ local function pick_worktree(ctx, args)
 				}
 			end
 		end
+		if linked then
+			items[#items + 1] = {
+				id = REMOVE_ROW,
+				title = "Remove worktrees…",
+				subtitle = "choose worktrees to delete with their branches",
+				icon = "gear",
+			}
+		end
 		local picked, reason = rex.ui.pick({
 			title = "Worktree → tab · " .. basename(repo),
 			placeholder = "branch (type a new name to create it)",
@@ -472,7 +753,14 @@ local function pick_worktree(ctx, args)
 		if not picked then
 			return { cancelled = reason }
 		end
-		branch = type(picked) == "table" and picked.text or picked
+		if picked == REMOVE_ROW then
+			local done = remove_worktrees(repo)
+			if done ~= "back" then
+				return done
+			end
+		else
+			branch = type(picked) == "table" and picked.text or picked
+		end
 	end
 
 	-- 워크트리가 이미 있는 행(메인 체크아웃·detached 포함)은 그 경로, 아니면 wtr add 로 확보.
@@ -757,6 +1045,17 @@ return function(prefix)
 		args = { branch = "string?", dir = "string?" },
 		run = function(ctx, args)
 			return pick_worktree(ctx, args or {})
+		end,
+	})
+	rex.action({
+		name = "remove_worktrees",
+		title = "Remove Worktrees…",
+		description = "지금 저장소의 워크트리를 골라 브랜치와 함께 지우고 그 안의 패널을 닫는다 (wtr rm)",
+		keywords = "worktree remove delete clean branch git",
+		args = { dir = "string?" },
+		run = function(ctx, args)
+			local done = remove_worktrees((args or {}).dir or current_dir(ctx))
+			return done ~= "back" and done or nil
 		end,
 	})
 	rex.action({
