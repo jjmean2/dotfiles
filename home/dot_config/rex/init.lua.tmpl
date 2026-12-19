@@ -8,6 +8,7 @@
 -- 파일 구성: 기능이 아니라 "무엇을 다루는가" 로 나눈 카테고리 파일. 새 기능은 맞는 카테고리에 넣는다.
 --   layout.lua  블록·창 다루기 (분할·포커스·크기)
 --   launch.lua  무언가를 띄우기 (도구 메뉴, 이후 워크트리·세션 피커)
+--   machine.lua 이 머신의 상태 (caffeinate)
 --   local.lua   이 머신에만 (chezmoi 밖, 맨 끝에 읽어 위의 것을 덮어쓸 수 있다)
 -- 카테고리가 커지면 그 카테고리만 디렉토리로 바꾼다: require("launch") 는 launch/init.lua 도 찾는다.
 -- 각 카테고리는 prefix 를 받는 함수를 돌려준다 (전역 변수 없이 공용 값을 넘기려고).
@@ -51,6 +52,7 @@ end
 
 require("layout")(PREFIX)
 require("launch")(PREFIX)
+require("machine")(PREFIX)
 bind_send_prefix(PREFIX)
 
 -- ctrl+[ 는 Esc 키로 보낸다. Ghostty 설정의 keybind = ctrl+left_bracket=text:\x1b 와 같은 목적이다.
