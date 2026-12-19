@@ -336,19 +336,136 @@ local function sessions_by_label(call)
 	return by_label
 end
 
+-- 호스트가 여럿일 때. S 와 W 에는 네 환경이 얽힌다 (resolve_env):
+--   화면  액션을 부른 앱. 세션을 보여 줄 곳
+--   실행  이 Lua 가 도는 머신. 맥·윈도우 앱은 자기 컴퓨터, iOS 앱은 자체 서버가 없어 보고 있는 세션의 서버
+--   현재  보고 있는 세션의 서버. ctx.server, 없으면 실행과 같다. rex.call 은 늘 여기로 간다
+--   대상  일을 할 서버. S 는 저장소를 찾고 세션을 만들 곳: 처음에는 현재이고 "Other host…" 행으로 바꾼다.
+--         W 는 늘 현재다: 워크트리는 보고 있는 세션의 탭이다
+-- 조합마다 나누지 않고 두 가지를 따로 정한다: 대상에 만드는 법(create_method)과 화면에 보이는 법(show_method).
+-- 안 되는 조합은 만들기 전에 이유를 알린다. 만들 수는 있고 보일 수 없으면 만든 뒤 Rex 의 세션 목록을 연다.
+--
+-- 다른 호스트의 일은 그쪽 설정 파일의 repository_host 액션이 한다. 그쪽 Lua 가 자기 캐시·설정으로 답하므로
+-- 그 호스트에도 이 dotfiles 가 적용돼 있어야 한다. 한 번의 호출은 10초 안에 끝나야 한다 (Rex 의 제한).
+-- 액션을 따로 둔 까닭: Rex 는 모르는 인자를 조용히 버린다. go_to_repository 에 인자를 더하면 옛 dotfiles 인 호스트는
+-- 답하는 대신 자기 피커를 띄운다 (2026-12-19 실측). 없는 액션은 바로 not_found 로 실패한다.
+-- op: info(쓸 수 있는지) · list(저장소·세션 목록) · dirs(하위 디렉토리) · open(세션을 찾거나 만들고 ID 만 돌려준다)
+--     · wtr(W 의 wtr 명령). op 를 더하기만 하면 PROTOCOL 은 그대로 둔다: 모르는 op 는 실패하고 안내가 뜬다.
+-- 주고받는 모양을 바꾸면 PROTOCOL 을 올린다: 한쪽만 업데이트한 호스트를 info 가 걸러 낸다.
+local PROTOCOL = 1
+local WINDOWS = package.config:sub(1, 1) == "\\"
+local NO_WINDOWS = "Windows is not supported"
+
+local function file_exists(path)
+	local f = io.open(path)
+	return f ~= nil and f:close()
+end
+
+local function resolve_env(ctx)
+	local env = { current = ctx.server, mac = file_exists("/usr/bin/osascript") }
+	if ctx.server then
+		-- 실행과 현재가 다르면 자체 서버를 가진 앱이 부른 것이다: 앱이 이 머신에 있다
+		env.client, env.app_here = true, true
+	elseif ctx.client_id then
+		local c = rex.call("client.inspect", { client_id = ctx.client_id })
+		c = c and (c.client or c)
+		local info = c and c.info or {}
+		env.client = info.kind == "app"
+		env.app_here = env.client
+			and info.platform ~= "ios"
+			and c.principal ~= nil
+			and c.principal.transport == "unix"
+	end
+	if env.app_here then
+		env.name = env.mac and "This Mac" or "This Computer"
+	else
+		env.name = "This Host" -- 화면과 다른 머신 (아이폰에서 볼 때)
+	end
+	return env
+end
+
+-- 대상(원격이면 remote)에 세션을 만드는 법. 없으면 nil 과 이유
+local function create_method(env, remote)
+	if WINDOWS then
+		return nil, NO_WINDOWS
+	elseif remote then
+		return "remote"
+	elseif not env.current then
+		return "server"
+	elseif env.mac then
+		return "app" -- 다른 호스트를 보는 중에 이 머신의 서버를 부르는 Lua API 가 없다 (Rex 1.0.1)
+	end
+	return nil, "Rex cannot reach this computer's sessions while showing " .. env.current
+end
+
+-- 대상의 세션을 화면에 보이는 법.
+--   select    session.select. 이 액션을 돌린 서버의 세션만 찾는다: 다른 호스트를 보는 중에 그 호스트의 세션을 골라도
+--             "was not found on this server" 로 실패한다 (Rex 1.0.1, 2026-12-19 실측)
+--   app       앱의 AppleScript. 맥 전용 우회법이고 Rex 문서에는 없다. session.select 가 호스트를 받게 되면 걷어낸다.
+--             실행 머신의 앱을 움직이므로 화면이 그 앱일 때만 쓴다 (아니면 엉뚱한 화면이 바뀐다)
+--   switcher  Rex 의 세션 목록을 열어 직접 고르게 한다
+--   none      부른 앱이 없다 (rex do). 세션 ID 만 돌려준다
+local function show_method(env, remote)
+	if not env.client then
+		return "none"
+	elseif not remote and not env.current then
+		return "select"
+	elseif env.app_here and env.mac then
+		return "app"
+	end
+	return "switcher"
+end
+
+-- 다른 호스트의 repository_host 를 부른다. 결과 표, 또는 nil 과 사람이 읽을 이유
+local function ask_host(label, args)
+	local r, e = rex.server(label).call("client.action", { action = "repository_host", args = args })
+	if not r then
+		e = tostring(e)
+		if e:find("defines no action", 1, true) or e:find("unknown op", 1, true) then
+			e = "update the dotfiles on " .. label .. " first"
+		end
+		return nil, e
+	end
+	if type(r.result) ~= "table" then
+		return nil, "unexpected answer from " .. label
+	end
+	return r.result
+end
+
 -- Worktree → Tab: 지금 블록이 있는 저장소의 브랜치를 고르면 그 워크트리를 지금 세션의 탭으로 연다.
 -- 목록은 `wtr ls -a`: 워크트리(메인 먼저, 최근 커밋 순) → 워크트리 없는 로컬 브랜치 → 원격에만 있는 브랜치.
--- 목록에 없는 이름을 치면(allow_other) 새 브랜치다. 워크트리를 확보하는 일은 모두 `wtr add` 가 한다:
+-- 목록에 없는 이름을 치면(allow_other) 한 번 묻고 새 브랜치를 만든다. 워크트리를 확보하는 일은 모두 `wtr add` 가 한다:
 -- 있으면 그 경로, 로컬 브랜치면 그대로, 원격에만 있으면 추적 브랜치, 처음 보는 이름이면 베이스에서 새로.
 -- 이미 열려 있으면 새로 열지 않고 그리로 간다: 지금 세션에서 패널의 foreground cwd 가 그 워크트리 안인 탭.
+-- wtr 은 보고 있는 세션의 호스트에서 돌린다. 패널 조회·탭 만들기·패널 닫기(rex.call, rex.session)는 원래 그 서버로 간다.
 -- 피커 없이도 부를 수 있다: rex do worktree_tab branch=<브랜치> [dir=<저장소 안 경로>]
 
-local function wtr(dir, args, timeout)
+-- 이 머신에서 wtr 을 돌린다. detach 면 기다리지 않는다.
+local function wtr_here(dir, args, timeout, detach)
 	local argv = { "wtr", "-C", dir }
 	for _, a in ipairs(args) do
 		argv[#argv + 1] = a
 	end
+	if detach then
+		rex.exec.start(login_command(argv), { detach = true, stdout = false, stderr = false })
+		return { ok = true, stdout = "", stderr = "" }
+	end
 	return rex.exec(login_command(argv), { timeout = timeout or 30 })
+end
+
+-- 보고 있는 세션의 호스트에서 wtr 을 돌리는 함수. rex.exec 과 같은 모양의 결과를 준다.
+-- 다른 호스트는 10초 안에 답해야 한다. 넘으면 그쪽에서는 계속 돌고 있을 수 있다 (wtr add 는 다시 불러도 안전하다).
+local function wtr_runner(env)
+	if not env.current then
+		return wtr_here
+	end
+	return function(dir, args, timeout, detach)
+		local r, e = ask_host(env.current, { op = "wtr", path = dir, argv = args, timeout = timeout, detach = detach })
+		if not r and (e:find("timed out", 1, true) or e:find("timeout", 1, true) or e:find("deadline", 1, true)) then
+			e = "no answer in time · it may still be running on " .. env.current
+		end
+		return r, e
+	end
 end
 
 local function split_tabs(line)
@@ -382,7 +499,7 @@ end
 
 -- `wtr ls --porcelain` 의 행들. 칸: kind path branch head flags managed commit_time dirty state upstream ...
 -- which: "-a" (워크트리 없는 브랜치까지) 또는 "--status" (dirty·state 를 채운다. 느리다: 워크트리 28개에 1.2초)
-local function list_worktrees(dir, which)
+local function list_worktrees(wtr, dir, which)
 	local r, err = wtr(dir, { "ls", which, "--porcelain" })
 	if not r then
 		return nil, err
@@ -455,6 +572,11 @@ local function notify(title, text)
 	rex.ui.pick({ title = title, items = { { id = "ok", title = text:gsub("%s+$", "") } } })
 end
 
+-- 고를 대상이 아니라 동작인 행. 피커에는 구분선도 묶음도 없어(Rex 1.0.1) 이름 앞의 ">" 와 아이콘으로 가른다.
+local function action_row(id, title, subtitle)
+	return { id = id, title = "> " .. title, subtitle = subtitle, icon = "gear" }
+end
+
 local function shell_layout(path)
 	return rex.layout.block({ flavor = SHELL_FLAVOR, options = { cwd = path } })
 end
@@ -469,12 +591,17 @@ local function plural(n, word)
 	return n .. " " .. word .. (n == 1 and "" or "s")
 end
 
+-- 저장소 이름. 다른 호스트면 어디인지도
+local function repo_title(env, repo)
+	return basename(repo) .. (env.current and " · " .. env.current or "")
+end
+
 local function remove_target(w)
 	return w.branch or w.path -- detached 워크트리는 경로로
 end
 
 -- `wtr rm --porcelain` 을 돌린다. 막힌 것이 있으면 1 로 끝나므로 종료 코드가 아니라 나온 행으로 본다.
-local function run_rm(repo, flag, targets)
+local function run_rm(wtr, repo, flag, targets)
 	local argv = { "rm", flag, "--porcelain", "--" }
 	for _, t in ipairs(targets) do
 		argv[#argv + 1] = t
@@ -566,14 +693,40 @@ local function confirm_remove(plan, blocks)
 	end
 end
 
+-- 보고 있는 세션에서 그 탭을 화면에 올린다. 서버의 활성 탭과 별개로 화면의 탭은 앱이 정한다.
+-- 다른 호스트의 세션은 session.select 가 찾지 못한다(show_method). 대신 이미 보고 있는 세션이므로 번호로 간다:
+-- 앱의 종류를 가리지 않고 AppleScript 도 필요 없다.
+-- fresh: 방금 만든 탭. 앱이 아직 모르는 번호로 가라고 하면 조용히 무시된다 (2026-12-19 Mac mini 세션에서 실측: 탭은
+-- 생기고 화면은 그대로). 앱이 탭을 받았는지 물어볼 길이 없어 잠깐 기다린다 (Rex 1.0.1).
+local NEW_TAB_DELAY = "0.8" -- 0.4 로는 가끔 이동하지 않았다
+
+local function show_tab(env, window_id, fresh)
+	if not env.client then
+		return
+	end
+	local view = assert(rex.session.view({}))
+	if not env.current then
+		rex.client.queue("session.select", { session_id = view.session_id, window_id = window_id })
+		return
+	end
+	if fresh then
+		rex.exec({ "/bin/sleep", NEW_TAB_DELAY }, { timeout = 2 })
+	end
+	for i, w in ipairs(view.windows or {}) do
+		if w.window_id == window_id then
+			rex.client.queue("client.tab.goto", { index = i })
+		end
+	end
+end
+
 -- 패널을 닫는다. 세션의 패널이 모두 닫힐 참이면 메인 체크아웃 탭을 먼저 열어 세션이 남게 한다.
-local function close_blocks(view, blocks, closing, repo)
+local function close_blocks(env, view, blocks, closing, repo)
 	if #closing == 0 then
 		return
 	end
+	local kept
 	if #closing == #blocks then
-		local w = assert(rex.session.new_window({ window_label = basename(repo), layout = shell_layout(repo) }))
-		rex.client.queue("session.select", { session_id = view.session_id, window_id = w.window_id })
+		kept = assert(rex.session.new_window({ window_label = basename(repo), layout = shell_layout(repo) })).window_id
 	end
 	for _, b in ipairs(closing) do
 		local ok, err = rex.call("block.close", { session_id = view.session_id, block_id = b.block_id })
@@ -581,11 +734,15 @@ local function close_blocks(view, blocks, closing, repo)
 			rex.log("warn", "block.close: " .. tostring(err)) -- 그사이 스스로 끝났다
 		end
 	end
+	if kept then
+		show_tab(env, kept, true) -- 탭 번호가 바뀌므로 닫은 뒤에
+	end
 end
 
 -- 지웠으면 결과, 그냥 물러났으면 "back"
-local function remove_worktrees(dir)
-	local all, err = list_worktrees(dir, "--status")
+local function remove_worktrees(env, dir)
+	local wtr = wtr_runner(env)
+	local all, err = list_worktrees(wtr, dir, "--status")
 	if not all then
 		return notify("Remove worktrees", err)
 	end
@@ -645,7 +802,7 @@ local function remove_worktrees(dir)
 			}
 		end
 		local picked = rex.ui.pick({
-			title = "Remove worktrees · " .. basename(repo),
+			title = "Remove worktrees · " .. repo_title(env, repo),
 			placeholder = "tick worktrees to remove",
 			confirm = "Remove…",
 			multiple = true,
@@ -659,7 +816,7 @@ local function remove_worktrees(dir)
 			ticked[id] = true
 		end
 
-		local plan, plan_err = run_rm(repo, "--dry-run", picked)
+		local plan, plan_err = run_rm(wtr, repo, "--dry-run", picked)
 		if plan_err then
 			return notify("wtr rm", plan_err)
 		end
@@ -675,11 +832,8 @@ local function remove_worktrees(dir)
 			view = assert(rex.session.view({}))
 			blocks = owned_blocks(view, all)
 			-- --defer 는 휴지통으로 옮기기만 해 바로 끝난다. 실제 삭제는 뒤에서 wtr gc 가 한다.
-			local results, rm_err = run_rm(repo, "--defer", targets)
-			rex.exec.start(
-				login_command({ "wtr", "-C", repo, "gc" }),
-				{ detach = true, stdout = false, stderr = false }
-			)
+			local results, rm_err = run_rm(wtr, repo, "--defer", targets)
+			wtr(repo, { "gc" }, nil, true)
 
 			local closing, problems = {}, {}
 			for _, r in ipairs(results) do
@@ -693,7 +847,7 @@ local function remove_worktrees(dir)
 				end
 			end
 			problems[#problems + 1] = rm_err
-			close_blocks(view, blocks, closing, repo)
+			close_blocks(env, view, blocks, closing, repo)
 			if #problems > 0 then
 				notify("Remove worktrees", table.concat(problems, " · "))
 			end
@@ -705,14 +859,48 @@ end
 -- 브랜치 이름에는 ":" 가 들어갈 수 없어 겹치지 않는다
 local REMOVE_ROW = "rex:remove"
 
+-- 목록에 없는 이름을 쳤을 때: 오타로 브랜치와 워크트리가 생기지 않게 묻는다. Esc 면 목록으로 돌아간다.
+-- (목록에서 친 글자를 쓰는 행의 문구는 고정 글자라 이름을 넣을 수 없어 여기서 보여 준다.)
+local function confirm_create(branch)
+	return rex.ui.pick({
+		title = "No branch named '" .. branch .. "'",
+		items = {
+			{
+				id = "create",
+				title = 'Create branch "' .. branch .. '"',
+				subtitle = "with its own worktree, in a new tab",
+				icon = "branch",
+			},
+			{ id = "back", title = "Back to the list" },
+		},
+	}) == "create"
+end
+
+local go_to_repository -- 아래에서 정한다
+
 local function pick_worktree(ctx, args)
+	if WINDOWS then
+		return notify("Go to Worktree", NO_WINDOWS)
+	end
+	local env = resolve_env(ctx)
+	local wtr = wtr_runner(env)
 	local dir = args.dir or current_dir(ctx)
-	local rows, err = list_worktrees(dir, "-a")
+	local rows, err = list_worktrees(wtr, dir, "-a")
 	if not rows then
-		return notify("Worktrees", err)
+		return notify("Go to Worktree", err)
 	end
 	if #rows == 0 then
-		return notify("Worktrees", tilde(dir) .. " is not in a git repository")
+		if args.branch then
+			return notify("Go to Worktree", tilde(dir) .. " is not in a git repository")
+		end
+		-- 막다른 안내 대신 저장소를 고르러 갈 수 있게
+		local next_step = rex.ui.pick({
+			title = tilde(dir) .. " is not in a git repository",
+			items = {
+				{ id = "repository", title = "Go to Repository…", subtitle = "choose one to work in", icon = "folder" },
+			},
+		})
+		return next_step and go_to_repository(ctx, {}) or { cancelled = "not a repository" }
 	end
 	local repo = rows[1].path -- 첫 행은 메인 체크아웃
 
@@ -720,6 +908,7 @@ local function pick_worktree(ctx, args)
 	local tabs = open_tabs(view, rows)
 
 	local branch = args.branch
+	local typed -- 만들지 않기로 한 이름: 목록으로 돌아올 때 입력칸에 되살린다
 	while not branch do
 		local items, seen = {}, {}
 		local linked = false
@@ -739,16 +928,13 @@ local function pick_worktree(ctx, args)
 			end
 		end
 		if linked then
-			items[#items + 1] = {
-				id = REMOVE_ROW,
-				title = "Remove worktrees…",
-				subtitle = "choose worktrees to delete with their branches",
-				icon = "gear",
-			}
+			items[#items + 1] =
+				action_row(REMOVE_ROW, "Remove worktrees…", "choose worktrees to delete with their branches")
 		end
 		local picked, reason = rex.ui.pick({
-			title = "Worktree → tab · " .. basename(repo),
+			title = "Go to Worktree · " .. repo_title(env, repo),
 			placeholder = "branch (type a new name to create it)",
+			value = typed,
 			items = items,
 			allow_other = true,
 		})
@@ -756,12 +942,20 @@ local function pick_worktree(ctx, args)
 			return { cancelled = reason }
 		end
 		if picked == REMOVE_ROW then
-			local done = remove_worktrees(repo)
+			local done = remove_worktrees(env, repo)
 			if done ~= "back" then
 				return done
 			end
+			typed = nil
+		elseif type(picked) == "string" then
+			branch = picked
 		else
-			branch = type(picked) == "table" and picked.text or picked
+			typed = picked.text:gsub("^%s+", ""):gsub("%s+$", "")
+			if seen[typed] then
+				branch = typed
+			elseif typed ~= "" and confirm_create(typed) then
+				branch = typed
+			end
 		end
 	end
 
@@ -790,8 +984,7 @@ local function pick_worktree(ctx, args)
 	else
 		wid = assert(rex.session.new_window({ window_label = name, layout = shell_layout(path) })).window_id
 	end
-	-- 위의 둘은 서버의 활성 탭만 바꾼다. 화면의 탭은 앱이 정하므로 부른 앱에 따로 시킨다.
-	rex.client.queue("session.select", { session_id = view.session_id, window_id = wid })
+	show_tab(env, wid, not tabs[path])
 	return { window_id = wid, path = path }
 end
 
@@ -878,84 +1071,6 @@ local function repository_settings(ctx)
 			return "edit"
 		end
 	end
-end
-
--- 호스트가 여럿일 때. S 에는 네 환경이 얽힌다 (resolve_env):
---   화면  액션을 부른 앱. 세션을 보여 줄 곳
---   실행  이 Lua 가 도는 머신. 맥·윈도우 앱은 자기 컴퓨터, iOS 앱은 자체 서버가 없어 보고 있는 세션의 서버
---   현재  보고 있는 세션의 서버. ctx.server, 없으면 실행과 같다. rex.call 은 늘 여기로 간다
---   대상  저장소를 찾고 세션을 만들 서버. 처음에는 현재이고 "Other host…" 행으로 바꾼다
--- 조합마다 나누지 않고 두 가지를 따로 정한다: 대상에 만드는 법(create_method)과 화면에 보이는 법(show_method).
--- 안 되는 조합은 만들기 전에 이유를 알린다. 만들 수는 있고 보일 수 없으면 만든 뒤 Rex 의 세션 목록을 연다.
---
--- 다른 호스트의 일은 그쪽 설정 파일의 repository_host 액션이 한다. 그쪽 Lua 가 자기 캐시·설정으로 답하므로
--- 그 호스트에도 이 dotfiles 가 적용돼 있어야 한다. 한 번의 호출은 10초 안에 끝나야 한다 (Rex 의 제한).
--- 액션을 따로 둔 까닭: Rex 는 모르는 인자를 조용히 버린다. go_to_repository 에 인자를 더하면 옛 dotfiles 인 호스트는
--- 답하는 대신 자기 피커를 띄운다 (2026-12-19 실측). 없는 액션은 바로 not_found 로 실패한다.
--- op: info(쓸 수 있는지) · list(저장소·세션 목록) · dirs(하위 디렉토리) · open(세션을 찾거나 만들고 ID 만 돌려준다).
--- 주고받는 모양을 바꾸면 PROTOCOL 을 올린다: 한쪽만 업데이트한 호스트를 info 가 걸러 낸다.
-local PROTOCOL = 1
-local WINDOWS = package.config:sub(1, 1) == "\\"
-local NO_WINDOWS = "Windows is not supported"
-
-local function file_exists(path)
-	local f = io.open(path)
-	return f ~= nil and f:close()
-end
-
-local function resolve_env(ctx)
-	local env = { current = ctx.server, mac = file_exists("/usr/bin/osascript") }
-	if ctx.server then
-		-- 실행과 현재가 다르면 자체 서버를 가진 앱이 부른 것이다: 앱이 이 머신에 있다
-		env.client, env.app_here = true, true
-	elseif ctx.client_id then
-		local c = rex.call("client.inspect", { client_id = ctx.client_id })
-		c = c and (c.client or c)
-		local info = c and c.info or {}
-		env.client = info.kind == "app"
-		env.app_here = env.client
-			and info.platform ~= "ios"
-			and c.principal ~= nil
-			and c.principal.transport == "unix"
-	end
-	if env.app_here then
-		env.name = env.mac and "This Mac" or "This Computer"
-	else
-		env.name = "This Host" -- 화면과 다른 머신 (아이폰에서 볼 때)
-	end
-	return env
-end
-
--- 대상(원격이면 remote)에 세션을 만드는 법. 없으면 nil 과 이유
-local function create_method(env, remote)
-	if WINDOWS then
-		return nil, NO_WINDOWS
-	elseif remote then
-		return "remote"
-	elseif not env.current then
-		return "server"
-	elseif env.mac then
-		return "app" -- 다른 호스트를 보는 중에 이 머신의 서버를 부르는 Lua API 가 없다 (Rex 1.0.1)
-	end
-	return nil, "Rex cannot reach this computer's sessions while showing " .. env.current
-end
-
--- 대상의 세션을 화면에 보이는 법.
---   select    session.select. 이 액션을 돌린 서버의 세션만 찾는다: 다른 호스트를 보는 중에 그 호스트의 세션을 골라도
---             "was not found on this server" 로 실패한다 (Rex 1.0.1, 2026-12-19 실측)
---   app       앱의 AppleScript. 맥 전용 우회법이고 Rex 문서에는 없다. session.select 가 호스트를 받게 되면 걷어낸다.
---             실행 머신의 앱을 움직이므로 화면이 그 앱일 때만 쓴다 (아니면 엉뚱한 화면이 바뀐다)
---   switcher  Rex 의 세션 목록을 열어 직접 고르게 한다
---   none      부른 앱이 없다 (rex do). 세션 ID 만 돌려준다
-local function show_method(env, remote)
-	if not env.client then
-		return "none"
-	elseif not remote and not env.current then
-		return "select"
-	elseif env.app_here and env.mac then
-		return "app"
-	end
-	return "switcher"
 end
 
 -- 앱의 AppleScript 를 돌려 출력을 받는다. 앱은 모든 호스트의 세션을 안다 (Remote Control 설정과 무관).
@@ -1119,17 +1234,8 @@ local function local_host(env)
 end
 
 local function remote_host(label)
-	local outdated = "update the dotfiles on " .. label .. " first"
 	local function ask(args)
-		local r, e = rex.server(label).call("client.action", { action = "repository_host", args = args })
-		if not r then
-			e = tostring(e)
-			return nil, e:find("defines no action", 1, true) and outdated or e
-		end
-		if type(r.result) ~= "table" then
-			return nil, "unexpected answer from " .. label
-		end
-		return r.result
+		return ask_host(label, args)
 	end
 	return {
 		name = label,
@@ -1137,7 +1243,7 @@ local function remote_host(label)
 		check = function()
 			local info, e = ask({ op = "info" })
 			if not info then
-				return false, e:find("unknown op", 1, true) and outdated or e
+				return false, e
 			elseif info.protocol ~= PROTOCOL then
 				return false, "the dotfiles on " .. label .. " and here are different versions"
 			end
@@ -1256,7 +1362,7 @@ local function pick_directory(host, home)
 		end
 		dir = here.path
 		local items = {
-			{ id = OPEN_ROW, title = "Open here", subtitle = host_tilde(dir, home), icon = "terminal" },
+			action_row(OPEN_ROW, "Open here", host_tilde(dir, home)),
 		}
 		if dir ~= "/" then
 			items[#items + 1] = { id = UP_ROW, title = "..", icon = "folder" }
@@ -1270,6 +1376,7 @@ local function pick_directory(host, home)
 		local picked = rex.ui.pick({
 			title = "Go to Directory · " .. host.name .. " · " .. host_tilde(dir, home),
 			placeholder = "folder to enter, or a path",
+			confirm = "Go to this path",
 			value = typed,
 			items = items,
 			allow_other = true,
@@ -1344,11 +1451,14 @@ local function repository_host(args)
 		end
 		local opened, e = open_here(rex.call, path, args.label or basename(path))
 		return opened or error(tostring(e), 0)
+	elseif args.op == "wtr" then
+		local r, e = wtr_here(args.path or HOME, args.argv or {}, args.timeout, args.detach)
+		return r or error(tostring(e), 0)
 	end
 	error("unknown op " .. tostring(args.op), 0)
 end
 
-local function go_to_repository(ctx, args)
+function go_to_repository(ctx, args)
 	if WINDOWS then
 		return notify("Go to Repository", NO_WINDOWS)
 	end
@@ -1390,35 +1500,29 @@ local function go_to_repository(ctx, args)
 				detail = sessions[basename(repo)] and "open" or nil,
 			}
 		end
-		items[#items + 1] = {
-			id = DIRECTORY_ROW,
-			title = "Go to Directory…",
-			subtitle = "open any folder as a session",
-			icon = "folder",
-		}
+		items[#items + 1] = action_row(DIRECTORY_ROW, "Go to Directory…", "open any folder as a session")
 		if #other_hosts(env) > 0 then
-			items[#items + 1] = { id = HOST_ROW, title = "Other host…", subtitle = "now: " .. host.name, icon = "server" }
+			items[#items + 1] = action_row(HOST_ROW, "Other host…", "now: " .. host.name)
 		end
-		items[#items + 1] = {
-			id = RESCAN_ROW,
-			title = "Rescan…",
-			subtitle = found.err and ("error: " .. found.err) or ("search again now · last searched " .. ago(found.at)),
-			icon = "clock",
-		}
+		items[#items + 1] = action_row(
+			RESCAN_ROW,
+			"Rescan…",
+			found.err and ("error: " .. found.err) or ("search again now · last searched " .. ago(found.at))
+		)
 		-- 설정은 이 맥의 파일이고 편집기는 지금 세션에 뜬다. 둘 다 이 맥일 때만 보인다
 		if not host.remote and not env.current then
-			items[#items + 1] = {
-				id = SETTINGS_ROW,
-				title = "Search settings…",
-				subtitle = (found.broken and "repositories.json is broken, using defaults · " or "")
+			items[#items + 1] = action_row(
+				SETTINGS_ROW,
+				"Search settings…",
+				(found.broken and "repositories.json is broken, using defaults · " or "")
 					.. "roots: "
-					.. table.concat(found.roots or {}, ", "),
-				icon = "gear",
-			}
+					.. table.concat(found.roots or {}, ", ")
+			)
 		end
 		local picked, reason = rex.ui.pick({
 			title = "Go to Repository · " .. host.name,
 			placeholder = "repository, or an absolute path to open",
+			confirm = "Open this path",
 			value = typed,
 			items = items,
 			allow_other = true,
@@ -1537,7 +1641,10 @@ return function(prefix)
 		keywords = "worktree remove delete clean branch git",
 		args = { dir = "string?" },
 		run = function(ctx, args)
-			local done = remove_worktrees((args or {}).dir or current_dir(ctx))
+			if WINDOWS then
+				return notify("Remove worktrees", NO_WINDOWS)
+			end
+			local done = remove_worktrees(resolve_env(ctx), (args or {}).dir or current_dir(ctx))
 			return done ~= "back" and done or nil
 		end,
 	})
@@ -1554,9 +1661,17 @@ return function(prefix)
 	rex.action({
 		name = "repository_host",
 		title = "Repository Host (internal)",
-		description = "다른 호스트의 Go to Repository 가 이 머신의 저장소·디렉토리·세션을 묻는 통로. 직접 고를 일은 없다",
+		description = "다른 호스트의 Go to Repository · Go to Worktree 가 이 머신의 일을 시키는 통로. 직접 고를 일은 없다",
 		category = "Internal",
-		args = { op = "string", path = "string?", label = "string?", rescan = "boolean?" },
+		args = {
+			op = "string",
+			path = "string?",
+			label = "string?",
+			rescan = "boolean?",
+			argv = "array?",
+			timeout = "number?",
+			detach = "boolean?",
+		},
 		run = function(_, args)
 			return repository_host(args)
 		end,
