@@ -142,9 +142,9 @@ end
 ----------------------------------------------------------------------------------------------------
 -- 저장소 = 세션, 워크트리 = 탭. Rex 의 "Go to ___…" 팔레트 옆에 둘을 더한다:
 --   cmd+p          Go to Anything…     (Rex 기본) 이미 열린 세션·블록으로
---   shift+cmd+g    Go to Directory…    (Rex 기본) 아무 디렉토리로 — 경로 입력은 이것에 맡긴다
---   prefix S       Go to Repository…   저장소를 골라 그 세션으로
---   prefix W       Worktree → Tab…     지금 세션의 저장소에서 브랜치를 골라 그 워크트리를 탭으로 (맨 아래 행은 워크트리 지우기)
+--   shift+cmd+g    Go to Directory…    (Rex 기본) 아무 디렉토리를 탭으로
+--   prefix S       Go to Repository…   저장소나 디렉토리를 골라 그 세션으로
+--   prefix W       Go to Worktree…     지금 세션의 저장소에서 브랜치를 골라 그 워크트리를 탭으로 (맨 아래 행은 워크트리 지우기)
 -- 디렉토리·저장소는 만들지 않는다. 무엇이 열려 있는지는 파일에 적지 않고 Rex 가 이미 아는 것(세션 이름, 패널 cwd)으로 알아본다.
 
 ----------------------------------------------------------------------------------------------------
@@ -152,7 +152,8 @@ end
 -- 세션은 이름으로 알아본다: 저장소 이름(basename)과 이름이 같은 세션이 있으면 그리로, 없으면 그 이름으로 만든다.
 -- Rex 세션에는 경로가 없어서 눈에 보이는 이름을 그대로 쓴다. 이름을 바꾼 세션은 S 가 건드리지 않는다.
 -- 이름이 같은 다른 저장소(app 두 개 등)는 하나로 본다 — 드물다고 보고 다루지 않는다.
--- 목록에 없는 절대 경로(/… 또는 ~/…)를 치면 그 디렉토리를 같은 규칙으로 연다 (저장소가 아니어도 된다). 만들지는 않는다.
+-- 저장소가 아닌 디렉토리는 "Go to Directory…" 행에서 고르거나 절대 경로(/… 또는 ~/…)를 친다. 디렉토리를 만들지는 않는다.
+-- 열린 세션 사이를 옮겨 다니는 일은 Rex 기본 기능(prefix s · prefix w)에 맡긴다.
 -- 팔레트는 목록을 한 번에 받고 떠 있는 동안 더할 수 없다 (Rex 1.0.1). 탐색을 기다리면 $HOME 전체가 Mac mini 에서 1.4초라,
 -- 지난 탐색 결과(캐시)를 바로 띄우고 다음 번을 위해 뒤에서 다시 탐색해 둔다. 기다리며 탐색하는 때는 셋:
 --   캐시가 없을 때, 탐색 설정이 캐시를 만든 때와 다를 때, 목록의 "Rescan…" 행을 골랐을 때 (방금 만든 저장소).
@@ -325,9 +326,10 @@ local function ago(at)
 	return math.floor(s / 86400) .. "d ago"
 end
 
-local function sessions_by_label()
+-- call: 그 서버를 부르는 함수 (아래 "호스트")
+local function sessions_by_label(call)
 	local by_label = {}
-	local r = rex.call("session.list", {})
+	local r = call("session.list", {})
 	for _, s in ipairs((r and r.sessions) or {}) do
 		by_label[s.label] = by_label[s.label] or s.session_id
 	end
@@ -808,7 +810,9 @@ local function repository_settings(ctx)
 		end
 		items[#items + 1] = { id = "add-root", title = "Add root…", subtitle = "a directory to search from", icon = "plus" }
 		items[#items + 1] = { id = "add-exclude", title = "Add exclude…", subtitle = "gitignore pattern", icon = "plus" }
-		items[#items + 1] = { id = "edit", title = "Edit file…", subtitle = tilde(SETTINGS_FILE), icon = "document" }
+		if not ctx.server then -- 다른 호스트의 세션에서는 nvim 이 그쪽 파일을 연다
+			items[#items + 1] = { id = "edit", title = "Edit file…", subtitle = tilde(SETTINGS_FILE), icon = "document" }
+		end
 
 		local picked = rex.ui.pick({ title = "Repository Search Settings", placeholder = "setting", items = items })
 		if not picked then
@@ -876,114 +880,593 @@ local function repository_settings(ctx)
 	end
 end
 
--- 저장소 id 는 절대 경로라 겹치지 않는다
+-- 호스트가 여럿일 때. S 에는 네 환경이 얽힌다 (resolve_env):
+--   화면  액션을 부른 앱. 세션을 보여 줄 곳
+--   실행  이 Lua 가 도는 머신. 맥·윈도우 앱은 자기 컴퓨터, iOS 앱은 자체 서버가 없어 보고 있는 세션의 서버
+--   현재  보고 있는 세션의 서버. ctx.server, 없으면 실행과 같다. rex.call 은 늘 여기로 간다
+--   대상  저장소를 찾고 세션을 만들 서버. 처음에는 현재이고 "Other host…" 행으로 바꾼다
+-- 조합마다 나누지 않고 두 가지를 따로 정한다: 대상에 만드는 법(create_method)과 화면에 보이는 법(show_method).
+-- 안 되는 조합은 만들기 전에 이유를 알린다. 만들 수는 있고 보일 수 없으면 만든 뒤 Rex 의 세션 목록을 연다.
+--
+-- 다른 호스트의 일은 그쪽 설정 파일의 repository_host 액션이 한다. 그쪽 Lua 가 자기 캐시·설정으로 답하므로
+-- 그 호스트에도 이 dotfiles 가 적용돼 있어야 한다. 한 번의 호출은 10초 안에 끝나야 한다 (Rex 의 제한).
+-- 액션을 따로 둔 까닭: Rex 는 모르는 인자를 조용히 버린다. go_to_repository 에 인자를 더하면 옛 dotfiles 인 호스트는
+-- 답하는 대신 자기 피커를 띄운다 (2026-12-19 실측). 없는 액션은 바로 not_found 로 실패한다.
+-- op: info(쓸 수 있는지) · list(저장소·세션 목록) · dirs(하위 디렉토리) · open(세션을 찾거나 만들고 ID 만 돌려준다).
+-- 주고받는 모양을 바꾸면 PROTOCOL 을 올린다: 한쪽만 업데이트한 호스트를 info 가 걸러 낸다.
+local PROTOCOL = 1
+local WINDOWS = package.config:sub(1, 1) == "\\"
+local NO_WINDOWS = "Windows is not supported"
+
+local function file_exists(path)
+	local f = io.open(path)
+	return f ~= nil and f:close()
+end
+
+local function resolve_env(ctx)
+	local env = { current = ctx.server, mac = file_exists("/usr/bin/osascript") }
+	if ctx.server then
+		-- 실행과 현재가 다르면 자체 서버를 가진 앱이 부른 것이다: 앱이 이 머신에 있다
+		env.client, env.app_here = true, true
+	elseif ctx.client_id then
+		local c = rex.call("client.inspect", { client_id = ctx.client_id })
+		c = c and (c.client or c)
+		local info = c and c.info or {}
+		env.client = info.kind == "app"
+		env.app_here = env.client
+			and info.platform ~= "ios"
+			and c.principal ~= nil
+			and c.principal.transport == "unix"
+	end
+	if env.app_here then
+		env.name = env.mac and "This Mac" or "This Computer"
+	else
+		env.name = "This Host" -- 화면과 다른 머신 (아이폰에서 볼 때)
+	end
+	return env
+end
+
+-- 대상(원격이면 remote)에 세션을 만드는 법. 없으면 nil 과 이유
+local function create_method(env, remote)
+	if WINDOWS then
+		return nil, NO_WINDOWS
+	elseif remote then
+		return "remote"
+	elseif not env.current then
+		return "server"
+	elseif env.mac then
+		return "app" -- 다른 호스트를 보는 중에 이 머신의 서버를 부르는 Lua API 가 없다 (Rex 1.0.1)
+	end
+	return nil, "Rex cannot reach this computer's sessions while showing " .. env.current
+end
+
+-- 대상의 세션을 화면에 보이는 법.
+--   select    session.select. 이 액션을 돌린 서버의 세션만 찾는다: 다른 호스트를 보는 중에 그 호스트의 세션을 골라도
+--             "was not found on this server" 로 실패한다 (Rex 1.0.1, 2026-12-19 실측)
+--   app       앱의 AppleScript. 맥 전용 우회법이고 Rex 문서에는 없다. session.select 가 호스트를 받게 되면 걷어낸다.
+--             실행 머신의 앱을 움직이므로 화면이 그 앱일 때만 쓴다 (아니면 엉뚱한 화면이 바뀐다)
+--   switcher  Rex 의 세션 목록을 열어 직접 고르게 한다
+--   none      부른 앱이 없다 (rex do). 세션 ID 만 돌려준다
+local function show_method(env, remote)
+	if not env.client then
+		return "none"
+	elseif not remote and not env.current then
+		return "select"
+	elseif env.app_here and env.mac then
+		return "app"
+	end
+	return "switcher"
+end
+
+-- 앱의 AppleScript 를 돌려 출력을 받는다. 앱은 모든 호스트의 세션을 안다 (Remote Control 설정과 무관).
+-- rex CLI 는 Rex 터미널 밖에서는 PATH 에 없어 쓰지 않는다.
+-- 여기서 세션 id 는 "<호스트 id>/session:…" 이다.
+local function app_script(script, ...)
+	local r, e = rex.exec({ "/usr/bin/osascript", "-", ... }, { stdin = script, timeout = 10 })
+	if not r then
+		return nil, e
+	elseif r.timed_out then
+		return nil, "Rex did not answer"
+	elseif not r.ok then
+		return nil, r.stderr
+	end
+	return r.stdout
+end
+
+local LOCAL_SESSIONS_SCRIPT = [[
+tell application id "com.superlogical.rex"
+	set out to ""
+	repeat with s in (every session whose remote is false)
+		set out to out & (id of s) & tab & (name of s) & linefeed
+	end repeat
+	return out
+end tell
+]]
+
+local NEW_SESSION_SCRIPT = [[
+on run argv
+	tell application id "com.superlogical.rex"
+		return id of (new session named (item 1 of argv) at (item 2 of argv))
+	end tell
+end run
+]]
+
+-- 방금 만든 세션은 앱이 아직 모를 수 있어 잠깐 기다린다
+local SHOW_SCRIPT = [[
+on run argv
+	set wanted to "/" & (item 1 of argv)
+	repeat 30 times
+		tell application id "com.superlogical.rex"
+			set found to (every session whose id ends with wanted)
+			if found is not {} then
+				show (item 1 of found)
+				return
+			end if
+		end tell
+		delay 0.1
+	end repeat
+	error "Rex does not list the session yet"
+end run
+]]
+
+-- 이 맥의 세션들: 이름 → ID (sessions_by_label 과 같은 모양)
+local function app_sessions()
+	local by_label = {}
+	for line in (app_script(LOCAL_SESSIONS_SCRIPT) or ""):gmatch("[^\n]+") do
+		local sid, label = line:match("(session:[^\t]+)\t(.*)$")
+		if sid then
+			by_label[label] = by_label[label] or sid
+		end
+	end
+	return by_label
+end
+
+local refreshing -- 마지막으로 뒤에서 돌린 탐색
+
+-- 저장소 목록과 열린 세션. rescan 이면 캐시를 건너뛰고 기다리며 탐색한다.
+local function list_here(sessions, rescan)
+	local settings, broken = load_settings()
+	if refreshing then
+		pcall(refreshing.kill, refreshing) -- 옛 설정·옛 결과로 새 캐시를 덮어쓰지 않게. 이미 끝났을 수 있다
+		refreshing = nil
+	end
+	local repos, at, err
+	if not rescan then
+		repos, at = cached_repos(settings)
+	end
+	if repos then
+		refreshing = refresh_cache(settings)
+	else
+		repos, at, err = scan_repos(settings)
+	end
+	return {
+		repos = repos,
+		at = at,
+		err = err,
+		home = HOME,
+		roots = settings.roots,
+		broken = broken and true or nil,
+		sessions = sessions,
+	}
+end
+
+-- 디렉토리의 실제 경로와 하위 디렉토리 이름들 (링크 포함, 숨김은 뒤에). 디렉토리가 아니면 path 가 없다.
+local DIRS_SH = [[
+cd "$1" 2>/dev/null || exit 0
+pwd -P
+for d in */ .[!.]*/; do
+	[ -d "$d" ] && printf '%s\n' "${d%/}"
+done
+exit 0
+]]
+
+local function dirs_here(path)
+	local r, e = rex.exec({ "/bin/sh", "-c", DIRS_SH, "sh", expand(path) }, { timeout = 5 })
+	if not r or not r.ok then
+		return nil, e or "could not read " .. path
+	end
+	local out = { dirs = {} }
+	for line in r.stdout:gmatch("[^\n]+") do
+		if not out.path then
+			out.path = line
+		else
+			out.dirs[#out.dirs + 1] = line
+		end
+	end
+	return out
+end
+
+local function open_here(call, path, label)
+	local sid = sessions_by_label(call)[label]
+	if sid then
+		return { session_id = sid }
+	end
+	local r, e = call("session.create", {
+		label = label,
+		initial_windows = { { window_label = label, layout = shell_layout(path) } },
+	})
+	return r and { session_id = r.session_id }, e
+end
+
+local function local_host(env)
+	local host = { name = env.name, dirs = dirs_here }
+	local method, reason = create_method(env, false)
+	function host.check()
+		return method ~= nil, reason
+	end
+	if method == "app" then
+		function host.list(rescan)
+			return list_here(app_sessions(), rescan)
+		end
+		function host.open(path, label)
+			local sid = app_sessions()[label]
+			if sid then
+				return { session_id = sid }
+			end
+			local out, e = app_script(NEW_SESSION_SCRIPT, label, path)
+			sid = out and out:match("session:%S+")
+			return sid and { session_id = sid }, e or "unexpected answer from Rex"
+		end
+	else
+		function host.list(rescan)
+			return list_here(sessions_by_label(rex.call), rescan)
+		end
+		function host.open(path, label)
+			return open_here(rex.call, path, label)
+		end
+	end
+	return host
+end
+
+local function remote_host(label)
+	local outdated = "update the dotfiles on " .. label .. " first"
+	local function ask(args)
+		local r, e = rex.server(label).call("client.action", { action = "repository_host", args = args })
+		if not r then
+			e = tostring(e)
+			return nil, e:find("defines no action", 1, true) and outdated or e
+		end
+		if type(r.result) ~= "table" then
+			return nil, "unexpected answer from " .. label
+		end
+		return r.result
+	end
+	return {
+		name = label,
+		remote = true,
+		check = function()
+			local info, e = ask({ op = "info" })
+			if not info then
+				return false, e:find("unknown op", 1, true) and outdated or e
+			elseif info.protocol ~= PROTOCOL then
+				return false, "the dotfiles on " .. label .. " and here are different versions"
+			end
+			return not info.unsupported, info.unsupported
+		end,
+		list = function(rescan)
+			return ask({ op = "list", rescan = rescan or false })
+		end,
+		dirs = function(path)
+			return ask({ op = "dirs", path = path })
+		end,
+		open = function(path, session_label)
+			return ask({ op = "open", path = path, label = session_label })
+		end,
+	}
+end
+
+-- 지금 연결된 다른 호스트들 (끊어 둔 호스트는 Rex 가 빼고 준다)
+local function other_hosts(env)
+	local out, seen = {}, {}
+	local labels = rex.servers()
+	labels[#labels + 1] = env.current
+	for _, label in ipairs(labels) do
+		if not seen[label] then
+			seen[label] = true
+			out[#out + 1] = label
+		end
+	end
+	return out
+end
+
+-- 화면을 그 세션으로 옮긴다
+local function show_session(env, host, session_id)
+	local method = show_method(env, host.remote)
+	if method == "select" then
+		rex.client.queue("session.select", { session_id = session_id })
+	elseif method == "app" then
+		local ok, e = app_script(SHOW_SCRIPT, session_id)
+		if not ok then
+			notify("Could not show the session", tostring(e) .. " · choose it from the session list")
+			method = "switcher"
+		end
+	end
+	if method == "switcher" then
+		rex.client.queue("session.switch")
+	end
+	return method
+end
+
+-- 대상 바꾸기. 지금 대상이 맨 위. 쓸 수 없는 호스트도 이유와 함께 보인다. Esc 면 그대로.
+local function pick_host(env, current)
+	local hosts, why, items = {}, {}, {}
+	local function add(host)
+		if hosts[host.name] then
+			return
+		end
+		hosts[host.name] = host
+		local ok, reason = host.check()
+		why[host.name] = not ok and (reason or "not available") or nil
+		items[#items + 1] = {
+			id = host.name,
+			title = host.name,
+			subtitle = why[host.name]
+				or (show_method(env, host.remote) == "switcher" and "opens the session list to finish" or nil),
+			icon = host.remote and "server" or "terminal",
+			detail = host.name == current.name and "current" or (not ok and "unavailable" or nil),
+		}
+	end
+	add(current)
+	add(local_host(env))
+	for _, label in ipairs(other_hosts(env)) do
+		add(remote_host(label))
+	end
+	while true do
+		local picked = rex.ui.pick({ title = "Go to Repository on…", placeholder = "host", items = items })
+		if not picked or picked == current.name then
+			return current
+		elseif not why[picked] then
+			return hosts[picked]
+		end
+		notify(picked, why[picked])
+	end
+end
+
+local function trim(text)
+	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function host_tilde(path, home)
+	if home and under(path, home) then
+		return "~" .. path:sub(#home + 1)
+	end
+	return path
+end
+
+-- 목록의 id 는 절대 경로라 이 행들과 겹치지 않는다
+local DIRECTORY_ROW = "rex:directory"
+local HOST_ROW = "rex:host"
 local RESCAN_ROW = "rex:rescan"
 local SETTINGS_ROW = "rex:settings"
+local OPEN_ROW = "rex:open"
+local UP_ROW = "rex:up"
+local MAX_DIRS = 1900 -- rex.ui.pick 은 2000 개까지
+
+-- 디렉토리를 한 단계씩 들어가 고른다. Rex 의 Go to Directory 는 탭으로 열고 고른 값을 돌려주지 않으며, rex.ui.pick 은
+-- 떠 있는 동안 목록을 바꿀 수 없다 (Rex 1.0.1). 그래서 치는 대로가 아니라 enter 마다 목록이 바뀐다.
+-- 경로를 쳐도 된다: 있으면 그리로 들어가고, 마지막 이름이 덜 쳐졌으면 그 앞까지 들어가 나머지로 거른다.
+-- 고른 절대 경로. Esc 면 nil (저장소 목록으로 돌아간다).
+local function pick_directory(host, home)
+	local dir, typed = "~", nil
+	while true do
+		local here, e = host.dirs(dir)
+		if not here or not here.path then
+			notify("Go to Directory", e or (dir .. " is not a directory"))
+			return nil
+		end
+		dir = here.path
+		local items = {
+			{ id = OPEN_ROW, title = "Open here", subtitle = host_tilde(dir, home), icon = "terminal" },
+		}
+		if dir ~= "/" then
+			items[#items + 1] = { id = UP_ROW, title = "..", icon = "folder" }
+		end
+		for i, name in ipairs(here.dirs) do
+			if i > MAX_DIRS then
+				break
+			end
+			items[#items + 1] = { id = name, title = name, icon = "folder" }
+		end
+		local picked = rex.ui.pick({
+			title = "Go to Directory · " .. host.name .. " · " .. host_tilde(dir, home),
+			placeholder = "folder to enter, or a path",
+			value = typed,
+			items = items,
+			allow_other = true,
+		})
+		typed = nil
+		local base = dir == "/" and "/" or dir .. "/"
+		if not picked then
+			return nil
+		elseif picked == OPEN_ROW then
+			return dir
+		elseif picked == UP_ROW then
+			dir = dir:match("^(.+)/[^/]+$") or "/"
+		elseif type(picked) == "string" then
+			dir = base .. picked
+		else
+			local text = trim(picked.text)
+			if text ~= "" then
+				local target = text:match("^[/~]") and text or base .. text
+				local found = host.dirs(target)
+				if found and found.path then
+					dir = found.path
+				else
+					local parent, rest = target:match("^(.*/)([^/]*)$")
+					found = parent and host.dirs(parent)
+					if found and found.path then
+						dir, typed = found.path, rest
+					else
+						notify("Go to Directory", text .. " is not a directory")
+						typed = text
+					end
+				end
+			end
+		end
+	end
+end
+
+-- 저장소가 아닌 디렉토리의 세션 이름. src·docs 처럼 흔한 이름이 이미 열려 있으면 같은 곳인지 알 수 없으므로 묻는다:
+-- 그 세션으로 갈지, "부모/이름" 으로 새로 만들지. Esc 면 nil.
+local function directory_label(path, sessions)
+	local name = basename(path)
+	local parent = path:match("([^/]+)/[^/]+$")
+	local long = parent and parent .. "/" .. name
+	if not sessions[name] or not long then
+		return name
+	end
+	return (rex.ui.pick({
+		title = "Session '" .. name .. "' is already open",
+		items = {
+			{ id = name, title = "Go to " .. name, subtitle = "the open session", icon = "terminal" },
+			{
+				id = long,
+				title = (sessions[long] and "Go to " or "New session ") .. long,
+				subtitle = path,
+				icon = sessions[long] and "terminal" or "plus",
+			},
+		},
+	}))
+end
+
+-- 다른 호스트의 S 에 답한다: 묻지 않고 이 머신의 일만 한다
+local function repository_host(args)
+	if args.op == "info" then
+		return { protocol = PROTOCOL, unsupported = WINDOWS and NO_WINDOWS or nil }
+	elseif args.op == "list" then
+		return list_here(sessions_by_label(rex.call), args.rescan)
+	elseif args.op == "dirs" then
+		return dirs_here(args.path or "~")
+	elseif args.op == "open" then
+		local path = args.path and real_dir(args.path)
+		if not path then
+			error(tostring(args.path) .. " is not a directory", 0)
+		end
+		local opened, e = open_here(rex.call, path, args.label or basename(path))
+		return opened or error(tostring(e), 0)
+	end
+	error("unknown op " .. tostring(args.op), 0)
+end
 
 local function go_to_repository(ctx, args)
-	local path = args.path
-	local repos, at, err, scanned -- scanned: repos 를 찾을 때 쓴 설정. nil 이면 아직 목록이 없다
-	local rescan = false -- 캐시를 건너뛰고 탐색한다
-	local refresh -- 뒤에서 도는 탐색
-	local typed -- 열지 못한 글자: 목록으로 돌아올 때 입력칸에 되살린다
-	while not path do
-		-- 목록으로 돌아올 때마다 설정은 다시 읽되, 탐색은 설정이 달라졌을 때만 한다
-		local settings, broken = load_settings()
-		local key = settings_key(settings)
-		if rescan or key ~= scanned then
-			if refresh then
-				refresh:kill() -- 옛 설정·옛 결과로 새 캐시를 덮어쓰지 않게
-				refresh = nil
-			end
-			repos = nil
-			if not rescan then
-				repos, at = cached_repos(settings)
-				err = nil
-			end
-			if repos then
-				refresh = refresh_cache(settings)
-			else
-				repos, at, err = scan_repos(settings)
-			end
-			scanned, rescan = key, false
+	if WINDOWS then
+		return notify("Go to Repository", NO_WINDOWS)
+	end
+	local env = resolve_env(ctx)
+	local host = env.current and remote_host(env.current) or local_host(env)
+	local function show(path, label)
+		local opened, e = host.open(path, label)
+		if not opened then
+			return notify("Open " .. label .. " on " .. host.name, tostring(e))
 		end
-		local sessions = sessions_by_label()
+		local shown = show_session(env, host, opened.session_id)
+		return { session_id = opened.session_id, path = path, host = host.name, shown = shown }
+	end
+
+	if args.path then
+		local here, e = host.dirs(args.path)
+		if not here or not here.path then
+			return notify("Go to Repository", e or (args.path .. " is not a directory"))
+		end
+		return show(here.path, basename(here.path))
+	end
+
+	local rescan = false -- 캐시를 건너뛰고 탐색한다
+	local typed -- 열지 못한 글자: 목록으로 돌아올 때 입력칸에 되살린다
+	while true do
+		local found, failed = host.list(rescan)
+		rescan = false
+		found = found or { err = failed }
+		local repos, sessions = found.repos or {}, found.sessions or {}
+		local is_repo = {}
 		local items = {}
 		for _, repo in ipairs(repos) do
+			is_repo[repo] = true
 			items[#items + 1] = {
 				id = repo,
 				title = basename(repo),
-				subtitle = tilde(repo),
+				subtitle = host_tilde(repo, found.home),
 				icon = "folder",
 				detail = sessions[basename(repo)] and "open" or nil,
 			}
 		end
 		items[#items + 1] = {
+			id = DIRECTORY_ROW,
+			title = "Go to Directory…",
+			subtitle = "open any folder as a session",
+			icon = "folder",
+		}
+		if #other_hosts(env) > 0 then
+			items[#items + 1] = { id = HOST_ROW, title = "Other host…", subtitle = "now: " .. host.name, icon = "server" }
+		end
+		items[#items + 1] = {
 			id = RESCAN_ROW,
 			title = "Rescan…",
-			subtitle = "search again now · last searched " .. ago(at),
+			subtitle = found.err and ("error: " .. found.err) or ("search again now · last searched " .. ago(found.at)),
 			icon = "clock",
 		}
-		items[#items + 1] = {
-			id = SETTINGS_ROW,
-			title = "Search settings…",
-			subtitle = (broken and "repositories.json is broken, using defaults · " or "")
-				.. (err and ("error: " .. err) or ("roots: " .. table.concat(settings.roots, ", "))),
-			icon = "gear",
-		}
+		-- 설정은 이 맥의 파일이고 편집기는 지금 세션에 뜬다. 둘 다 이 맥일 때만 보인다
+		if not host.remote and not env.current then
+			items[#items + 1] = {
+				id = SETTINGS_ROW,
+				title = "Search settings…",
+				subtitle = (found.broken and "repositories.json is broken, using defaults · " or "")
+					.. "roots: "
+					.. table.concat(found.roots or {}, ", "),
+				icon = "gear",
+			}
+		end
 		local picked, reason = rex.ui.pick({
-			title = "Go to Repository",
+			title = "Go to Repository · " .. host.name,
 			placeholder = "repository, or an absolute path to open",
 			value = typed,
 			items = items,
 			allow_other = true,
 		})
+		typed = nil
+		local path
 		if not picked then
 			return { cancelled = reason }
-		end
-		if picked == RESCAN_ROW then
-			rescan, typed = true, nil
+		elseif picked == RESCAN_ROW then
+			rescan = true
+		elseif picked == HOST_ROW then
+			host = pick_host(env, host)
 		elseif picked == SETTINGS_ROW then
 			if repository_settings(ctx) == "edit" then
 				return { edit = SETTINGS_FILE }
 			end
-			typed = nil
-		elseif type(picked) == "table" then
-			local text = picked.text:gsub("^%s+", ""):gsub("%s+$", "")
+		elseif picked == DIRECTORY_ROW then
+			path = pick_directory(host, found.home)
+		else
 			-- 열 수 없으면 알리고, 안내를 닫으면(enter·Esc 모두) 친 글자 그대로 목록으로 돌아간다
-			typed = text
+			local text = type(picked) == "table" and trim(picked.text) or picked
 			if not text:match("^[/~]") then
 				notify("Go to Repository", "no match for '" .. text .. "' · choose Rescan… if it is new, or type an absolute path (/… or ~/…)")
+				typed = text
 			else
-				path = real_dir(text)
-				if not path then
-					notify("Go to Repository", text .. " is not a directory (directories are not created)")
+				local here, e = host.dirs(text)
+				path = here and here.path
+				if is_repo[picked] and path then
+					return show(picked, basename(picked))
+				elseif path then
+					-- 친 경로
+				elseif here and is_repo[picked] then
+					-- 캐시에는 있지만 그사이 지워졌거나 옮겨졌다
+					notify("Go to Repository", host_tilde(picked, found.home) .. " no longer exists · searching again")
+					rescan = true
+				else
+					notify("Go to Repository", e or (text .. " is not a directory (directories are not created)"))
+					typed = type(picked) == "table" and text or nil
 				end
 			end
-		elseif real_dir(picked) then
-			path = picked
-		else
-			-- 캐시에는 있지만 그사이 지워졌거나 옮겨졌다
-			notify("Go to Repository", tilde(picked) .. " no longer exists · searching again")
-			rescan, typed = true, nil
+		end
+		if path then
+			local label = is_repo[path] and basename(path) or directory_label(path, sessions)
+			if label then
+				return show(path, label)
+			end
 		end
 	end
-	path = expand(path):gsub("/+$", "")
-
-	local name = basename(path)
-	local sid = sessions_by_label()[name]
-	if not sid then
-		local r, e = rex.call("session.create", {
-			label = name,
-			initial_windows = { { window_label = name, layout = shell_layout(path) } },
-		})
-		if not r then
-			return notify("session.create", tostring(e))
-		end
-		sid = r.session_id
-	end
-	rex.client.queue("session.select", { session_id = sid })
-	return { session_id = sid, path = path }
 end
 
 return function(prefix)
@@ -1039,9 +1522,9 @@ return function(prefix)
 	-- 저장소·워크트리 피커. args 를 주면 묻지 않는다 (rex do worktree_tab branch=… dir=…)
 	rex.action({
 		name = "worktree_tab",
-		title = "Worktree → Tab…",
+		title = "Go to Worktree…",
 		description = "브랜치를 골라 그 워크트리를 지금 세션의 탭으로 연다 (없으면 wtr add 로 만든다)",
-		keywords = "worktree branch git tab open new",
+		keywords = "go to worktree branch git tab open new",
 		args = { branch = "string?", dir = "string?" },
 		run = function(ctx, args)
 			return pick_worktree(ctx, args or {})
@@ -1061,11 +1544,21 @@ return function(prefix)
 	rex.action({
 		name = "go_to_repository",
 		title = "Go to Repository…",
-		description = "git 저장소(또는 친 절대 경로의 디렉토리)를 골라 그 이름의 세션으로 간다 (없으면 만든다)",
-		keywords = "go to repository repo git project session open switch",
+		description = "호스트의 git 저장소나 디렉토리를 골라 그 이름의 세션으로 간다 (없으면 만든다)",
+		keywords = "go to repository repo git project session open switch directory folder host",
 		args = { path = "string?" },
 		run = function(ctx, args)
 			return go_to_repository(ctx, args or {})
+		end,
+	})
+	rex.action({
+		name = "repository_host",
+		title = "Repository Host (internal)",
+		description = "다른 호스트의 Go to Repository 가 이 머신의 저장소·디렉토리·세션을 묻는 통로. 직접 고를 일은 없다",
+		category = "Internal",
+		args = { op = "string", path = "string?", label = "string?", rescan = "boolean?" },
+		run = function(_, args)
+			return repository_host(args)
 		end,
 	})
 	rex.action({
