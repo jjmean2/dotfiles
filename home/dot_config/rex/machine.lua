@@ -10,8 +10,12 @@
 -- 켜짐 여부는 따로 적어 두지 않고, 이 서버에 묶인 caffeinate 가 있는지로 안다. 끄는 것도 그것뿐이라
 --   tmux 의 prefix A · 터미널 · Claude Code 가 띄운 것은 건드리지 않는다 (그것들은 decaffeinate 로 끈다).
 -- Rex 에는 tmux 상태바의 커피잔처럼 늘 보이는 자리가 없어 메뉴가 그 대신이다.
--- 붙잡는 것은 이 Lua 가 도는 머신이다 (launch.lua 의 "호스트" 에서 말하는 "실행"): Mac 앱은 다른 호스트의 세션을
---   보고 있어도 자기 Mac, iOS 앱은 자체 서버가 없어 보고 있는 세션의 서버.
+--
+-- 붙잡는 것은 보고 있는 세션의 머신이다: 멈추면 안 되는 작업은 거기서 돈다 (ssh 로 붙은 tmux 의 prefix A 와 같다).
+--   Mac 앱은 다른 호스트의 세션을 보고 있어도 액션을 자기 Mac 의 서버에서 돌린다. 그때는 ctx.server 에 그 호스트의 이름이
+--   오므로, 그쪽 설정의 caffeinate_host 액션을 불러 시킨다. 그 호스트에도 이 dotfiles 가 적용돼 있어야 한다.
+--   iOS 앱은 자체 서버가 없어 액션이 처음부터 세션의 서버에서 돈다 (ctx.server 가 없다).
+--   메뉴와 알림은 어느 쪽이든 액션을 시작한 서버가 낸다.
 
 local CAFFEINATE = "/usr/bin/caffeinate"
 local DECAFFEINATE = os.getenv("HOME") .. "/.jongwan/bin/decaffeinate"
@@ -60,8 +64,8 @@ local function turn_off()
 end
 
 -- 알림은 기다리지 않는다
-local function announce(text)
-	local script = string.format("display notification %q with title %q", text, "Caffeinate")
+local function announce(title, text)
+	local script = string.format("display notification %q with title %q", text, title)
 	rex.exec.start({ "/usr/bin/osascript", "-e", script }, { detach = true, stdout = false, stderr = false })
 end
 
@@ -95,31 +99,88 @@ local function details(mine)
 	return age, #names > 0 and table.concat(names, ", ") or nil
 end
 
-local function menu()
+-- 이 머신에서 할 일. op: status · on · off · toggle. 한 뒤의 상태를 돌려주고, 자세한 것(age, others)은 status 만 준다.
+local function caffeinate_here(op)
+	if not available() then
+		return nil, "caffeinate is not available on this host (macOS only)"
+	end
 	local mine = running()
 	local on = #mine > 0
-	local age, others = details(mine)
-	local items = {
-		on and { id = "off", title = "Turn off", subtitle = "Let this Mac sleep again" }
-			or { id = "on", title = "Turn on", subtitle = "Keep this Mac awake until you turn it off or the Rex server exits" },
-	}
-	if others then
-		-- 보여 주기만 하는 행: 고르면 그냥 닫힌다
-		items[2] = { id = "others", title = "Also running: " .. others, subtitle = "Not started here · stop with decaffeinate" }
+	if op == "status" then
+		local age, others = details(mine)
+		return { on = on, age = age, others = others }
+	elseif op == "toggle" then
+		op = on and "off" or "on"
 	end
-	local picked, reason = rex.ui.pick({
-		title = "Caffeinate: " .. (on and ("on" .. (age and " for " .. age or "")) or "off"),
-		items = items,
-	})
-	-- 메뉴가 떠 있는 동안 prefix A 로 바뀌었어도 고른 쪽이 되도록 토글하지 않고 켜기·끄기를 따로 부른다
-	if picked == "on" then
+	if op == "on" then
 		turn_on()
-		announce("On")
-	elseif picked == "off" then
+	elseif op == "off" then
 		turn_off()
-		announce("Off")
-	elseif not picked then
+	else
+		return nil, "unknown op " .. tostring(op)
+	end
+	return { on = op == "on" }
+end
+
+-- 보고 있는 세션의 머신에 시킨다. 다른 호스트면 그쪽 caffeinate_host 를 부른다.
+local function ask(ctx, op)
+	if not ctx.server then
+		return caffeinate_here(op)
+	end
+	local r, e = rex.server(ctx.server).call("client.action", { action = "caffeinate_host", args = { op = op } })
+	if not r then
+		e = tostring(e)
+		if e:find("defines no action", 1, true) then
+			e = "update the dotfiles on " .. ctx.server .. " first"
+		end
+		return nil, e
+	elseif type(r.result) ~= "table" then
+		return nil, "unexpected answer from " .. ctx.server
+	end
+	return r.result
+end
+
+local function heading(ctx)
+	return "Caffeinate" .. (ctx.server and " on " .. ctx.server or "")
+end
+
+-- 실패는 놓치지 않게 알림 대신 항목 하나짜리 팔레트로 보인다 (launch.lua 의 notify 와 같은 모양)
+local function fail(ctx, err)
+	rex.log("warn", heading(ctx) .. ": " .. tostring(err))
+	rex.ui.pick({ title = heading(ctx), items = { { id = "ok", title = tostring(err) } } })
+	return nil, err
+end
+
+local function change(ctx, op)
+	local state, err = ask(ctx, op)
+	if not state then
+		return fail(ctx, err)
+	end
+	announce(heading(ctx), state.on and "On" or "Off")
+	return state
+end
+
+local function menu(ctx)
+	local state, err = ask(ctx, "status")
+	if not state then
+		return fail(ctx, err)
+	end
+	local host = ctx.server or "this Mac"
+	local items = {
+		state.on and { id = "off", title = "Turn off", subtitle = "Let " .. host .. " sleep again" }
+			or { id = "on", title = "Turn on", subtitle = "Keep " .. host .. " awake until you turn it off or its Rex server exits" },
+	}
+	if state.others then
+		-- 보여 주기만 하는 행: 고르면 그냥 닫힌다
+		items[2] = { id = "others", title = "Also running: " .. state.others, subtitle = "Not started here · stop with decaffeinate" }
+	end
+	local status = state.on and ("on" .. (state.age and " for " .. state.age or "")) or "off"
+	local picked, reason = rex.ui.pick({ title = heading(ctx) .. ": " .. status, items = items })
+	if not picked then
 		return { cancelled = reason }
+	elseif picked ~= "others" then
+		-- 메뉴가 떠 있는 동안 prefix A 로 바뀌었어도 고른 쪽이 되도록 toggle 이 아니라 on · off 를 시킨다
+		return change(ctx, picked)
 	end
 end
 
@@ -127,32 +188,27 @@ return function(prefix)
 	rex.action({
 		name = "toggle_caffeinate",
 		title = "Toggle Caffeinate",
-		description = "Mac 이 잠들지 않게 붙잡는 caffeinate 를 켜고 끈다",
+		description = "보고 있는 세션의 Mac 이 잠들지 않게 붙잡는 caffeinate 를 켜고 끈다",
 		keywords = "caffeinate awake sleep keep",
-		run = function()
-			if not available() then
-				return nil, "caffeinate is not available on this machine"
-			end
-			local was_on = #running() > 0
-			if was_on then
-				turn_off()
-			else
-				turn_on()
-			end
-			announce(was_on and "Off" or "On")
-			return { on = not was_on }
+		run = function(ctx)
+			return change(ctx, "toggle")
 		end,
 	})
 	rex.action({
 		name = "caffeinate",
 		title = "Caffeinate…",
-		description = "caffeinate 가 켜져 있는지 보고 켜고 끈다",
+		description = "보고 있는 세션의 Mac 에서 caffeinate 가 켜져 있는지 보고 켜고 끈다",
 		keywords = "caffeinate awake sleep keep status",
-		run = function()
-			if not available() then
-				return nil, "caffeinate is not available on this machine"
-			end
-			return menu()
+		run = menu,
+	})
+	rex.action({
+		name = "caffeinate_host",
+		title = "Caffeinate Host (internal)",
+		description = "다른 호스트의 Caffeinate 가 이 머신의 일을 시키는 통로. 직접 고를 일은 없다",
+		category = "Internal",
+		args = { op = "string" },
+		run = function(_, args)
+			return caffeinate_here(args.op)
 		end,
 	})
 
