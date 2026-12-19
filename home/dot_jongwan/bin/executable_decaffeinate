@@ -248,6 +248,8 @@ find_caffeinates() {
   for j in "${!N_PID[@]}"; do
     [ "${N_NAME[$j]}" = caffeinate ] || continue
     p_index "${N_PID[$j]}" || continue   # 두 ps 사이에 끝났다
+    # 끝났지만 부모가 거두지 않은 좀비. 잠자기는 이미 풀렸다 (`caffeinate 명령` 의 caffeinate 만 끄면 명령이 끝날 때까지 이렇게 남는다)
+    [ "${P_ARGS[$PI]}" != '<defunct>' ] || continue
     describe "$PI"
   done
 }

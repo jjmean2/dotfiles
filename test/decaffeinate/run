@@ -193,6 +193,9 @@ if has "5 caffeinate: shell 2, claude 1, orphan 1, node 1" && has "other process
 else no "터미널의 목록 요약" "$OUT"; fi
 run_tty -l --by shell
 if has "2 of 5 caffeinate match: shell 2"; then ok "조건이 있으면 몇 개 중 몇 개"; else no "조건 있는 요약" "$OUT"; fi
+# 좀비: macOS 의 ps 는 이름은 그대로, 명령줄은 <defunct> 로 낸다
+fresh; spawn; printf '%s\n' "$SP|300|??|1:00|caffeinate|<defunct>" >> "$FAKE_TABLE"; run -l
+if [ "$RC" = 0 ] && ! has "$SP" && has "$A"; then ok "끝난 caffeinate(좀비)는 세지 않는다"; else no "좀비" "$OUT"; fi
 stopall; : > "$FAKE_TABLE"
 run
 if [ "$RC" = 1 ] && has "no caffeinate is running"; then ok "하나도 없으면 1"; else no "하나도 없음 (rc=$RC)" "$OUT"; fi
