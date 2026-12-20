@@ -1,10 +1,11 @@
 #!/bin/bash
 # test/run — bin/agent-state 의 훅 번역을 가짜 입력으로 확인한다. 실제 claude·agent 는 부르지 않는다.
 #
-#   test/run [claude|cursor]…     인자가 없으면 전부
+#   test/run [claude|cursor|notify]…     인자가 없으면 전부
 #
 # 스크립트는 env -i 와 /bin/sh 로 돌린다. tmux 밖(TMUX_PANE 없음)이라 레코드 파일만 본다. 터미널로 나가는 것(진행 표시·알림)은
 # 끈다: TERM_PROGRAM=ghostty 면 tmux 밖에서 진행 표시를 내지 않고, 알림은 AGENT_STATE_NOTIFY_ON=off.
+# notify 절만 알림을 켠다: 레코드의 tty 를 파일로 적어 두어 나간 글자를 그 파일에서 본다 (tmux 패널로 나가는 것은 test/agent-state/run).
 # Cursor 입력은 2026.11.22 판에서 기록한 것을 줄인 것이다(필드 순서 그대로). 실패한 항목이 있으면 종료 코드 1.
 AS=$(cd "$(dirname "$0")/../bin" && pwd)/agent-state
 T=$(mktemp -d "${TMPDIR:-/tmp}/agent-state-test.XXXXXX"); T=$(cd "$T" && pwd -P)
@@ -54,6 +55,8 @@ t_claude() {
   is "claude: PostToolUse → running" "claude-$s" '"state":"running"'
   hook PermissionRequest "{$c,\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"AskUserQuestion\"}"
   is "claude: AskUserQuestion → waiting question" "claude-$s" '"state":"waiting","reason":"question"'
+  hook PermissionRequest "{$c,\"hook_event_name\":\"PermissionRequest\",\"tool_name\":\"ExitPlanMode\"}"
+  is "claude: ExitPlanMode → waiting plan" "claude-$s" '"state":"waiting","reason":"plan"'
   hook Stop "{$c,\"hook_event_name\":\"Stop\"}"
   is "claude: Stop → done" "claude-$s" '"state":"done"'
   hook StopFailure "{$c,\"hook_event_name\":\"StopFailure\",\"error\":\"rate_limit\"}"
@@ -136,10 +139,56 @@ t_cursor() {
   is "cursor: 셸 없이 띄우면 주인 = 부모" "cursor-$s" '"state":"idle"' "\"pid\":$parent,"
 }
 
-[ $# -gt 0 ] || set -- claude cursor
+# 알림. 훅은 쓸 때마다 tty 를 새로 열므로, tty 자리에 둔 파일에는 마지막에 쓴 것 하나만 남는다
+t_notify() {
+  D=$T/notify; mkdir -p "$D"
+  local s c tty=$D/tty e=$'\033' b=$'\007'
+  # seed <대화 ID> [agent] : tty 가 파일인 idle 레코드에서 시작한다
+  seed() {
+    s=$1; c='"session_id":"'$s'","cwd":"/work/proj"'
+    printf '{"v":1,"state":"idle","reason":"","agent":"%s","session":"%s","pid":%s,"tmux_pane":"","tty":"%s","cwd":"/work/proj","since":1,"transcript":""}\n' \
+      "${2:-claude}" "$s" "$$" "$tty" >"$D/${2:-claude}-$s.json"
+  }
+  # sent <이름> <바라는 글자> <이벤트> <입력의 나머지> [VAR=값…]
+  sent() {
+    local n=$1 want=$2 ev=$3 in=$4 got; shift 4
+    : >"$tty"; hook "$ev" "{$c$in}" AGENT_STATE_NOTIFY_ON=all "$@"; got=$(cat "$tty")
+    if [ "$got" = "$want" ]; then ok "$n"; else no "$n" "want: $(printf '%q' "$want")
+got:  $(printf '%q' "$got")"; fi
+  }
+  seed n1
+  sent "notify: 일을 시작할 때는 알리지 않는다" "" UserPromptSubmit ''
+  sent "notify: 권한 요청은 도구 이름과 함께" "$e]9;Claude · proj: Needs permission: Bash$b" PermissionRequest ',"tool_name":"Bash"'
+  sent "notify: 상태가 그대로면 다시 알리지 않는다" "" Notification ',"notification_type":"permission_prompt"'
+  sent "notify: 질문" "$e]9;Claude · proj: Has a question$b" PermissionRequest ',"tool_name":"AskUserQuestion"'
+  sent "notify: 계획 승인" "$e]9;Claude · proj: Plan ready for review$b" PermissionRequest ',"tool_name":"ExitPlanMode"'
+  sent "notify: 끝남" "$e]9;Claude · proj: Finished$b" Stop ''
+  sent "notify: 오류는 이유와 함께" "$e]9;Claude · proj: Stopped: rate_limit$b" StopFailure ',"error":"rate_limit"'
+  seed n2
+  sent "notify: osc777 은 제목을 따로 준다" "$e]777;notify;Claude · proj;Finished$b" Stop '' AGENT_STATE_NOTIFY_VIA=osc777
+  seed n3
+  sent "notify: bell" "$b" Stop '' AGENT_STATE_NOTIFY_VIA=bell
+  seed n4
+  sent "notify: attention 이면 끝난 것은 알리지 않는다" "" Stop '' AGENT_STATE_NOTIFY_ON=attention
+  sent "notify: attention 이어도 오류는 알린다" "$e]9;Claude · proj: Stopped: x$b" StopFailure ',"error":"x"' AGENT_STATE_NOTIFY_ON=attention
+  seed n5
+  sent "notify: off 면 알리지 않는다" "" Stop '' AGENT_STATE_NOTIFY_ON=off
+  seed n6
+  sent "notify: 플러그인 설정이 환경 변수를 이긴다" "" Stop '' CLAUDE_PLUGIN_OPTION_NOTIFY_ON=off
+  # 터미널을 모르는 백그라운드 세션(TERM_PROGRAM 없음): 맨 것과 tmux 패스스루로 감싼 것을 둘 다 낸다
+  seed n7
+  sent "notify: 터미널을 모르면 맨 것과 감싼 것을 둘 다" \
+    "$e]9;Claude · proj: Finished$b${e}Ptmux;$e$e]9;Claude · proj: Finished$b$e\\" Stop '' TERM_PROGRAM=
+  # Cursor 는 끝나면 스스로 알리므로 오류만 알린다
+  seed n8 cursor; c='"conversation_id":"n8","cursor_version":"2026.11.22-e9042b2"'
+  sent "notify: cursor 가 끝난 것은 알리지 않는다 (스스로 알린다)" "" Stop ',"status":"completed"' CURSOR_PROJECT_DIR=/work/proj
+  sent "notify: cursor 의 오류는 알린다" "$e]9;Cursor · proj: Stopped$b" Stop ',"status":"error"' CURSOR_PROJECT_DIR=/work/proj
+}
+
+[ $# -gt 0 ] || set -- claude cursor notify
 for t in "$@"; do
   case $t in
-    claude|cursor) "t_$t" ;;
+    claude|cursor|notify) "t_$t" ;;
     *) echo "test/run: unknown section '$t'" >&2; exit 2 ;;
   esac
 done

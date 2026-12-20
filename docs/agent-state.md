@@ -411,8 +411,8 @@ Cursor CLI 는 위처럼 Claude 플러그인을 가져오므로 따로 붙일 �
 
 - 이벤트 순서: 기록만 하는 훅 플러그인을 `claude --plugin-dir` 로 올려 격리 tmux 서버(`tmux -L <이름> -f /dev/null`)의 패널에서
   진짜 Claude 를 띄우고 `send-keys` 로 조작했다. 중단 키는 사용자 설정이 Option+q 라 `M-q`, vim 입력 모드에서는 Esc 가 모드 전환에 먹힌다.
-- 번역: `claude-plugins/agent-state/test/run` 이 가짜 훅 입력(Claude, 그리고 Cursor 에서 기록한 입력)을 넣고 레코드를 확인한다.
-- tmux 쪽: `test/agent-state/run` 이 격리 서버에서 훅이 쓴 패널 옵션, `gc` 의 대화 ID 맞추기, resurrect 의 `agent` 줄, 어댑터의
+- 번역: `claude-plugins/agent-state/test/run` 이 가짜 훅 입력(Claude, 그리고 Cursor 에서 기록한 입력)을 넣고 레코드와 알림을 확인한다.
+- tmux 쪽: `test/agent-state/run` 이 격리 서버에서 훅이 쓴 패널 옵션, 패널로 나가는 알림, `gc` 의 대화 ID 맞추기, resurrect 의 `agent` 줄, 어댑터의
   `status` · 진입 스크립트를 확인한다 (`AS_TEST_SH=/bin/dash` 로 다른 셸에서도).
 - Cursor: 기록용 훅을 임시 작업 폴더의 `.cursor/hooks.json`·`.claude/settings.json` 에 걸고, 고친 플러그인은 `agent --plugin-dir <경로>` 로 올린다.
   `AGENT_STATE_DIR` 를 임시 디렉터리로 주면 실제 레코드와 섞이지 않는다. 터미널로 나간 이스케이프는 `tmux pipe-pane` 으로 받아 본다.
