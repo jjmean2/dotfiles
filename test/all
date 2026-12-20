@@ -1,0 +1,28 @@
+#!/bin/bash
+# test/all — 저장소의 테스트를 차례로 모두 돌리고 한 줄씩 요약한다. 플러그인의 것(claude-plugins/*/test)도 함께 돌린다.
+#
+#   test/all                모두
+#   test/all wtr tmux       경로에 그 글자가 든 것만
+#
+# 실패한 테스트는 실패한 항목을 보여 주고 전체 출력의 자리를 알린다. 건너뛴 검사도 보여 준다 (통과한 것이 아니다).
+# 한꺼번에 돌리지 않는다: 시간을 재는 검사(test/tmux-dev/run 의 탐색 캐시)가 있다. 하나라도 실패하면 종료 코드 1.
+cd "$(dirname "$0")/.." || exit 2
+list=()
+for t in test/*/* claude-plugins/*/test/*; do
+  [ -f "$t" ] && [ -x "$t" ] || continue
+  [ $# -gt 0 ] || { list+=("$t"); continue; }
+  for w in "$@"; do case $t in *"$w"*) list+=("$t"); break ;; esac; done
+done
+[ ${#list[@]} -gt 0 ] || { echo "test/all: 맞는 테스트가 없다: $*" >&2; exit 2; }
+L=$(mktemp -d "${TMPDIR:-/tmp}/test-all.XXXXXX") || exit 2
+bad=0
+for t in "${list[@]}"; do
+  log=$L/${t//\//_}.log; s=$SECONDS
+  if "$t" >"$log" 2>&1 </dev/null; then r=ok; else r="FAIL($?)"; bad=$((bad + 1)); fi
+  printf '%-8s %4ds  %-38s %s\n' "$r" $((SECONDS - s)) "$t" "$(grep -E 'passed|pass=|[0-9] ok,' "$log" | tail -1)"
+  grep -E '^ *skip' "$log" | sed 's/^ */           /'
+  [ "$r" = ok ] || { grep -E -A 4 '^ *FAIL' "$log" | grep -vE '^ *ok |^--$' | head -60 | sed 's/^/           /'; printf '           전체 출력: %s\n' "$log"; }
+done
+echo
+if [ "$bad" = 0 ]; then /bin/rm -rf "$L"; echo "${#list[@]}개 모두 통과"; exit 0; fi
+echo "${#list[@]}개 가운데 ${bad}개 실패"; exit 1
