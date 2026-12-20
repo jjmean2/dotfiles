@@ -1,0 +1,31 @@
+#!/bin/bash
+# test/lint — 셸 스크립트의 문법(bash -n, zsh -n)과 shellcheck 의 error, GitHub 워크플로(actionlint)를 본다.
+#
+# bash 는 /bin/bash 로 본다: macOS 에서는 3.2 라서 새 bash 에만 있는 문법을 잡는다.
+# shellcheck 의 warning 은 보지 않는다 (지금 있는 것이 많고 대부분 뜻한 것이다).
+# 템플릿(*.tmpl)은 그대로는 셸이 아니고, shell/iterm2/ 는 iTerm2 가 준 파일이라 뺀다.
+cd "$(dirname "$0")/.." || exit 2
+for c in shellcheck actionlint zsh; do
+  command -v "$c" >/dev/null || { echo "test/lint: $c 가 없다" >&2; exit 2; }
+done
+sh=(); zsh=(); bad=0
+while IFS= read -r f; do
+  [ -f "$f" ] && [ ! -L "$f" ] || continue
+  case $f in *.tmpl | *.md | home/dot_config/shell/iterm2/*) continue ;; esac
+  first=; IFS= read -r first 2>/dev/null <"$f"
+  case $first in
+    '#!'*zsh*) zsh+=("$f") ;;
+    '#!'*bash* | '#!/bin/sh'* | '#!/usr/bin/env sh'*) sh+=("$f") ;;
+    *) case $f in *.zsh) zsh+=("$f") ;; *.sh | *.bash) sh+=("$f") ;; esac ;;
+  esac
+done < <(git ls-files)
+[ ${#sh[@]} -gt 0 ] && [ ${#zsh[@]} -gt 0 ] || { echo "test/lint: 볼 파일을 찾지 못했다" >&2; exit 2; }
+
+for f in "${sh[@]}"; do /bin/bash -n "$f" || bad=1; done
+for f in "${zsh[@]}"; do zsh -n "$f" || bad=1; done
+# 셔뱅도 지시문도 없는 조각(SC2148)은 어느 셸인지 몰라서 나는 것이라 뺀다
+shellcheck -S error -e SC2148 "${sh[@]}" || bad=1
+actionlint || bad=1
+
+[ "$bad" = 0 ] || { echo "test/lint: 실패"; exit 1; }
+echo "sh·bash ${#sh[@]}개, zsh ${#zsh[@]}개, 워크플로 통과"
