@@ -375,10 +375,17 @@ local function record_repo(host, path)
 	if not f then
 		return rex.log("warn", HISTORY_FILE .. ": " .. tostring(err))
 	end
-	f:write(table.concat(lines, "\n"), "\n")
-	f:close()
-	local ok, e = os.rename(tmp, HISTORY_FILE)
+	-- 다 썼을 때만 바꾼다: 디스크가 차면 write·close 는 예외 없이 nil 을 돌려주고 tmp 는 잘려 있다
+	local ok, e = f:write(table.concat(lines, "\n"), "\n")
+	local closed, close_err = f:close()
+	if ok and not closed then
+		ok, e = closed, close_err
+	end
+	if ok then
+		ok, e = os.rename(tmp, HISTORY_FILE)
+	end
 	if not ok then
+		os.remove(tmp)
 		rex.log("warn", HISTORY_FILE .. ": " .. tostring(e))
 	end
 end
