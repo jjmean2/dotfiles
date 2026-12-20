@@ -362,7 +362,8 @@ local function record_repo(host, path)
 		if #lines == HISTORY_MAX then
 			break
 		end
-		if line:match("^%d+\t(.+)$") ~= key then
+		local old = line:match("^%d+\t(.+)$") -- 깨진 줄은 nil: 옮겨 적지 않는다
+		if old and old ~= key then
 			lines[#lines + 1] = line
 		end
 	end
