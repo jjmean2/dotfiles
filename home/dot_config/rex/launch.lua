@@ -374,14 +374,24 @@ local HISTORY_DIR = HOME .. "/.local/state/rex"
 local HISTORY_FILE = HISTORY_DIR .. "/repository-history"
 local HISTORY_MAX = 200
 
+-- 기록의 줄들. 있는 파일을 읽지 못했으면 nil (로그를 남긴다). 파일이 없는 것은 빈 기록이다.
+-- f:lines() 는 읽기 오류를 예외로 던져 S 목록까지 막으므로 쓰지 않는다.
 local function history_lines()
-	local lines = {}
-	local f = io.open(HISTORY_FILE)
+	local f, err = io.open(HISTORY_FILE)
+	local text
 	if f then
-		for line in f:lines() do
-			lines[#lines + 1] = line
-		end
+		text, err = f:read("*a")
 		f:close()
+	elseif err:find("no such file", 1, true) then -- 오류 번호는 무엇이든 1 이라 글로 가른다 (Rex 1.0.1)
+		return {}
+	end
+	if not text then
+		rex.log("warn", HISTORY_FILE .. ": " .. tostring(err))
+		return nil
+	end
+	local lines = {}
+	for line in text:gmatch("[^\n]+") do
+		lines[#lines + 1] = line
 	end
 	return lines
 end
@@ -392,9 +402,13 @@ end
 
 -- 실패해도 순서에만 영향이 있으므로 로그만 남긴다
 local function record_repo(host, path)
+	local old_lines = history_lines()
+	if not old_lines then
+		return -- 읽지 못한 기록을 새 기록으로 덮지 않는다
+	end
 	local key = history_key(host, path)
 	local lines = { os.time() .. "\t" .. key }
-	for _, line in ipairs(history_lines()) do
+	for _, line in ipairs(old_lines) do
 		if #lines == HISTORY_MAX then
 			break
 		end
@@ -430,7 +444,7 @@ end
 -- S 목록의 순서: 열린 세션 → 최근 고른 것 → 나머지. 열린 것끼리도 최근 고른 순, 기록에 없으면 받은 순서(경로순).
 local function order_repos(host, repos, sessions)
 	local rank, index = {}, {}
-	for i, line in ipairs(history_lines()) do
+	for i, line in ipairs(history_lines() or {}) do
 		local key = line:match("^%d+\t(.+)$")
 		if key then
 			rank[key] = rank[key] or i
