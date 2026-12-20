@@ -1,16 +1,16 @@
 #!/bin/bash
 # test/run — jw 플러그인의 스크립트를 가짜 도구와 임시 저장소로 확인한다. 실제 claude·agent·gh 는 부르지 않는다.
 #
-#   test/run [handoff|modes|tmux|fetch]…     인자가 없으면 전부
+#   test/run [handoff|modes|tmux|fetch|reply]…     인자가 없으면 전부
 #
 # 스크립트는 env -i 와 /bin/bash (macOS 의 3.2) 로 돌린다. tmux 절은 격리된 서버(-L)를 띄우고, tmux 가 없으면 건너뛴다.
-# fetch 절은 jq 가 있어야 한다. 실패한 항목이 있으면 종료 코드 1.
+# fetch · reply 절은 jq 가 있어야 한다. 실패한 항목이 있으면 종료 코드 1.
 #
 # 워크트리는 wtr 가 찾고 만든다 (dotfiles 의 home/dot_jongwan/bin. 그 테스트는 test/wtr/run). 스크립트들은 wtr 를 이름으로
 # 부르므로, 가짜 도구와 따로 둔 디렉토리(<루트>/wbin)에 그것을 가리키는 래퍼를 두고 PATH 에 넣는다. 이 저장소 밖에서 돌릴 때는
 # WTR 로 wtr 의 경로를 준다.
 BIN=$(cd "$(dirname "$0")/../bin" && pwd)
-HO=$BIN/worktree-handoff; PF=$BIN/pr-review-fetch
+HO=$BIN/worktree-handoff; PF=$BIN/pr-review-fetch; PR_REPLY=$BIN/pr-review-reply
 WTR=${WTR:-$(cd "$BIN/../../.." && pwd)/home/dot_jongwan/bin/executable_wtr}
 [ -f "$WTR" ] || WTR=$(command -v wtr || true)
 [ -n "$WTR" ] && [ -f "$WTR" ] || { echo "wtr 를 찾지 못했다 (WTR=<경로> 로 준다)" >&2; exit 2; }
@@ -659,11 +659,87 @@ GH
   expect_rc "--range: 위치는 1 부터" 1
 }
 
-[ $# -gt 0 ] || set -- handoff modes tmux fetch
+# === pr-review-reply (가짜 gh) =================================================
+t_reply() {
+  local JQ R id=PRRT_kwDO-x_1=
+  JQ=$(command -v jq || true)
+  [ -n "$JQ" ] || { echo "skip reply (jq 없음)"; return 0; }
+  R=$T/pr; mkroot "$R" claude
+  cat >"$R/bin/gh" <<'GH'
+#!/bin/sh
+# 가짜 gh: 부른 차례를 calls 에, 답글 본문을 body 에 남긴다. STUB_FAIL=reply|resolve 면 그 호출이 실패한다
+L=${STUB_LOG_DIR:?}
+if [ "$1 $2" = "pr view" ]; then echo "view $3" >>"$L/calls"; echo "https://ghe.example/o/r/pull/7"; exit 0; fi
+[ "$1 $2" = "api graphql" ] || { echo "가짜 gh: 모르는 호출: $*" >&2; exit 1; }
+shift 2; host=-; id=-; kind=unknown
+while [ $# -gt 0 ]; do
+  case $1 in
+    --hostname) host=$2; shift ;;
+    -f) case $2 in
+          query=*addPullRequestReviewThreadReply*) kind=reply ;;
+          query=*resolveReviewThread*) kind=resolve ;;
+          id=*) id=${2#id=} ;;
+          body=*) printf '%s' "${2#body=}" >"$L/body" ;;
+        esac; shift ;;
+    *) echo "가짜 gh: 모르는 인자: $1" >&2; exit 1 ;;
+  esac; shift
+done
+echo "$kind $id $host" >>"$L/calls"
+[ "${STUB_FAIL:-}" != "$kind" ] || { echo "HTTP 403" >&2; exit 1; }
+case $kind in
+  reply) echo '{"data":{"addPullRequestReviewThreadReply":{"comment":{"url":"https://github.com/o/r/pull/7#r1"}}}}' ;;
+  resolve) echo '{"data":{"resolveReviewThread":{"thread":{"isResolved":true}}}}' ;;
+esac
+GH
+  chmod +x "$R/bin/gh"
+  # reply [VAR=값…] -- <인자…> → $out $rc, $calls (gh 를 부른 차례. 쓰기가 일어났는지는 이것으로 본다)
+  reply() {
+    local e=(); while [ "$1" != -- ]; do e+=("$1"); shift; done; shift
+    : >"$R/log/calls"; : >"$R/log/body"
+    run "$R" PATH="$R/bin:$(dirname "$JQ"):/usr/bin:/bin" ${e[@]+"${e[@]}"} -- "$PR_REPLY" "$@"
+    calls=$(tr '\n' ';' <"$R/log/calls")
+  }
+  local calls B=$R/body.md; printf '123\n' >"$R/num.md"; printf ' \n\t\n' >"$R/blank.md"
+  printf '%s\n' '고쳤습니다: `f()` "$HOME" \n' '' '@file 이 아니라 글자다' >"$B"
+
+  # refuse <이름> <있어야 할 글자> <인자…> : 멈추고, GitHub 에는 아무것도 부르지 않는다
+  refuse() {
+    local n=$1 want=$2; shift 2; reply -- "$@"
+    if [ "$rc" = 1 ] && has "$out" "$want" && [ -z "$calls" ]; then ok "거절: $n"; else no "거절: $n (rc=$rc, calls=$calls)" "$out"; fi
+  }
+  refuse "공백뿐인 본문" '본문이 비어 있습니다' --thread "$id" --body-file "$R/blank.md" --resolve
+  refuse "없는 본문 파일" '본문 파일이 없습니다' --thread "$id" --body-file "$R/none.md" --resolve
+  refuse "스레드 ID 가 아닌 것 (댓글 ID)" 'PRRT_' --thread PRRC_abc --resolve
+  refuse "스레드 ID 없음" 'PRRT_' --resolve
+  refuse "할 일 없음" '--body-file 이나 --resolve' --thread "$id"
+  refuse "값 없는 옵션" '--body-file 에 값이 없습니다' --thread "$id" --body-file
+
+  reply -- --thread "$id" --body-file "$B"
+  check "답글만: 답글 한 번, 해결 처리는 안 한다" test "$rc|$calls" = "0|reply $id -;"
+  check "본문을 글자 그대로 넘긴다" test "$(cat "$R/log/body")" = "$(cat "$B")"
+  expect "답글만: 출력" '"reply_url":"https://github.com/o/r/pull/7#r1","resolved":false}'
+  reply -- --thread "$id" --body-file "$R/num.md"
+  check "숫자뿐인 본문도 글자로 넘긴다" test "$rc|$(cat "$R/log/body")" = "0|123"
+  reply -- --thread "$id" --resolve
+  check "해결만" test "$rc|$calls" = "0|resolve $id -;"
+  expect "해결만: 출력" '"reply_url":null,"resolved":true}'
+  reply -- --resolve --body-file "$B" --thread "$id"
+  check "둘 다: 답글을 먼저 달고 해결한다" test "$rc|$calls" = "0|reply $id -;resolve $id -;"
+  reply STUB_FAIL=reply -- --thread "$id" --body-file "$B" --resolve
+  check "답글이 실패하면 해결하지 않는다" test "$rc|$calls" = "1|reply $id -;"
+  expect "답글이 실패하면 알린다" '답글을 달지 못했습니다'
+  reply STUB_FAIL=resolve -- --thread "$id" --body-file "$B" --resolve
+  expect_rc "해결이 실패하면 실패로 끝난다" 1
+  expect "해결이 실패해도 답글이 달린 것은 알린다" '답글은 달렸습니다: "https://github.com/o/r/pull/7#r1"'
+  reply -- --pr 7 --thread "$id" --resolve
+  check "--pr: 그 PR 의 호스트로 보낸다" test "$rc|$calls" = "0|view 7;resolve $id ghe.example;"
+}
+
+[ $# -gt 0 ] || set -- handoff modes tmux fetch reply
 for s in "$@"; do
   case $s in
-    handoff|modes|tmux|fetch) echo "== $s"; "t_$s" ;;
-    *) echo "모르는 절: $s (handoff | modes | tmux | fetch)" >&2; exit 2 ;;
+    handoff|modes|tmux|fetch|reply) echo "== $s"; "t_$s" ;;
+    *) echo "모르는 절: $s (handoff | modes | tmux | fetch | reply)" >&2; exit 2 ;;
   esac
 done
 echo

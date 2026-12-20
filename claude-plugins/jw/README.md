@@ -29,7 +29,7 @@
   세션을 띄우는 순서는 확인 → 첫 메시지 읽기 → 워크트리 확보 → 첫 메시지 완성 → 런처 쓰기 → 띄우기 → 안내다.
   확인은 아무것도 바꾸지 않고, 워크트리를 확보하기 전에 실패하면 남기는 것이 없다.
 - **`test/run`**: 가짜 `claude`·`agent`·`gh` 와 임시 저장소, 격리된 tmux 서버로 위 스크립트를 확인한다.
-  실제 도구는 부르지 않는다. 스크립트를 고치면 돌린다: `claude-plugins/jw/test/run` (일부만: `test/run worktree handoff modes`).
+  실제 도구는 부르지 않는다. 스크립트를 고치면 돌린다: `claude-plugins/jw/test/run` (일부만: `test/run handoff reply`).
 
 ## handoff
 
