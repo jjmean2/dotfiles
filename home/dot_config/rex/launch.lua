@@ -1591,6 +1591,10 @@ return function(prefix)
 			if not id then
 				return { cancelled = reason }
 			end
+			-- 앱은 피커를 닫으며 고른 지 약 0.2초 뒤에 포커스를 원래 블록으로 되돌린다 (Rex 1.0.1, 2026-12-20 실측).
+			-- 바로 띄우면 새 레이어가 포커스를 빼앗기므로 그 뒤에 띄운다: 0.1초는 실패, 0.2초는 경계, 0.3초는 통했다.
+			-- 띄운 뒤 다시 포커스하면 그 사이에 친 키가 원래 블록으로 간다. 설정의 action 에는 rex.sleep 이 없다.
+			rex.exec({ "sleep", "0.3" }, { timeout = 2 })
 			return open_tool(ctx, find_tool(id))
 		end,
 	})
