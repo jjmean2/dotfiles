@@ -6,7 +6,8 @@
 # ps · uname · pmset · tty · fzf 를 PATH 앞의 가짜로 바꾼다. 가짜 ps 는 `ps -A ...` 에 표 파일을 내고, 그 밖의 호출
 # (끄지 못했을 때 아직 있는지 보는 `ps -p`)은 진짜 ps 에 넘긴다. 표의 caffeinate 와 감싼 명령의 pid 는 이 스크립트가 띄운
 # 진짜 sleep 이라, kill 이 무엇을 껐는지는 진짜 프로세스로 본다. sleep 은 두 번 fork 해 띄운다: init 이 거둬야 끈 뒤 좀비로
-# 남지 않는다. 고르는 화면(-i, 터미널에서의 기본)은 script(1) 이 만든 가상 터미널 안에서 돌린다.
+# 남지 않는다. 고르는 화면(-i, 터미널에서의 기본)은 python3 로 만든 가상 터미널 안에서 돌린다. script(1) 은 쓰지 않는다: macOS 판에는
+# -c 가 없고, 파이프로 준 답보다 입력 끝(^D)을 먼저 넘겨 번호 메뉴가 빈 답을 받는다.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 D=$ROOT/home/dot_jongwan/bin/executable_decaffeinate
 MAN_EN=$ROOT/home/dot_jongwan/share/man/man1/decaffeinate.1
@@ -74,6 +75,34 @@ while IFS= read -r line; do
 done
 EOF
 chmod +x "$T/bin/"*
+# 가상 터미널: runpty.py <칠 글자> <명령> <인자…>. 명령의 출력을 그대로 내고 그 종료 코드로 끝난다. 20초 안에 안 끝나면 끄고 124
+cat > "$T/runpty.py" <<'EOF'
+import os, pty, select, signal, sys, time
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[2], sys.argv[2:])
+if sys.argv[1]:
+    os.write(fd, sys.argv[1].encode())
+end = time.time() + 20
+while True:
+    left = end - time.time()
+    if left <= 0:
+        os.kill(pid, signal.SIGKILL)
+        os.waitpid(pid, 0)
+        sys.exit(124)
+    if not select.select([fd], [], [], left)[0]:
+        continue
+    try:
+        data = os.read(fd, 65536)
+    except OSError:  # Linux 는 안쪽이 끝나면 EOF 대신 EIO
+        data = b""
+    if not data:
+        break
+    sys.stdout.buffer.write(data)
+    sys.stdout.buffer.flush()
+status = os.waitpid(pid, 0)[1]
+sys.exit(os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status))
+EOF
 export PATH="$T/bin:$PATH"
 
 spawn() {  # → SP: init 밑에 붙은 sleep 의 pid
@@ -121,12 +150,9 @@ stopall() {  # 지난 표의 sleep 을 정리한다
   SLEEPS=()
 }
 run() { OUT=$(bash "$D" "$@" 2>&1); RC=$?; }
-# 가상 터미널 안에서 돌린다 (stdin 은 그 터미널로 간다). 출력의 \r 은 지운다
+# 가상 터미널 안에서 돌린다. TYPE 에 준 글자를 그 터미널에 친다. 출력의 \r 은 지운다
 run_tty() {
-  local cmd a
-  cmd="bash $(printf '%q' "$D")"
-  for a in "$@"; do cmd="$cmd $(printf '%q' "$a")"; done
-  script -qec "$cmd" /dev/null > "$T/out" 2>&1; RC=$?
+  python3 "$T/runpty.py" "${TYPE:-}" bash "$D" "$@" > "$T/out" 2>&1 </dev/null; RC=$?
   OUT=$(tr -d '\r' < "$T/out")
 }
 # 제어 터미널 없이 돌린다 (터미널에서 이 테스트를 실행해도 /dev/tty 를 열 수 없게). macOS 에는 setsid(1) 이 없어 perl 로
@@ -282,14 +308,14 @@ FAKE_FZF_PICK="$B" run_tty -n -i --by shell
 expect_stopped "-i -n 은 고른 것을 보여 주기만" -- "$A" "$B" "$MK" "$C" "$DD" "$E"
 if has "would stop $B"; then ok "-i -n 출력"; else no "-i -n 출력" "$OUT"; fi
 
-OUT=$(printf '2\n' | DECAFFEINATE_PICKER=select script -qec "bash $(printf '%q' "$D") --by shell" /dev/null 2>&1 | tr -d '\r')
+TYPE=$'2\n' DECAFFEINATE_PICKER=select run_tty --by shell
 expect_stopped "fzf 가 없으면 번호 메뉴 (2 번)" "$B" -- "$A" "$MK" "$C" "$DD" "$E"
 if has "  1) $A" && has "  2) $B" && has "stop which?"; then ok "번호 메뉴의 모양"; else no "번호 메뉴" "$OUT"; fi
 
 stopall; fresh
-OUT=$(printf '1-2 4\n' | DECAFFEINATE_PICKER=select script -qec "bash $(printf '%q' "$D")" /dev/null 2>&1 | tr -d '\r')
+TYPE=$'1-2 4\n' DECAFFEINATE_PICKER=select run_tty
 expect_stopped "번호 메뉴: 범위와 여럿" "$A" "$B" "$DD" -- "$MK" "$C" "$E"
-OUT=$(printf '9\n' | DECAFFEINATE_PICKER=select script -qec "bash $(printf '%q' "$D")" /dev/null 2>&1 | tr -d '\r')
+TYPE=$'9\n' DECAFFEINATE_PICKER=select run_tty
 expect_stopped "번호 메뉴: 목록에 없는 번호는 아무것도 끄지 않는다" -- "$C" "$E"
 if has "not on the list: 9"; then ok "없는 번호를 알린다"; else no "없는 번호" "$OUT"; fi
 
@@ -320,8 +346,9 @@ if [ -z "$missing" ] && [ -n "$opts" ]; then ok "옵션이 사용법·man 페이
 else no "문서에 빠진 옵션" "$missing"; fi
 sections() { grep -cE '^\.SH ' "$1"; }
 if [ "$(sections "$MAN_EN")" = "$(sections "$MAN_KO")" ]; then ok "man 두 판의 절 수가 같다"; else no "man 절 수" "$(sections "$MAN_EN") vs $(sections "$MAN_KO")"; fi
-if command -v man >/dev/null 2>&1 && command -v groff >/dev/null 2>&1; then
-  w=$( { LANG=C man --warnings -l "$MAN_EN" >/dev/null; } 2>&1)
+if command -v groff >/dev/null 2>&1; then
+  # man --warnings 는 man-db 에만 있다 (macOS 의 man 은 모른다). groff 를 바로 불러 어디서나 같게 본다
+  w=$( { groff -k -ww -z -man -Tutf8 "$MAN_EN" >/dev/null; } 2>&1)
   if [ -z "$w" ]; then ok "man 영어판이 경고 없이 그려진다"; else no "man 영어판 경고" "$w"; fi
 fi
 
