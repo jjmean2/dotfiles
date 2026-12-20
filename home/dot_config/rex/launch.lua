@@ -225,6 +225,29 @@ local function strings(list)
 	return out
 end
 
+-- 파일 내용을 통째로 바꾼다. 옆의 임시 파일에 다 썼을 때만 바꾸므로 실패하면 예전 파일이 그대로 남는다.
+-- 디스크가 차면 write·close 는 예외 없이 nil 을 돌려준다: 둘 다 봐야 한다. true 또는 nil 과 이유.
+local function replace_file(path, text)
+	local tmp = path .. ".tmp"
+	local f, err = io.open(tmp, "w")
+	if not f then
+		return nil, err
+	end
+	local ok, e = f:write(text)
+	local closed, close_err = f:close()
+	if ok and not closed then
+		ok, e = closed, close_err
+	end
+	if ok then
+		ok, e = os.rename(tmp, path)
+	end
+	if not ok then
+		os.remove(tmp)
+		return nil, e
+	end
+	return true
+end
+
 -- 파일이 없거나 깨졌으면 기본값. 깨진 것은 로그에 남기고 덮어쓰지 않는다 (고칠 때까지 기본값으로 돈다).
 local function load_settings()
 	-- 기본값은 복사해서 준다: 설정 화면이 목록을 고쳐도 DEFAULT_SETTINGS 는 그대로
@@ -249,13 +272,7 @@ end
 local function save_settings(settings)
 	-- 빈 표는 JSON 객체 {} 가 된다(rex.json). exclude 가 비면 읽을 때 빈 목록으로 다루므로 그대로 둔다.
 	local text = assert(rex.json.encode({ roots = settings.roots, exclude = settings.exclude }, { indent = true }))
-	local f, err = io.open(SETTINGS_FILE, "w")
-	if not f then
-		return nil, err
-	end
-	f:write(text, "\n")
-	f:close()
-	return true
+	return replace_file(SETTINGS_FILE, text .. "\n")
 end
 
 -- 있는 디렉토리면 실제 경로(심볼릭 링크를 푼 것), 아니면 nil
@@ -417,27 +434,14 @@ local function record_repo(host, path)
 			lines[#lines + 1] = line
 		end
 	end
-	local tmp = HISTORY_FILE .. ".tmp"
-	local f, err = io.open(tmp, "w")
-	if not f then -- 처음 한 번: 디렉토리가 없다
+	local text = table.concat(lines, "\n") .. "\n"
+	local ok, err = replace_file(HISTORY_FILE, text)
+	if not ok then -- 처음 한 번: 디렉토리가 없다
 		rex.exec({ "/bin/mkdir", "-p", HISTORY_DIR }, { timeout = 5 })
-		f, err = io.open(tmp, "w")
-	end
-	if not f then
-		return rex.log("warn", HISTORY_FILE .. ": " .. tostring(err))
-	end
-	-- 다 썼을 때만 바꾼다: 디스크가 차면 write·close 는 예외 없이 nil 을 돌려주고 tmp 는 잘려 있다
-	local ok, e = f:write(table.concat(lines, "\n"), "\n")
-	local closed, close_err = f:close()
-	if ok and not closed then
-		ok, e = closed, close_err
-	end
-	if ok then
-		ok, e = os.rename(tmp, HISTORY_FILE)
+		ok, err = replace_file(HISTORY_FILE, text)
 	end
 	if not ok then
-		os.remove(tmp)
-		rex.log("warn", HISTORY_FILE .. ": " .. tostring(e))
+		rex.log("warn", HISTORY_FILE .. ": " .. tostring(err))
 	end
 end
 
