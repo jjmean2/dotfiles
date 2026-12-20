@@ -38,7 +38,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - run: brew install tmux fzf
+      - run: brew install tmux fzf fd
       - run: test/all
       - name: 실패한 실행의 전체 출력
         if: failure()
