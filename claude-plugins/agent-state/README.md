@@ -89,8 +89,8 @@ agent-state list --json     # 레코드 원문 (한 줄에 하나)
 
 ## 시험
 
-`test/run` 이 가짜 훅 입력(Claude·Cursor)으로 번역 결과를 확인한다. 실제 에이전트는 부르지 않는다.
-tmux 패널 옵션 쪽(훅이 쓰는 것, `gc`)은 저장소의 `test/agent-state/run` 이 격리한 tmux 서버에서 본다.
+`test/run` 이 가짜 훅 입력(Claude·Cursor)으로 번역 결과와 알림을 확인한다. 실제 에이전트는 부르지 않는다.
+tmux 패널 옵션 쪽(훅이 쓰는 것, `gc`)과 패널로 나가는 알림은 저장소의 `test/agent-state/run` 이 격리한 tmux 서버에서 본다.
 
 ## 한계
 
