@@ -82,7 +82,8 @@ man 페이지는 `home/dot_jongwan/share/man/man1/` → `~/.jongwan/share/man/ma
 같이 간다). `home/dot_jongwan/bin/symlink_impact-docs.tmpl` 이 그 파일로 심볼릭 링크만 건다.
 
 테스트는 `test/<이름>/run`, 플러그인의 것은 `claude-plugins/<이름>/test/run` 이다. `test/all` 이 모두 돌리고 요약한다 (일부만:
-`test/all wtr`). 자동으로 도는 곳은 없으므로 고친 뒤에 손으로 돌린다.
+`test/all wtr`). `test/lint` 는 셸 문법과 shellcheck 의 error 를 본다. PR 과 main 에서는 GitHub Actions 가 둘 다 macOS 에서 돌린다
+(`.github/workflows/ci.yml`). 화면과 키 동작은 보지 못하므로 손으로 확인한다.
 
 `git-shelf` 는 브랜치를 `refs/archive/<날짜>/<브랜치>` 에 보관하고 되살리는 명령이다 (`git shelf add | ls | restore | drop`.
 man 페이지와 `test/git-shelf/run` 이 있다). 다른 도구는 이것을 이름으로 부르고 `--porcelain` 출력만 읽는다.
