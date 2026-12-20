@@ -211,6 +211,10 @@ local function expand(path)
 	return (path:gsub("^~", HOME))
 end
 
+local function basename(path)
+	return path:match("([^/]+)/*$") or path
+end
+
 local function strings(list)
 	local out = {}
 	for _, v in ipairs(type(list) == "table" and list or {}) do
@@ -362,6 +366,87 @@ local function ago(at)
 	return math.floor(s / 86400) .. "d ago"
 end
 
+-- S 목록에서 고른 저장소의 기록. 한 줄에 "<epoch>\t<호스트>\t<경로>", 최근 것이 위. 이 머신의 저장소는 호스트가 "-".
+-- 같은 저장소는 한 줄만 두고 HISTORY_MAX 줄로 자르므로 고를수록 커지지 않는다. 지워도 된다: 최근 묶음만 빠진다.
+-- 피커를 띄운 머신에 남긴다: 다른 호스트의 저장소도 여기 적으므로 호스트끼리 주고받는 모양은 그대로다.
+-- Rex 의 세션 목록(prefix s)으로 옮겨 간 것은 남지 않는다. session.list 는 이름과 id 만 준다 (Rex 1.0.1).
+local HISTORY_DIR = HOME .. "/.local/state/rex"
+local HISTORY_FILE = HISTORY_DIR .. "/repository-history"
+local HISTORY_MAX = 200
+
+local function history_lines()
+	local lines = {}
+	local f = io.open(HISTORY_FILE)
+	if f then
+		for line in f:lines() do
+			lines[#lines + 1] = line
+		end
+		f:close()
+	end
+	return lines
+end
+
+local function history_key(host, path)
+	return (host.remote and host.name or "-") .. "\t" .. path
+end
+
+-- 실패해도 순서에만 영향이 있으므로 로그만 남긴다
+local function record_repo(host, path)
+	local key = history_key(host, path)
+	local lines = { os.time() .. "\t" .. key }
+	for _, line in ipairs(history_lines()) do
+		if #lines == HISTORY_MAX then
+			break
+		end
+		if line:match("^%d+\t(.+)$") ~= key then
+			lines[#lines + 1] = line
+		end
+	end
+	local tmp = HISTORY_FILE .. ".tmp"
+	local f, err = io.open(tmp, "w")
+	if not f then -- 처음 한 번: 디렉토리가 없다
+		rex.exec({ "/bin/mkdir", "-p", HISTORY_DIR }, { timeout = 5 })
+		f, err = io.open(tmp, "w")
+	end
+	if not f then
+		return rex.log("warn", HISTORY_FILE .. ": " .. tostring(err))
+	end
+	f:write(table.concat(lines, "\n"), "\n")
+	f:close()
+	local ok, e = os.rename(tmp, HISTORY_FILE)
+	if not ok then
+		rex.log("warn", HISTORY_FILE .. ": " .. tostring(e))
+	end
+end
+
+-- S 목록의 순서: 열린 세션 → 최근 고른 것 → 나머지. 열린 것끼리도 최근 고른 순, 기록에 없으면 받은 순서(경로순).
+local function order_repos(host, repos, sessions)
+	local rank, index = {}, {}
+	for i, line in ipairs(history_lines()) do
+		local key = line:match("^%d+\t(.+)$")
+		if key then
+			rank[key] = rank[key] or i
+		end
+	end
+	local out = {}
+	for i, repo in ipairs(repos) do
+		out[i], index[repo] = repo, i
+	end
+	table.sort(out, function(a, b)
+		local open_a, open_b = sessions[basename(a)] ~= nil, sessions[basename(b)] ~= nil
+		if open_a ~= open_b then
+			return open_a
+		end
+		local rank_a = rank[history_key(host, a)] or math.huge
+		local rank_b = rank[history_key(host, b)] or math.huge
+		if rank_a ~= rank_b then
+			return rank_a < rank_b
+		end
+		return index[a] < index[b]
+	end)
+	return out
+end
+
 -- call: 그 서버를 부르는 함수 (아래 "호스트")
 local function sessions_by_label(call)
 	local by_label = {}
@@ -469,7 +554,8 @@ local function ask_host(label, args)
 end
 
 -- Worktree → Tab: 지금 블록이 있는 저장소의 브랜치를 고르면 그 워크트리를 지금 세션의 탭으로 연다.
--- 목록은 `wtr ls -a`: 워크트리(메인 먼저, 최근 커밋 순) → 워크트리 없는 로컬 브랜치 → 원격에만 있는 브랜치.
+-- 목록은 지금 세션에 탭이 열린 워크트리 먼저, 나머지는 `wtr ls -a` 의 순서: 워크트리(메인 먼저, 최근 커밋 순) →
+-- 워크트리 없는 로컬 브랜치 → 원격에만 있는 브랜치. 열린 것끼리도 그 순서다.
 -- 목록에 없는 이름을 치면(allow_other) 한 번 묻고 새 브랜치를 만든다. 워크트리를 확보하는 일은 모두 `wtr add` 가 한다:
 -- 있으면 그 경로, 로컬 브랜치면 그대로, 원격에만 있으면 추적 브랜치, 처음 보는 이름이면 베이스에서 새로.
 -- 이미 열려 있으면 새로 열지 않고 그리로 간다: 지금 세션에서 패널의 foreground cwd 가 그 워크트리 안인 탭.
@@ -517,10 +603,6 @@ local function tilde(path)
 		return "~" .. path:sub(#HOME + 1)
 	end
 	return path
-end
-
-local function basename(path)
-	return path:match("([^/]+)/*$") or path
 end
 
 -- dir 이 root 와 같거나 그 아래인지
@@ -947,6 +1029,7 @@ local function pick_worktree(ctx, args)
 	local typed -- 만들지 않기로 한 이름: 목록으로 돌아올 때 입력칸에 되살린다
 	while not branch do
 		local items, seen = {}, {}
+		local rest = {} -- 탭이 없는 것. 열린 것 뒤에 붙인다
 		local linked = false
 		for _, w in ipairs(rows) do
 			linked = linked or w.kind == "linked"
@@ -954,7 +1037,8 @@ local function pick_worktree(ctx, args)
 			if not seen[id] then
 				seen[id] = true
 				local opened = w.path and tabs[w.path]
-				items[#items + 1] = {
+				local group = opened and items or rest
+				group[#group + 1] = {
 					id = id,
 					title = w.branch or ("(detached) " .. basename(w.path)),
 					subtitle = w.path and tilde(w.path) or (w.kind == "remote" and "remote only" or "no worktree"),
@@ -962,6 +1046,9 @@ local function pick_worktree(ctx, args)
 					detail = opened and "open" or nil,
 				}
 			end
+		end
+		for _, item in ipairs(rest) do
+			items[#items + 1] = item
 		end
 		if linked then
 			items[#items + 1] =
@@ -1526,7 +1613,7 @@ function go_to_repository(ctx, args)
 		local repos, sessions = found.repos or {}, found.sessions or {}
 		local is_repo = {}
 		local items = {}
-		for _, repo in ipairs(repos) do
+		for _, repo in ipairs(order_repos(host, repos, sessions)) do
 			is_repo[repo] = true
 			items[#items + 1] = {
 				id = repo,
@@ -1587,6 +1674,7 @@ function go_to_repository(ctx, args)
 				local here, e = host.dirs(text)
 				path = here and here.path
 				if is_repo[picked] and path then
+					record_repo(host, picked)
 					return show(picked, basename(picked))
 				elseif path then
 					-- 친 경로
