@@ -218,7 +218,7 @@ return function(prefix)
 
 	-- 떠 있는 블록 (tmux 의 floating pane)
 	rex.bind(seq(prefix, "shift+2"), "pane.float") -- @  타일 ↔ 띄우기
-	rex.bind(seq(prefix, "shift+8"), "pane.new_floating") -- *
+	-- * · + (새로 띄우기)는 launch.lua 의 new_float
 	rex.bind(seq(prefix, "shift+-"), "pane.minimize_floating") -- _
 
 	-- prefix g: 옮기기 모드 (tmux 의 move 키 테이블). enter·escape 로 나온다.

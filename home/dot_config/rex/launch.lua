@@ -140,6 +140,42 @@ local function open_tool(ctx, tool)
 end
 
 ----------------------------------------------------------------------------------------------------
+-- 새 떠 있는 셸 (tmux 의 prefix * · +). Rex 내장 pane.new_floating 은 디렉토리도 자리도 받지 않아 직접 띄운다.
+--   main     저장소의 메인 워크트리 루트. Rex 세션에는 tmux 의 "세션 시작 디렉토리" 가 없고, 저장소 = 세션이라 이것이 가장 가깝다
+--   current  지금 블록의 디렉토리
+
+-- 메인 루트는 새 블록이 스스로 찾아 옮긴 뒤 셸에 자리를 넘긴다: 블록은 세션의 호스트에서 돌아 원격에서도 그대로 되고,
+-- 거기에 wtr 이나 이 dotfiles 가 없어도 git 과 sh 면 된다. (rex.exec 는 이 설정이 있는 머신에서 돌고, 세션의 호스트에서
+-- 도는 rex.exec.session 은 문서에는 있지만 Rex 1.0.1 에 없다.)
+-- 저장소 밖이거나 git 이 없으면 시작한 곳(지금 블록의 디렉토리)에 남는다.
+-- 서브모듈은 목록의 첫 줄이 .git/modules 안이라 그 작업 트리의 루트로 간다.
+local MAIN_ROOT_SH = [[
+root=$(git worktree list --porcelain 2>/dev/null | sed -n '1s/^worktree //p')
+case $root in */.git/modules/*) root=$(git rev-parse --show-toplevel 2>/dev/null) ;; esac
+[ -n "$root" ] && cd "$root" 2>/dev/null
+exec "${SHELL:-/bin/sh}" -l
+]]
+local TOP_RIGHT = { 0.5, 0, 0.5, 0.5 } -- 오른쪽 위 사분면 (tmux 와 같다. prefix g 의 alt+2 자리)
+
+local function new_float(ctx, dir)
+	local win = locate(assert(rex.session.view({})), ctx.block_id)
+	if not win then
+		return nil, "no window"
+	end
+	local options = { cwd = current_dir(ctx) }
+	if dir == "main" then
+		options.shell = "none" -- 마지막에 login 셸이 되므로 시작 파일을 두 번 읽지 않게
+		options.command = { "/bin/sh", "-c", MAIN_ROOT_SH }
+	end
+	return rex.session.new_layer({
+		window_id = win.window_id,
+		bounds = TOP_RIGHT,
+		focus = true,
+		layout = rex.layout.block({ flavor = SHELL_FLAVOR, options = options }),
+	})
+end
+
+----------------------------------------------------------------------------------------------------
 -- 저장소 = 세션, 워크트리 = 탭. Rex 의 "Go to ___…" 팔레트 옆에 둘을 더한다:
 --   cmd+p          Go to Anything…     (Rex 기본) 이미 열린 세션·블록으로
 --   shift+cmd+g    Go to Directory…    (Rex 기본) 아무 디렉토리를 탭으로
@@ -1622,6 +1658,22 @@ return function(prefix)
 	rex.bind(prefix .. ">e", "tool", { name = "nvim" })
 	rex.bind(prefix .. ">b", "tool", { name = "btop" })
 	rex.bind(prefix .. ">shift+g", "tool", { name = "lazygit" }) -- G
+
+	rex.action({
+		name = "new_float",
+		title = "New Floating Shell",
+		description = "오른쪽 위 사분면에 셸을 띄운다. dir: main(메인 워크트리 루트)·current(지금 블록의 디렉토리, 기본)",
+		args = { dir = "string?" },
+		run = function(ctx, args)
+			local dir = (args or {}).dir or "current"
+			if dir ~= "main" and dir ~= "current" then
+				return nil, "unknown dir " .. tostring(dir)
+			end
+			return new_float(ctx, dir)
+		end,
+	})
+	rex.bind(prefix .. ">shift+8", "new_float", { dir = "main" }) -- *
+	rex.bind(prefix .. ">shift+=", "new_float", { dir = "current" }) -- +
 
 	-- 저장소·워크트리 피커. args 를 주면 묻지 않는다 (rex do worktree_tab branch=… dir=…)
 	rex.action({
