@@ -7,7 +7,6 @@
 | `/jw:handoff [move\|fork\|fresh\|here] [<브랜치>] [--agent claude\|cursor] [--base <ref>] [--in-stack\|--new-worktree] [--start plan\|build] [추가 지시]` | 대화로 정한 작업을 이어 갈 자리와 맥락을 정해 넘긴다: 지금 세션을 브랜치 워크트리로 **옮기기**, 대화를 **포크**하거나 작업 지시서를 쓴 **새 세션**(Claude 또는 Cursor)을 브랜치 워크트리에 열기, 지금 워크트리에서 대화만 비우고 지시서로 **다시 시작**하기. 모델도 대화를 보고 부르며, 실행 전에 확인을 받는다 |
 | `/jw:pr-review-handle [PR…] [--all] [--stack [--range]] [--max] [-- 추가 지시]` | PR 에 달린 리뷰(Copilot·사람)를 설명하고, 코드와 대조해 판정하고, 원인을 따져 수정 계획(개별 수정, 근거가 있을 때만 공통 원인·구조 개선)과 배경 원리를 설명한다 |
 | `/jw:pr-review-apply [수정 단위\|지적…] [--no-push] [--no-reply]` | pr-review-handle 의 수정 계획을 구현·커밋·푸시하고, 스레드마다 답글을 달고 해결 처리한다. 사용자만 부른다 |
-| `/jw:chatlog <찾을 것> [--live\|--db <파일>] [조건]` | 지난 에이전트 대화(Claude Code, Cursor 앱, Cursor CLI)에서 정한 것과 한 일을 찾아 읽는다. 세션 → 그 안의 자리(`@seq`) → 그 둘레만 읽는 순서로 문맥을 아끼고, 지금 대화는 `--exclude <세션 id>` 로 뺀다 (스킬 본문의 `${CLAUDE_SESSION_ID}` 를 Claude Code 가 값으로 바꿔 넣는다). 읽기만 하고 `import` 는 묻고 한다. 모델도 대화를 보고 부른다 |
 
 ## 구성
 
@@ -416,6 +415,7 @@ ln -s "$(pwd)"/claude-plugins/jw/bin/{worktree-handoff,pr-review-fetch,pr-review
 
 ## 바뀐 것
 
+- **0.18.0**: 스킬 `chatlog` 를 없앴다. 에이전트는 rg·grep 으로 원본 기록을 직접 찾는 편이 더 뾰족하고, 스킬이 탐색을 `chatlog` 안으로 묶어 원본이 지워진 경우 같은 다른 가능성을 놓쳤다 (2026-12-21 두 방식 비교). `chatlog` 명령은 사람용으로 남는다.
 - **0.17.0**: 스킬 `chatlog` 가 구절 검색(`'a b'`)과 못 찾았을 때의 `hint:` 를 알려 주고, 에이전트에게 작은 `-n`·`-w` 를 권한다. 정규식·서브에이전트·원본 필드가 필요할 때만 Claude JSONL 을 `grep -o` 로 읽게 한다 (예전에는 원본을 직접 읽지 못하게 했다).
 - **0.16.0**: 스킬 `chatlog` 가 `search --sort rank`(잘 맞은 것부터, 이 저장소 먼저), `-r`, `--collapse`(세션마다 하나) 를 알려 준다. 옵션은 같은 변경에서 `chatlog` 에 더했다.
 - **0.15.0**: 스킬 `chatlog` 를 더했다. 명령은 이 플러그인이 아니라 dotfiles 가 설치하는 `~/.jongwan/bin/chatlog` 이고 ([`docs/chatlog.md`](../../docs/chatlog.md)), PATH 에 없으면 스킬은 그렇다고 알리고 멈춘다. 스킬이 쓰는 `show --around` · `search -C` · `--exclude` 같은 옵션은 같은 변경에서 `chatlog` 에 더했다.
