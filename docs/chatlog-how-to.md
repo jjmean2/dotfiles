@@ -16,7 +16,7 @@
 - [목록 보기](#목록-보기)
 - [대화 다시 읽기](#대화-다시-읽기)
 - [긴 대화의 일부만 읽기](#긴-대화의-일부만-읽기)
-- [에이전트가 찾게 하기 (jw:chatlog 스킬)](#에이전트가-찾게-하기-jwchatlog-스킬)
+- [세 단계로 좁혀 찾기](#세-단계로-좁혀-찾기)
 - [import 없이 지금 기록에서 바로 보기](#import-없이-지금-기록에서-바로-보기)
 - [백업해 둔 기록·외장 디스크의 기록 보기](#백업해-둔-기록외장-디스크의-기록-보기)
 - [지워지기 전에 남기기: 정기 실행](#지워지기-전에-남기기-정기-실행)
@@ -300,26 +300,19 @@ chatlog show --from 200 --to 260 --no-tools 42   # 200~260 번 메시지의 대�
 chatlog show --from 400 42                       # 400 번부터 끝까지
 ```
 
-## 에이전트가 찾게 하기 (jw:chatlog 스킬)
+## 세 단계로 좁혀 찾기
 
-jw 플러그인의 `chatlog` 스킬(`/jw:chatlog`)이 Claude Code 에게 이 도구를 쓰는 순서를 알려 준다. "지난번에 그 얘기 어디서
-했지" 같은 질문에 에이전트가 스스로 부른다. 스킬은 읽기 명령(`ls` · `search` · `show` · `info`)만 쓰고, `import` 는 묻고 한다.
-
-에이전트가 따르는 순서는 사람에게도 쓸모가 있다:
+긴 세션을 통째로 열지 않고 어느 세션인지 → 그 안 어디인지 → 그 둘레만 읽는다:
 
 ```sh
-chatlog search --live --exclude "$CLAUDE_CODE_SESSION_ID" -l retry          # 1. 어느 세션인지 (지금 대화는 빼고)
-chatlog search --live --session 42 -n 10 -w 200 -C 1 retry                  # 2. 그 세션 안 어디인지
-chatlog show --live --seq --around 120 -C 5 42                              # 3. 그 부분만 읽기
+chatlog search --live -l retry                          # 1. 어느 세션인지
+chatlog search --live --session 42 -n 10 -w 200 -C 1 retry   # 2. 그 세션 안 어디인지
+chatlog show --live --seq --around 120 -C 5 42          # 3. 그 부분만 읽기
 ```
 
-`$CLAUDE_CODE_SESSION_ID` 는 Claude Code 가 Bash 도구에 넘기는 지금 세션의 id 다 (세션 기록 파일의 이름과 같다).
-`chatlog` 자신은 지금 대화가 무엇인지 모른다. 스킬은 이 셸 변수 대신 스킬 본문의 `${CLAUDE_SESSION_ID}` 를 쓴다: Claude Code 가
-스킬을 읽힐 때 값으로 바꿔 넣으므로 명령에 값이 그대로 들어간다. 변수가 든 명령은 권한 검사가 미리 확인하지 못해 막힌다.
-
-스킬은 에이전트에게 작은 `-n` · `-w` 로 시작하라고 한다 (기본 50개 · 160글자는 사람이 훑는 값). 정규식, 서브에이전트의 기록,
-`chatlog` 이 버린 원본 필드가 필요할 때만 Claude 의 JSONL 을 `grep -rnoE --include='*.jsonl' '.{0,100}<정규식>.{0,100}' <디렉터리>`
-로 읽게 한다. 줄 전체를 내는 grep 은 줄마다 도구 출력이 들어 수 MB 가 되기 때문이다.
+Claude Code 안에서 부를 때 지금 대화를 빼려면 `--exclude "$CLAUDE_CODE_SESSION_ID"` 를 붙인다 (Claude Code 가 Bash 도구에 넘기는
+지금 세션의 id 다). 에이전트용 스킬(`jw:chatlog`)은 jw 0.18.0 에서 없앴다: 에이전트는 원본을 rg·grep 으로 직접 찾는 편이 낫다
+([`chatlog.md`](chatlog.md) 결정 표).
 
 ## import 없이 지금 기록에서 바로 보기
 
