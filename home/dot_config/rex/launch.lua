@@ -602,7 +602,7 @@ local function wtr_here(dir, args, timeout, detach)
 end
 
 -- 보고 있는 세션의 호스트에서 wtr 을 돌리는 함수. rex.exec 과 같은 모양의 결과를 준다.
--- 다른 호스트는 10초 안에 답해야 한다. 넘으면 그쪽에서는 계속 돌고 있을 수 있다 (wtr add 는 다시 불러도 안전하다).
+-- 다른 호스트는 10초 안에 답해야 한다. 넘으면 그쪽에서는 계속 돌고 있을 수 있다.
 local function wtr_runner(env)
 	if not env.current then
 		return wtr_here
@@ -723,6 +723,29 @@ end
 
 local function shell_layout(path)
 	return rex.layout.block({ flavor = SHELL_FLAVOR, options = { cwd = path } })
+end
+
+-- 워크트리가 아직 없는 브랜치의 탭: 탭을 먼저 열고, 그 안에서 `wtr add` 로 만든 뒤 그 자리에서 셸이 된다.
+-- 만들기를 기다렸다가 탭을 열면 그동안 아무 반응이 없고, 늦게 화면을 옮기거나 옮기지 못한다. 여기서는 오래 걸려도
+-- (wtr.setup) 시간 제한에 걸리지 않고, 막힌 이유도 탭에 남는다.
+-- 실패하거나 ctrl+c 로 멈추면 저장소에서 셸이 된다. 블록은 세션의 호스트에서 돌므로 셸도 그쪽 $SHELL 을 쓴다.
+local CREATE_SH = [[
+trap : INT
+printf 'Creating worktree %s…\n' "$1"
+path=$("${SHELL:-/bin/sh}" -lc 'exec wtr add -q "$1"' sh "$1") && [ -n "$path" ] && cd "$path" ||
+	printf 'Could not finish worktree %s. This shell is in the repository.\n' "$1"
+exec "${SHELL:-/bin/sh}" -l
+]]
+
+local function create_layout(repo, branch)
+	return rex.layout.block({
+		flavor = SHELL_FLAVOR,
+		options = {
+			cwd = repo,
+			shell = "none", -- 마지막에 login 셸이 되므로 시작 파일을 두 번 읽지 않게
+			command = { "/bin/sh", "-c", CREATE_SH, "sh", branch },
+		},
+	})
 end
 
 -- Remove worktrees…: 지울 워크트리를 여러 개 골라 브랜치와 함께 지우고, 지금 세션에서 그 안에 있던 패널을 닫는다.
@@ -1108,7 +1131,7 @@ local function pick_worktree(ctx, args)
 		end
 	end
 
-	-- 워크트리가 이미 있는 행(메인 체크아웃·detached 포함)은 그 경로, 아니면 wtr add 로 확보.
+	-- 워크트리가 이미 있는 행(메인 체크아웃·detached 포함)은 그 경로, 아니면 새 탭이 wtr add 로 만든다.
 	-- 메인 체크아웃의 브랜치는 wtr add 가 거절하므로 먼저 목록에서 찾는다.
 	local path
 	for _, w in ipairs(rows) do
@@ -1117,24 +1140,18 @@ local function pick_worktree(ctx, args)
 			break
 		end
 	end
-	if not path then
-		local r, e = wtr(repo, { "add", "-q", branch })
-		if not r or not r.ok or r.stdout == "" then
-			return notify("wtr add " .. branch, (r and r.stderr) or e or "failed")
-		end
-		path = r.stdout:gsub("%s+$", "")
-	end
 	local name = branch:sub(1, 1) == "/" and basename(branch) or branch
 
-	-- 목록을 다시 읽지 않아도 된다: 새로 만든 워크트리는 열린 탭이 없다
-	local wid = tabs[path]
-	if wid then
+	local opened = path and tabs[path]
+	local wid = opened
+	if opened then
 		assert(rex.session.focus_window({ window_id = wid }))
 	else
-		wid = assert(rex.session.new_window({ window_label = name, layout = shell_layout(path) })).window_id
+		local layout = path and shell_layout(path) or create_layout(repo, branch)
+		wid = assert(rex.session.new_window({ window_label = name, layout = layout })).window_id
 	end
-	show_tab(env, wid, not tabs[path])
-	return { window_id = wid, path = path }
+	show_tab(env, wid, not opened)
+	return { window_id = wid, path = path } -- 만드는 중이면 path 는 없다
 end
 
 -- 탐색 설정 고치기. 고르면 그 일을 하고 이 목록으로 돌아온다. Esc 는 한 단계 뒤:
