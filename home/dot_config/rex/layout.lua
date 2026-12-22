@@ -84,7 +84,8 @@ local function define_actions()
 	-- 직전 pane·탭·세션으로 간다. 다시 부르면 돌아온다 (tmux 의 last-pane·last-window·switch-client -l).
 	-- client.navigate.back 은 부를수록 더 과거로 가서 두 곳을 오갈 수 없다. focus_history.reverse 는 cursor 를
 	-- 넘기지 않으면 늘 지금 포커스에서 시작하고, 그 이동도 기록에 남아서 다음 호출이 제자리로 돌아온다.
-	-- 갈 곳이 없으면 아무 일도 안 한다.
+	-- 직전 기록이 없으면 순서상 다음 것으로 간다 (끝이면 처음으로). tmux 는 pane 이 둘일 때만 이렇게 하고
+	-- 나머지는 "no last window" 로 끝난다. 다른 것이 아예 없으면 아무 일도 안 한다.
 	rex.action({
 		name = "focus_last",
 		title = "Toggle Last Pane, Tab, or Session",
@@ -102,9 +103,35 @@ local function define_actions()
 			if not where then
 				error("unknown scope " .. tostring(args.scope), 0)
 			end
-			local r = assert(rex.call("focus_history.reverse", where))
+			-- 드물게 지금 pane 을 그대로 돌려준다 (2026-12-22 실측: 같은 사용자의 다른 연결이 동시에 포커스를
+			-- 옮길 때 봤다). 그때는 cursor 로 더 거슬러 간다.
+			local here
+			for _, w in ipairs(view.windows) do
+				if w.window_id == wid then
+					here = w.focused_block_id
+				end
+			end
+			local r
+			repeat
+				r = assert(rex.call("focus_history.reverse", where))
+				where.cursor = r.cursor
+			until not r.reversed or r.block_id ~= here
+			if not r.reversed then
+				if args.scope == "pane" then
+					return assert(rex.session.focus_next_pane({ wrap = true }))
+				elseif args.scope == "tab" then
+					return assert(rex.session.focus_next_window({ wrap = true }))
+				end
+				local list = assert(rex.call("session.list")).sessions
+				for i, s in ipairs(list) do
+					if s.session_id == sid and #list > 1 then
+						rex.client.queue("session.select", { session_id = list[i % #list + 1].session_id })
+					end
+				end
+				return r
+			end
 			-- 서버의 포커스만 옮겨지므로, 다른 세션이면 화면도 그리로 옮긴다
-			if r.reversed and r.session_id ~= sid then
+			if r.session_id ~= sid then
 				rex.client.queue("session.select", { session_id = r.session_id, window_id = r.window_id })
 			end
 			return r
