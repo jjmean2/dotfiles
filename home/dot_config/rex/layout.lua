@@ -81,6 +81,36 @@ local function define_actions()
 		end,
 	})
 
+	-- 직전 pane·탭·세션으로 간다. 다시 부르면 돌아온다 (tmux 의 last-pane·last-window·switch-client -l).
+	-- client.navigate.back 은 부를수록 더 과거로 가서 두 곳을 오갈 수 없다. focus_history.reverse 는 cursor 를
+	-- 넘기지 않으면 늘 지금 포커스에서 시작하고, 그 이동도 기록에 남아서 다음 호출이 제자리로 돌아온다.
+	-- 갈 곳이 없으면 아무 일도 안 한다.
+	rex.action({
+		name = "focus_last",
+		title = "Toggle Last Pane, Tab, or Session",
+		description = "직전에 있던 곳과 지금 자리를 오간다. scope: pane(지금 탭 안)·tab(지금 세션 안)·session",
+		keywords = "last previous toggle alternate back switch",
+		args = { scope = "string" },
+		run = function(_ctx, args)
+			local view = assert(rex.session.view({}))
+			local sid, wid = view.session_id, view.active_window_id
+			local where = ({
+				pane = { session_id = sid, window_id = wid },
+				tab = { session_id = sid, not_window_id = wid },
+				session = { not_session_id = sid },
+			})[args.scope]
+			if not where then
+				error("unknown scope " .. tostring(args.scope), 0)
+			end
+			local r = assert(rex.call("focus_history.reverse", where))
+			-- 서버의 포커스만 옮겨지므로, 다른 세션이면 화면도 그리로 옮긴다
+			if r.reversed and r.session_id ~= sid then
+				rex.client.queue("session.select", { session_id = r.session_id, window_id = r.window_id })
+			end
+			return r
+		end,
+	})
+
 	rex.action({
 		name = "resize_repeat",
 		title = "Resize Pane and Keep Resizing",
@@ -184,9 +214,10 @@ return function(prefix)
 	end
 	rex.bind(seq(prefix, "0"), "client.tab.goto", { index = 10 })
 	rex.bind(seq(prefix, "'"), "tab_goto_number") -- tmux 의 prefix ' (select-window 번호 묻기)
-	-- l(마지막 창)·;(마지막 pane): Rex 는 "직전" 이 탭·블록을 가리지 않는 이동 기록 하나라 둘 다 뒤로 가기.
-	rex.bind(seq(prefix, "l"), "client.navigate.back")
-	rex.bind(seq(prefix, ";"), "client.navigate.back")
+	-- 직전 자리와 오가기: l 탭, ; pane, L 세션. 더 과거로 가는 것은 Rex 기본 키 alt+cmd+[ · ].
+	rex.bind(seq(prefix, "l"), "focus_last", { scope = "tab" })
+	rex.bind(seq(prefix, ";"), "focus_last", { scope = "pane" })
+	rex.bind(seq(prefix, "shift+l"), "focus_last", { scope = "session" })
 	-- choose-tree -w 대신 Go to Anything (탭·블록 검색).
 	-- Rex 앱 설정 Developer → New Quick Switcher(실험)를 켜야 한다: 꺼져 있으면 pane.go_to 가
 	-- "isn't available here right now" 로 거절된다 (Rex 1.0.0, 2026-12-13 실측). 앱 설정이라 머신마다 켠다.
