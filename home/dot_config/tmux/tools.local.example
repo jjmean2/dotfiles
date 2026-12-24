@@ -1,0 +1,38 @@
+# vim: ft=dosini
+#
+# tmux 의 prefix y 메뉴에 이 머신의 명령을 더하는 파일(~/.config/tmux/tools.local)의 예시.
+#
+# prefix y 의 "명령 편집..." (,) 을 고르면 tools.local 을 연다. 없으면 이 예시를 베껴 만든다.
+# 메뉴를 열 때마다 읽으므로 저장하면 바로 반영된다. tools.local 은 chezmoi 가 관리하지 않는다.
+# (이 예시는 chezmoi 가 관리한다. 여기 말고 tools.local 을 고친다.)
+#
+# 형식
+#   [이름]            메뉴에 보일 이름. 항목 하나의 시작
+#   key = c           메뉴에서 누를 영문자나 숫자 하나. 빼면 화살표·마우스로만 고른다.
+#                     기본 도구의 글자 b h p g e r 은 쓸 수 없다 (적어도 글자 없이 나온다)
+#   run = <명령>      매번 새 floating pane 에서 돌리고, 끝나면 결과를 보여 준 뒤 아무 키에 닫힌다
+#   toggle = <명령>   윈도우마다 하나만 띄운다. 다시 고르면 그리로 가고, 거기서 고르면 최소화한다.
+#                     명령이 끝나면 바로 닫히므로 계속 떠 있는 것에 쓴다 (끝나는 명령은 run)
+#
+#   - run 과 toggle 은 둘 중 하나만 쓴다. 명령은 현재 패널의 디렉토리에서 돈다.
+#   - 명령은 셸에 치는 그대로 한 줄로 적는다. 전체를 따옴표로 감싸지 않는다. && | $변수, 셸의 alias·함수도 된다.
+#   - 주석은 # 으로 시작하는 줄만이다. 명령 뒤에 붙인 # 은 명령의 일부가 된다.
+#   - 여러 줄이 필요하면 스크립트 파일로 두고 (예: ~/.jongwan/toolbox) 그 경로를 적는다.
+#
+# 예시 (쓰려면 앞의 "# " 를 지운다)
+#
+# [타입 검사 + 테스트]
+# key = c
+# run = pnpm typecheck && pnpm test
+#
+# [에러 로그]
+# key = l
+# toggle = tail -F logs/dev.log | grep --line-buffered -i error
+#
+# [내 PR 열기]
+# key = o
+# run = gh pr list --author @me | fzf | cut -f1 | xargs gh pr view --web
+#
+# [개발 서버]
+# key = d
+# toggle = pnpm dev

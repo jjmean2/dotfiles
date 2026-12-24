@@ -1,0 +1,170 @@
+#!/usr/bin/env bash
+# prefix y 의 도구 메뉴를 만들고, 고른 것을 floating pane 으로 연다. tmux.conf 가 run-shell 로 부른다.
+#
+#   tools-menu menu <클라이언트> <패널> <클라이언트 높이>   메뉴를 만들어 @tools-menu 에 적는다
+#   tools-menu open <클라이언트> <패널> <도구>            고른 것을 연다 (메뉴 항목이 부른다)
+#
+# 메뉴 = 기본 도구(아래 menu 의 목록) + 이 머신의 명령(~/.config/tmux/tools.local) + "명령 편집...".
+# tools.local 은 chezmoi 밖의 파일이고 메뉴를 열 때마다 읽는다 (저장하면 바로 반영된다). 형식은 tools.local.example 에 있다.
+#
+# 명령 문자열은 메뉴에 넣지 않는다: 메뉴 항목은 tmux 가 포맷(#{})과 따옴표·$ 를 먼저 풀어 버린다. 대신 이름과 명령으로 만든
+# 번호(id)만 넣고, 고르면 파일을 다시 읽어 그 번호의 명령을 찾는다. 메뉴를 띄운 사이에 파일이 바뀌었으면 찾지 못해 실행하지 않는다.
+#
+# menu 는 메뉴를 직접 띄우지 않고 display-menu 명령을 전역 옵션 @tools-menu 에 적는다. 바인딩이 run-shell(-b 없이)로 이것을 기다린 뒤
+# run-shell -C 로 띄운다. 기다리는 동안 친 키는 tmux 가 붙들어 두었다가 메뉴에 주므로, prefix y b 를 붙여 쳐도 b 가 아래 패널로
+# 새지 않는다. (여기서 tmux display-menu 를 부르면 메뉴가 닫힐 때까지 돌아오지 않아 -b 로 띄울 수밖에 없고, 그러면 샌다.)
+# 그래도 기다림은 짧아야 하므로 menu 에서는 외부 프로그램을 tmux 하나만 부른다.
+# macOS 의 bash 3.2 에서도 돈다.
+set -uo pipefail
+
+here=$(cd "${0%/*}" && pwd)
+file=${XDG_CONFIG_HOME:-$HOME/.config}/tmux/tools.local
+
+LETTERS=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
+RESERVED=bhpger # 기본 도구의 글자. p 는 portview 가 없는 머신에서도 비워 둔다 (나중에 깔면 겹친다)
+
+# --- tools.local 읽기 ---------------------------------------------------------------------
+# 파일 순서대로 rows_* 에 담는다. kind 는 run · toggle · error (error 의 이름은 메뉴에 보일 설명이다).
+rows_kind=() rows_name=() rows_key=() rows_cmd=()
+sec=0 name="" key="" kind="" cmd="" bad=0
+
+row() { rows_kind+=("$1"); rows_name+=("$2"); rows_key+=("$3"); rows_cmd+=("$4"); }
+# 틀린 곳이 있는 항목은 메뉴에 설명만 남기고 실행할 수 없게 한다. 항목마다 첫 번째 것만 알린다
+problem() { [ "$bad" = 1 ] || row error "⚠ tools.local $1번째 줄: $2" "" ""; bad=1; }
+trim() {
+  trimmed=${1#"${1%%[![:space:]]*}"}
+  trimmed=${trimmed%"${trimmed##*[![:space:]]}"}
+}
+end_section() {
+  [ "$sec" != 0 ] && [ "$bad" = 0 ] || return 0
+  if [ -z "$kind" ]; then problem "$sec" "run 이나 toggle 이 없다"; else row "$kind" "$name" "$key" "$cmd"; fi
+}
+load() {
+  local line n=0 field value
+  [ -r "$file" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    trim "$line"; line=$trimmed
+    case $line in
+      '' | '#'*) continue ;;
+      '['*']')
+        end_section
+        sec=$n key="" kind="" cmd="" bad=0
+        trim "${line:1:${#line}-2}"; name=$trimmed
+        [ -n "$name" ] || problem "$n" "이름이 비었다"
+        continue ;;
+    esac
+    # 이름 줄보다 앞에 있는 것은 어느 항목의 것도 아니다
+    [ "$sec" != 0 ] || { problem "$n" "[이름] 이 먼저 와야 한다"; continue; }
+    case $line in *=*) ;; *) problem "$n" "'칸 = 값' 이 아니다"; continue ;; esac
+    trim "${line%%=*}"; field=$trimmed
+    trim "${line#*=}"; value=$trimmed
+    case $field in
+      key)
+        if [ -n "$key" ]; then problem "$n" "key 가 두 번 나온다"
+        elif [ ${#value} != 1 ] || [[ $LETTERS != *"$value"* ]]; then problem "$n" "key 는 영문자나 숫자 하나다"
+        else key=$value; fi ;;
+      run | toggle)
+        if [ -n "$kind" ]; then problem "$n" "run·toggle 은 하나만 쓴다"
+        elif [ -z "$value" ]; then problem "$n" "명령이 비었다"
+        else kind=$field cmd=$value; fi ;;
+      *) problem "$n" "모르는 칸 '$field'" ;;
+    esac
+  done <"$file"
+  end_section
+}
+
+# 이름과 명령으로 만든 번호를 id 에 담는다. toggle 도구의 이름표로도 쓴다 (명령을 고치면 다른 도구가 된다)
+make_id() {
+  local s=$1=$2 i c
+  id=7
+  for ((i = 0; i < ${#s}; i++)); do
+    printf -v c %d "'${s:i:1}"
+    id=$(((id * 131 + c) & 0xffffffffffff))
+  done
+}
+
+# --- 메뉴 ---------------------------------------------------------------------------------
+items=()
+item() { items+=("$1" "$2" "run-shell -b \"'$here/tools-menu' open '$client' '$pane' $3\""); } # item <이름> <글자> <도구>
+note() { items+=("-$1" "" ""); }                                                               # 고를 수 없는 흐린 줄
+
+# 사람이 적은 글자를 메뉴에 그대로 보이게 한다: # 는 포맷과 스타일로 두 번 풀리고, 맨 앞의 - 는 "고를 수 없음" 이다.
+literal() {
+  shown=${1//'#'/'####'}
+  case $shown in -*) shown=" $shown" ;; esac
+}
+
+menu() {
+  local height=$3 used=$RESERVED i k label room total
+  client=$1 pane=$2
+  item "btop     (자원 모니터)" b btop
+  item "htop     (프로세스)" h htop
+  if command -v portview >/dev/null; then item "portview (열린 포트)" p portview; fi
+  items+=("")
+  item "lazygit" g lazygit
+  item "nvim" e nvim
+  items+=("")
+  item "명령 실행..." r run
+
+  load
+  total=${#rows_kind[@]}
+  # 메뉴가 화면보다 길면 tmux 는 아무것도 띄우지 않는다. 테두리 2, 기본 도구 9, 구분선과 "명령 편집..." 2 를 뺀 만큼만 넣는다
+  room=$((height - 13))
+  [ "$total" -le "$room" ] || room=$((room - 1)) # 빠진 수를 알리는 줄
+  [ "$total" = 0 ] || [ "$room" -lt 0 ] || items+=("")
+  for ((i = 0; i < total && i < room; i++)); do
+    if [ "${rows_kind[i]}" = error ]; then literal "${rows_name[i]}"; note "$shown"; continue; fi
+    k=${rows_key[i]} label=${rows_name[i]}
+    if [ -n "$k" ]; then
+      # 겹친 글자는 앞의 것이 갖는다 (기본 도구, 그다음은 파일 순서)
+      if [[ $used == *"$k"* ]]; then label="$label (글자 $k 겹침)" k=""; else used+=$k; fi
+    fi
+    literal "$label"
+    make_id "${rows_name[i]}" "${rows_cmd[i]}"
+    item "$shown" "$k" "$id"
+  done
+  [ "$i" -ge "$total" ] || [ "$room" -lt 0 ] || note "… $((total - i))개 더 (화면이 낮다)"
+  item "명령 편집..." , edit
+  # tmux 문법의 작은따옴표로 감싼다: 안의 글자는 그대로이고, 작은따옴표만 '\'' 로 적는다
+  local q="'\\''" out="display-menu -c '$client' -t '$pane' -T '#[align=centre] tools ' -x C -y C --" a
+  for a in "${items[@]}"; do out+=" '${a//\'/$q}'"; done
+  tmux set-option -g @tools-menu "$out"
+}
+
+# --- 열기 ---------------------------------------------------------------------------------
+open() {
+  local client=$1 pane=$2 tool=$3 dir i
+  dir=$(tmux display-message -p -t "$pane" '#{pane_current_path}')
+  # float <이름표> <명령...>: 이름표가 - 면 매번 새로, 아니면 윈도우마다 하나 (float-tool 머리말)
+  float() { local tag=$1; shift; exec "$here/float-tool" "$tag" "$client" "$pane" "$dir" "$@"; }
+  case $tool in
+    btop | htop) float "$tool" "$tool" ;;
+    portview) float portview portview watch ;;
+    lazygit) float lazygit -e "LG_CONFIG_FILE=$HOME/.config/lazygit/config.yml" -- lazygit ;;
+    nvim) float - nvim ;;
+    run) float - "$here/float-run" ;;
+    edit)
+      # 처음이면 예시를 베껴 시작한다 (모두 주석이라 메뉴에는 아무것도 늘지 않는다)
+      [ -e "$file" ] || [ ! -r "$file.example" ] || cat "$file.example" >"$file"
+      float tools.local nvim "$file" ;;
+  esac
+  load
+  for ((i = 0; i < ${#rows_kind[@]}; i++)); do
+    [ "${rows_kind[i]}" != error ] || continue
+    make_id "${rows_name[i]}" "${rows_cmd[i]}"
+    [ "$id" = "$tool" ] || continue
+    case ${rows_kind[i]} in
+      run) float - "$here/float-run" "${rows_cmd[i]}" ;;
+      toggle) float "local:$id" -- "${SHELL:-/bin/sh}" -ic "${rows_cmd[i]}" ;;
+    esac
+  done
+  tmux display-message -c "$client" -d 0 "tools-menu: tools.local 이 그사이 바뀌었다. 메뉴를 다시 연다"
+}
+
+case ${1:-} in
+  menu) [ $# = 4 ] && { menu "$2" "$3" "$4"; exit; } ;;
+  open) [ $# = 4 ] && { open "$2" "$3" "$4"; exit; } ;;
+esac
+echo "usage: tools-menu menu <client> <pane> <height> | open <client> <pane> <tool>" >&2
+exit 2

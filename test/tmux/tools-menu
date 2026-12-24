@@ -1,0 +1,177 @@
+#!/bin/bash
+# test/tmux/tools-menu — prefix y 메뉴(scripts/tools-menu)와 이 머신의 명령(tools.local)을 확인한다.
+#
+#   test/tmux/tools-menu      실패한 항목이 있으면 종료 코드 1
+#
+# 방법: 임시 HOME 에 스크립트를 배포된 이름으로 두고, 격리된 tmux 서버 둘을 겹친다. 안쪽 서버를 바깥 서버의 패널에서 붙여,
+#   바깥에서 키를 보내고 화면을 읽는다 (메뉴는 클라이언트 화면에만 그려져 안쪽의 capture-pane 에는 나오지 않는다).
+#   prefix y 바인딩은 tmux.conf 의 그 줄을 그대로 쓴다. 쓰고 있는 서버와 홈은 건드리지 않는다.
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+SRC=$ROOT/home/dot_config/tmux
+REAL_TMUX=$(command -v tmux) || { echo "tmux is required" >&2; exit 1; }
+T=$(mktemp -d "${TMPDIR:-/tmp}/toolsmenu.XXXXXX"); T=$(cd "$T" && pwd -P)
+IN=tools-menu-in-$$ OUT=tools-menu-out-$$
+finish() {
+  "$REAL_TMUX" -L "$OUT" kill-server 2>/dev/null; "$REAL_TMUX" -L "$IN" kill-server 2>/dev/null
+  /bin/rm -rf "$T"
+}
+trap finish EXIT
+pass=0; fail=0
+ok() { pass=$((pass + 1)); printf 'ok   %s\n' "$1"; }
+no() { fail=$((fail + 1)); printf 'FAIL %s\n' "$1"; [ $# -lt 2 ] || printf '%s\n' "$2" | sed 's/^/       | /'; }
+# 화면·상태가 될 때까지 기다린다 (최대 10초). until_ok <명령...>
+until_ok() { local n=0; until "$@"; do n=$((n + 1)); [ $n -lt 100 ] || return 1; sleep 0.1; done; }
+
+H=$T/home; C=$H/.config/tmux; L=$C/tools.local
+mkdir -p "$C/scripts" "$T/bin" "$H/work dir"
+for s in tools-menu float-tool float-run float-minimize; do
+  /bin/cp -f "$SRC/scripts/executable_$s" "$C/scripts/$s"; chmod +x "$C/scripts/$s"
+done
+/bin/cp -f "$SRC/tools.local.example" "$C/"
+printf '#!/bin/sh\nexec "%s" -L "%s" "$@"\n' "$REAL_TMUX" "$IN" > "$T/bin/tmux"
+printf '#!/bin/sh\necho "NVIM ${1##*/.config/}"\nexec sleep 100\n' > "$T/bin/nvim"
+chmod +x "$T/bin/tmux" "$T/bin/nvim"
+{ echo 'set -g default-shell /bin/sh'; echo 'set -g status off'; echo 'set -s escape-time 0'
+  grep -E '^bind-key .* y \{ run-shell' "$SRC/tmux.conf"; } > "$T/in.conf"
+printf 'set -g default-shell /bin/sh\nset -g status off\nset -g prefix None\n' > "$T/out.conf"
+BASE_ENV=(env -i PATH="$T/bin:$PATH" HOME="$H" TMPDIR="$T" TERM=xterm-256color LC_ALL=en_US.UTF-8 SHELL=/bin/sh PS1='$ ')
+I() { "${BASE_ENV[@]}" "$T/bin/tmux" "$@"; }
+O() { "${BASE_ENV[@]}" "$REAL_TMUX" -L "$OUT" "$@"; }
+
+I -f "$T/in.conf" new-session -d -s s -x 100 -y 40 -c "$H/work dir" || exit 1
+if ! I list-commands new-pane >/dev/null 2>&1; then echo "skip: this tmux has no new-pane (floating panes)"; exit 0; fi
+O -f "$T/out.conf" new-session -d -s o -x 100 -y 40 "'$T/bin/tmux' attach -t s" || exit 1
+until_ok eval '[ -n "$(I list-clients)" ]' || { echo "inner client did not attach" >&2; exit 1; }
+
+screen() { O capture-pane -p -t o; }
+shows() { screen | grep -qF -- "$1"; }
+hides() { ! shows "$1"; }
+menu() { O send-keys -t o C-b y; until_ok shows '명령 편집...'; }          # 메뉴를 연다
+close() { O send-keys -t o Escape; until_ok hides '명령 편집...'; }
+key() { O send-keys -t o "$1"; }
+panes() { I list-panes -t s | wc -l | tr -d ' '; }
+is_panes() { [ "$(panes)" = "$1" ]; }
+want() { if until_ok shows "$2"; then ok "$1"; else no "$1" "missing: $2"$'\n'"$(screen)"; fi; }
+unwant() { if hides "$2"; then ok "$1"; else no "$1" "unexpected: $2"$'\n'"$(screen)"; fi; }
+want_panes() { if until_ok is_panes "$2"; then ok "$1"; else no "$1" "want $2 panes, got $(panes)"$'\n'"$(screen)"; fi; }
+reset() { I kill-pane -a -t "$BASE"; I select-pane -t "$BASE"; until_ok is_panes 1; }
+BASE=$(I display-message -p -t s '#{pane_id}')
+
+# --- 파일이 없을 때 ---
+menu; want "tools.local 이 없어도 기본 메뉴가 뜬다" '명령 실행...'
+key ,
+want "명령 편집이 nvim 으로 tools.local 을 연다" 'NVIM tmux/tools.local'
+if cmp -s "$L" "$C/tools.local.example"; then ok "없으면 예시를 베껴 만든다"; else no "없으면 예시를 베껴 만든다"; fi
+reset
+menu; unwant "예시는 모두 주석이라 항목이 늘지 않는다" '⚠'; unwant "예시의 항목이 나오지 않는다" '개발 서버'; close
+
+# 예시에서 "# " 를 지우면 그대로 돌아야 한다
+sed -n '/^# 예시/,$p' "$C/tools.local.example" | sed '1d; s/^# \{0,1\}//' > "$L"
+menu; want "예시의 주석을 풀면 항목이 된다" '타입 검사 + 테스트'; unwant "주석을 푼 예시에 오류가 없다" '⚠'; close
+
+# --- 이름·명령의 글자 ---
+cat > "$L" <<'X'
+[파이프 a|b]
+key = c
+run = printf 'one\ntwo\n' | grep two && X=5 && echo "x=$X #{pane_id} %d 'q'"
+[#[fg=red]색 #S ## 100%d it's "$HOME" \n;]
+key=1
+run = pwd;
+[-앞의 줄표]
+key = 2
+toggle = echo TOGGLED; exec cat
+[실패]
+key = 3
+run = false || exit 7
+[글자 없음]
+run = true
+X
+menu
+want "이름의 | 가 그대로 보인다" '파이프 a|b'
+want "이름의 #·따옴표·\$·; 가 그대로 보인다" '#[fg=red]색 #S ## 100%d it'\''s "$HOME" \n;'
+want "- 로 시작하는 이름" '-앞의 줄표'
+want "글자 없는 항목" '글자 없음'
+key c
+want "파이프·&&·변수·따옴표·#{}·% 가 셸에 그대로 간다" "x=5 #{pane_id} %d 'q'"
+want "run 은 종료 코드를 보여 준다" '[exit 0]'
+key x; want_panes "run 은 아무 키에 닫힌다" 1
+menu; key 1
+want "; 로 끝나는 명령이 현재 디렉토리에서 돈다" "$H/work dir"
+key x; until_ok is_panes 1
+menu; key 3; want "실패한 명령의 종료 코드" '[exit 7]'; key x; until_ok is_panes 1
+
+# --- toggle ---
+menu; key 2; want "toggle 이 뜬다" 'TOGGLED'; want_panes "toggle 은 패널 하나" 2
+F=$(I list-panes -t s -F '#{pane_id} #{pane_floating_flag}' | awk '$2 == 1 { print $1 }')
+I select-pane -t "$BASE"
+menu; key 2
+active() { [ "$(I display-message -p -t s '#{pane_id}')" = "$F" ]; }
+if until_ok active; then ok "다시 고르면 그 패널로 간다"; else no "다시 고르면 그 패널로 간다" "$(screen)"; fi
+want_panes "다시 골라도 늘지 않는다" 2
+menu; key 2
+minimized() { [ -n "$(I display-message -p -t "$F" '#{@fm_w}')" ]; }
+if until_ok minimized; then ok "거기서 고르면 최소화한다"; else no "거기서 고르면 최소화한다" "$(screen)"; fi
+reset
+
+# --- 메뉴를 띄운 사이에 파일이 바뀌면 ---
+menu; printf '[다른 것]\nkey = c\nrun = echo WRONG\n' > "$L"; key c
+want "바뀐 파일의 명령을 대신 돌리지 않는다" '그사이 바뀌었다'
+want_panes "바뀌었으면 아무것도 띄우지 않는다" 1
+key x; sleep 0.3; O send-keys -t o C-u
+
+# --- 메뉴가 뜨기 전에 친 글자 ---
+printf '[빠르게]\nkey = c\nrun = echo TYPED-AHEAD\n' > "$L"
+n=0
+for _ in 1 2 3 4 5; do
+  O send-keys -t o C-b y c
+  until_ok shows '[exit 0]' && n=$((n + 1))
+  key x; until_ok is_panes 1
+done
+if [ $n = 5 ]; then ok "붙여 친 prefix y c 도 메뉴가 받는다"; else no "붙여 친 prefix y c 도 메뉴가 받는다" "$n/5"; fi
+
+# --- 틀린 파일 ---
+cat > "$L" <<'X'
+run = 앞
+[둘 다]
+run = a
+toggle = b
+[모르는 칸]
+cwd = /tmp
+run = a
+[명령 없음]
+key = z
+[긴 글자]
+key = zz
+run = a
+[btop 과 겹침]
+key = b
+run = a
+[먼저]
+key = m
+run = a
+[나중]
+key = m
+run = a
+[등호 없음]
+run a
+X
+printf '[끝 줄바꿈 없음]\r\nkey = n\r\nrun = echo LAST' >> "$L"
+menu
+want "이름 앞의 줄" '1번째 줄: [이름] 이 먼저'
+want "run 과 toggle 을 같이" '4번째 줄: run·toggle 은 하나만'
+want "모르는 칸" "6번째 줄: 모르는 칸 'cwd'"
+want "명령이 없는 항목" '8번째 줄: run 이나 toggle 이 없다'
+want "글자가 둘" '11번째 줄: key 는'
+want "기본 도구와 겹친 글자" 'btop 과 겹침 (글자 b 겹침)'
+want "항목끼리 겹친 글자" '나중 (글자 m 겹침)'
+want "= 가 없는 줄" "23번째 줄: '칸 = 값' 이 아니다"
+key n; want "CRLF 와 줄바꿈 없는 끝 줄도 읽는다" 'LAST'; key x; until_ok is_panes 1
+
+# --- 화면보다 긴 메뉴 ---
+for i in $(seq 1 60); do printf '[항목 %s]\nrun = true\n' "$i"; done > "$L"
+if menu; then ok "항목이 많아도 메뉴가 뜬다"; else no "항목이 많아도 메뉴가 뜬다" "$(screen)"; fi
+want "못 넣은 수를 알린다" '개 더 (화면이 낮다)'
+close
+
+echo "passed $pass, failed $fail"
+[ "$fail" = 0 ]

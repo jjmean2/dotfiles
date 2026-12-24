@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# 도구 하나를 윈도우마다 floating pane 하나로만 띄운다. tmux.conf 의 prefix b / G / H 와 prefix y 메뉴가 run-shell 로 부른다.
+# 도구 하나를 윈도우마다 floating pane 하나로만 띄운다. tmux.conf 의 prefix b / G 와 prefix y 메뉴(tools-menu)가 부른다.
 #
 # 사용: float-tool <이름표> <클라이언트> <패널> <디렉토리> [-e 변수=값 ...] [--] <명령> [인자 ...]
 #   예: run-shell -b "~/.config/tmux/scripts/float-tool btop '#{client_name}' '#{pane_id}' #{q:pane_current_path} btop"
+# 이름표가 - 면 아래 규칙 없이 부를 때마다 새로 띄운다 (nvim, 명령 실행).
 #
 # 같은 키를 다시 누르면 (VS Code 의 Ctrl+` 와 같은 3단계):
 #   이 윈도우에 그 도구가 없다            → 새로 띄운다 (90% 크기, 가운데)
@@ -41,7 +42,7 @@ IFS='|' read -r win cur_tag cur_floating < <(tmux display-message -p -t "$pane" 
   fail "no such pane $pane"
 
 # 1. 지금 패널이 그 도구다 → 최소화 (최소화된 막대를 골라 둔 채 눌렀다면 float-minimize 가 복원한다)
-if [ "$cur_tag" = "$tag" ] && [ "$cur_floating" = 1 ]; then
+if [ "$tag" != - ] && [ "$cur_tag" = "$tag" ] && [ "$cur_floating" = 1 ]; then
   minimize "$pane"
   exit
 fi
@@ -59,8 +60,19 @@ fi
 style=$(opt @float-style 'bg=#24253a,fg=default')
 border=$(opt @float-border-style 'fg=#b4befe')
 lines=$(opt @float-border-lines single)
+#   tmux 는 ; 로 끝나는 인자를 명령 구분자로 읽는다. 명령의 것이면 \; 로 넘긴다
+cmd=()
+for a in "$@"; do
+  case $a in *';') a="${a%;}\\;" ;; esac
+  cmd+=("$a")
+done
 if ! new=$(tmux new-pane -A -P -F '#{pane_id}' -t "$pane" -c "$dir" -x 90% -y 90% \
-  -s "$style" -S "$border" -R "$border" -B "$lines" "${env_args[@]}" "$@" 2>&1); then
+  -s "$style" -S "$border" -R "$border" -B "$lines" ${env_args[@]+"${env_args[@]}"} "${cmd[@]}" 2>&1); then
   fail "$new"
 fi
-tmux set-option -p -t "$new" @float-tool "$tag" \; move-pane -t "$new" -P centre
+# 명령이 곧바로 끝났으면 패널이 이미 없다. 그 오류를 run-shell 이 보기 모드로 띄우지 않게 버린다
+{
+  [ "$tag" = - ] || tmux set-option -p -t "$new" @float-tool "$tag"
+  tmux move-pane -t "$new" -P centre
+} 2>/dev/null
+exit 0
