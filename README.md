@@ -14,6 +14,7 @@
 | `claude-plugins/` | 개인 Claude Code 플러그인. 루트의 `.claude-plugin/marketplace.json` 이 이 저장소를 마켓플레이스로 만든다 (`claude plugin marketplace add jjmean2/dotfiles`, 마켓플레이스 이름 `justwonder`). 작업 스킬 모음 `jw`, 에이전트 진행 상태 기록·알림 `agent-state`, 탐색과 수정을 나눠 토큰을 줄이는 영향 분석 흐름 `lean-agent` |
 | `docs/` | 설계·운영 문서 (아래 "문서") |
 | `jw-ephemeral` | 내 계정으로 접속한 서버에 sudo 없이 깔았다가 되돌리는 래퍼 ([`docs/machines.md`](docs/machines.md)) |
+| `AGENTS.md` | 이 저장소에서 일하는 코딩 에이전트의 지침. `CLAUDE.md` 는 이것을 불러오기만 한다 |
 | `install.sh` | dev container 에 묻지 않고 까는 진입점. VS Code 의 dotfiles 기능이 실행한다 ([`docs/machines.md`](docs/machines.md)) |
 
 `home/` 밖의 파일은 chezmoi 가 배포하지 않는다.
