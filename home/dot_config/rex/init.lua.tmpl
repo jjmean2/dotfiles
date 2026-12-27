@@ -55,6 +55,23 @@ require("launch")(PREFIX)
 require("machine")(PREFIX)
 bind_send_prefix(PREFIX)
 
+-- 위에서 묶은 글자 키를 물리 키로 바꾼다: prefix 뒤와 모드 안의 l → [KeyL].
+-- 왜: Rex 의 "l" 은 지금 입력 소스에서 l 을 치는 키다. 한글 상태에서는 그 키가 ㅣ 라서 prefix l 이 아무 일도 안 한다
+--   (2026-12-27 실측. cmd·ctrl 을 누른 prefix 자체와 ; 같은 기호는 한글에서도 듣는다). Karabiner 규칙은 Ghostty 전용이다.
+for _, b in ipairs(rex.bindings()) do
+	local head, tail = b.key:match("^(.->)(.+)$")
+	if b.mode then
+		head, tail = b.mode .. "/", b.key
+	end
+	local key = tail and tail:gsub("%f[%w]%a%f[%W]", function(c)
+		return "[Key" .. c:upper() .. "]"
+	end)
+	if key and key ~= tail then
+		rex.unbind(b)
+		rex.bind(head .. key, b.action, b.args)
+	end
+end
+
 -- ctrl+[ 는 Esc 키로 보낸다. Ghostty 설정의 keybind = ctrl+left_bracket=text:\x1b 와 같은 목적이다.
 -- 왜: kitty 키보드 프로토콜을 켠 프로그램(nvim 등)에는 ctrl+[ 가 ESC 가 아니라 별개의 키(CSI 91;5u)로 간다.
 --   nvim 은 insert 모드에서는 이를 <Esc> 로 접어 주지만 터미널 모드에서는 접지 않는다. 그래서 <Esc> 에 걸린
