@@ -1459,6 +1459,62 @@ local function show_session(env, host, session_id)
 	return method
 end
 
+-- 직전 pane·탭·세션으로 간다. 다시 부르면 돌아온다 (tmux 의 last-pane·last-window·switch-client -l).
+-- client.navigate.back 은 부를수록 더 과거로 가서 두 곳을 오갈 수 없다. focus_history.reverse 는 cursor 를
+-- 넘기지 않으면 늘 지금 포커스에서 시작하고, 그 이동도 기록에 남아서 다음 호출이 제자리로 돌아온다.
+-- 직전 기록이 없으면 순서상 다음 것으로 간다 (끝이면 처음으로). tmux 는 pane 이 둘일 때만 이렇게 하고
+-- 나머지는 "no last window" 로 끝난다. 다른 것이 아예 없으면 아무 일도 안 한다.
+-- reverse 는 서버의 포커스만 옮긴다. 화면의 탭은 앱이 따로 정하므로(show_tab) 옮긴 뒤 화면도 그리로 보낸다.
+local function focus_last(ctx, scope)
+	local env = resolve_env(ctx)
+	local view = assert(rex.session.view({}))
+	local sid, win = view.session_id, locate(view, ctx.block_id)
+	local wid = win.window_id
+	-- CLI 나 에이전트가 서버의 탭만 옮겨 두었으면 화면과 어긋나 있다. 보고 있는 자리에서 시작한다.
+	if ctx.block_id and wid ~= view.active_window_id then
+		assert(rex.session.focus_block({ block_id = ctx.block_id }))
+	end
+	local where = ({
+		pane = { session_id = sid, window_id = wid },
+		tab = { session_id = sid, not_window_id = wid },
+		session = { not_session_id = sid },
+	})[scope]
+	if not where then
+		error("unknown scope " .. tostring(scope), 0)
+	end
+	-- 드물게 지금 pane 을 그대로 돌려준다 (2026-12-22 실측: 같은 사용자의 다른 연결이 동시에 포커스를
+	-- 옮길 때 봤다). 그때는 cursor 로 더 거슬러 간다.
+	local here = ctx.block_id or win.focused_block_id
+	local r
+	repeat
+		r = assert(rex.call("focus_history.reverse", where))
+		where.cursor = r.cursor
+	until not r.reversed or r.block_id ~= here
+
+	if scope == "pane" then
+		return r.reversed and r or assert(rex.session.focus_next_pane({ wrap = true }))
+	elseif scope == "tab" then
+		if not r.reversed then
+			assert(rex.session.focus_next_window({ wrap = true }))
+		end
+		show_tab(env, r.window_id or assert(rex.session.view({})).active_window_id)
+		return r
+	end
+	local target = r.session_id
+	if not target then
+		local list = assert(rex.call("session.list")).sessions
+		for i, s in ipairs(list) do
+			if s.session_id == sid and #list > 1 then
+				target = list[i % #list + 1].session_id
+			end
+		end
+	end
+	if target then
+		show_session(env, { remote = env.current ~= nil }, target)
+	end
+	return r
+end
+
 -- 대상 바꾸기. 지금 대상이 맨 위. 쓸 수 없는 호스트도 이유와 함께 보인다. Esc 면 그대로.
 local function pick_host(env, current)
 	local hosts, why, items = {}, {}, {}
@@ -1870,6 +1926,16 @@ return function(prefix)
 		keywords = "repository repo search roots exclude ignore settings go to",
 		run = function(ctx)
 			repository_settings(ctx)
+		end,
+	})
+	rex.action({
+		name = "focus_last",
+		title = "Toggle Last Pane, Tab, or Session",
+		description = "직전에 있던 곳과 지금 자리를 오간다. scope: pane(지금 탭 안)·tab(지금 세션 안)·session",
+		keywords = "last previous toggle alternate back switch",
+		args = { scope = "string" },
+		run = function(ctx, args)
+			return focus_last(ctx, args.scope)
 		end,
 	})
 	rex.bind(prefix .. ">shift+w", "worktree_tab") -- W
