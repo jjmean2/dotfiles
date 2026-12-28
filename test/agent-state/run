@@ -4,7 +4,7 @@
 #   resurrect 가 패널 옵션만 읽어 agent 줄을 내는 것 (home/dot_config/tmux/scripts/executable_resurrect)
 #   어댑터의 status · 진입 스크립트 (home/dot_config/tmux/plugins/agent-state)
 #
-#   test/agent-state/run [hook|notify|gc|resurrect|status|entry]…     인자가 없으면 전부
+#   test/agent-state/run [hook|notify|gc|resurrect|status|entry|keys]…     인자가 없으면 전부
 #
 # tmux 밖에서 레코드만 보는 훅 번역은 claude-plugins/agent-state/test/run 에 있다.
 # 격리: 스크립트는 모두 env -i 로 띄우고 TMUX · TMUX_PANE 을 이 테스트의 서버(tmux -L)로 적어 준다. 물려받게 두면 gc 가
@@ -301,6 +301,22 @@ t_entry() {
   fi
 }
 
+# 끌 때 푸는 키: 어댑터가 묶은 것만. 꺼 둔 머신에서 사용자가 같은 키에 묶은 것은 남긴다
+t_keys() {
+  start
+  bound() { tm list-keys -T prefix 2>/dev/null | grep -cF "$1"; }   # bound <글자>: 그 글자가 든 prefix 키의 수
+  tm set -g @agent-state-enable off
+  tm bind-key a display-message MINE-a \; bind-key M-a display-message MINE-jump \; bind-key -N "My own key" M-A display-message MINE-clear
+  run_ -- /bin/bash "$A/agent-state.tmux"
+  run_ -- /bin/bash "$A/agent-state.tmux"
+  eq "keys: 꺼 둔 채 다시 읽어도 사용자가 묶은 키는 남는다" "$(bound MINE-)" 3
+  run_ -- /bin/bash "$A/agent-state.tmux" on
+  eq "keys: 켜면 어댑터가 세 키를 묶는다" "$(bound MINE-)|$(tm list-keys -N -T prefix | grep -c '(agent-state)$')" "0|3"
+  tm bind-key M-a display-message MINE-jump
+  run_ -- /bin/bash "$A/agent-state.tmux" off
+  eq "keys: 끄면 어댑터가 묶은 키만 푼다" "$(bound MINE-)|$(bound agent-state-ack)|$(tm list-keys -N -T prefix | grep -c '(agent-state)$')" "1|0|0"
+}
+
 # 알림이 tmux 패널로 나가는 꼴: 패널에 쓰인 글자를 pipe-pane 으로 그대로 받아 본다
 t_notify() {
   start
@@ -329,9 +345,9 @@ t_notify() {
   out_ "notify: 패널의 주인이 아니면 알리지 않는다" "$SENT" "Claude · proj"
 }
 
-[ $# -gt 0 ] || set -- hook notify gc resurrect status entry
+[ $# -gt 0 ] || set -- hook notify gc resurrect status entry keys
 for t in "$@"; do
-  case $t in hook|notify|gc|resurrect|ls|status|entry) "t_$t" ;; *) echo "모르는 항목: $t" >&2; exit 2 ;; esac
+  case $t in hook|notify|gc|resurrect|ls|status|entry|keys) "t_$t" ;; *) echo "모르는 항목: $t" >&2; exit 2 ;; esac
 done
 printf '\n%d passed, %d failed, %d skipped\n' "$pass" "$fail" "$skipped"
 [ "$fail" -eq 0 ]

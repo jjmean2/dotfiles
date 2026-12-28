@@ -77,6 +77,12 @@ key_tree=$(opt @agent-state-tree-key a)
 key_jump=$(opt @agent-state-jump-key M-a)
 key_clear=$(opt @agent-state-clear-key M-A)
 
+# unbind_mine: 이 어댑터가 묶은 키만 푼다. 꺼 둔 머신에서는 tmux.conf 를 읽을 때마다 unload 가 도는데, 그때 같은 키에는
+# 사용자가 tmux.local.conf 에서 묶은 것이 있을 수 있다. 아래 bind-key 의 -N 설명이 모두 "(agent-state)" 로 끝나는 것으로 가린다.
+unbind_mine() {
+  [ -n "$1" ] || return 0
+  case $(tmux list-keys -N -T prefix "$1" 2>/dev/null) in *'(agent-state)') tmux unbind-key "$1" 2>/dev/null || true ;; esac
+}
 # 끄기: 조각을 비우고 키·훅을 푼다. 슬롯에 남은 참조는 빈 값으로 펼쳐진다.
 unload() {
   local o
@@ -84,9 +90,7 @@ unload() {
   tmux set-hook -gu 'pane-focus-in[43]'
   tmux set-option -su 'command-alias[110]' 2>/dev/null || true
   tmux set-option -su 'command-alias[111]' 2>/dev/null || true
-  [ -z "$key_tree" ]  || tmux unbind-key "$key_tree"  2>/dev/null || true
-  [ -z "$key_jump" ]  || tmux unbind-key "$key_jump"  2>/dev/null || true
-  [ -z "$key_clear" ] || tmux unbind-key "$key_clear" 2>/dev/null || true
+  unbind_mine "$key_tree"; unbind_mine "$key_jump"; unbind_mine "$key_clear"
 }
 
 case "${1:-}" in
