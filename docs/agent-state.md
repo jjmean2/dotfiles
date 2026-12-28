@@ -329,6 +329,7 @@ tmux.conf 의 상태바·탭·패널 테두리(4~6번 섹션)는 이 어댑터�
 - `tmux.local.conf` 보다 뒤에 읽히므로, 거기 적은 `@agent-state-*` 가 처음 읽을 때부터 먹는다.
 
 끄기: `~/.config/tmux/plugins/agent-state/agent-state.tmux off`. 조각을 비우고 키(`prefix a`·`M-a`·`M-A`)와 `pane-focus-in[43]` 훅을 푼다.
+같은 키에 사용자가 묶은 것이 있으면 그것은 남긴다.
 스위치 `@agent-state-enable` 을 적어 두므로 `prefix R` 뒤에도 꺼진 채로 남는다(서버를 새로 띄우면 다시 켜진다). 켜기는 `… on`.
 한 머신에서 늘 끄려면 `tmux.local.conf` 에 `set -g @agent-state-enable off`.
 
