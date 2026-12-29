@@ -94,7 +94,7 @@ Linux 는 dev container 나 서버라서 배포판과 권한을 고를 수 없�
 
 - nvim 의 `NVIM_APPNAME` 으로 고른다 (`:h NVIM_APPNAME`). 설정·데이터가 `~/.local/share/nvim-lite` 처럼 이름별로 따로 쌓인다.
 - `~/.config/nvim/init.lua` 가 없고 nvim-lite 만 있으면 `shell/profile.sh` 가 `NVIM_APPNAME=nvim-lite` 를 export 한다. IDE 가 있는 머신에서도 `nvim-lite` alias 로 가볍게 열 수 있다.
-- 플러그인에 기대지 않는 설정(한글 인코딩, 철자 검사, chezmoi 파일 형식, 셸 탭, `<leader>y` 경로 복사)은 `nvim-lite/lua/jw/` 에 한 벌만 두고, LazyVim 쪽 `lua/config/{options,keymaps}.lua` 가 `dofile` 로 읽는다.
+- 플러그인에 기대지 않는 설정(한글 인코딩, 철자 검사, chezmoi 파일 형식, 셸 탭, `y` 만 시스템 클립보드로, `<leader>y` 경로 복사)은 `nvim-lite/lua/jw/` 에 한 벌만 두고, LazyVim 쪽 `lua/config/{options,keymaps}.lua` 가 `dofile` 로 읽는다.
 
 ## 임시 머신
 
