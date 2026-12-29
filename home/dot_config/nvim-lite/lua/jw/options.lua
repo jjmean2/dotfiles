@@ -43,3 +43,23 @@ vim.api.nvim_create_autocmd("FileType", {
     vim.opt_local.expandtab = false
   end,
 })
+
+-- 시스템 클립보드에는 y 로 복사한 것만 보낸다.
+-- LazyVim 기본값 clipboard=unnamedplus 는 d·c·x·s 로 지운 것까지 클립보드에 넣어, 다른 앱에서 쓰려고 복사해 둔 것을
+-- 덮어쓴다. 그래서 묶지 않고, y 가 끝날 때 그 내용만 + 레지스터로 옮긴다. 레지스터를 지정한 y("ay 등)는 옮기지 않는다.
+-- d·p 는 vim 기본대로 무명 레지스터를 쓰므로 dd 뒤 p 로 줄 옮기기는 그대로 된다.
+-- 다른 앱에서 복사한 것은 "+p (입력 모드는 <C-r>+) 나 터미널의 붙여넣기로 넣는다.
+-- SSH 로 접속했을 때는 LazyVim 기본값처럼 자동으로 보내지 않는다. 필요하면 "+y.
+vim.opt.clipboard = ""
+if not vim.env.SSH_CONNECTION then
+  vim.api.nvim_create_autocmd("TextYankPost", {
+    group = vim.api.nvim_create_augroup("yank_to_clipboard", { clear = true }),
+    desc = "y 로 복사한 것만 시스템 클립보드로",
+    callback = function()
+      local ev = vim.v.event
+      if ev.operator == "y" and ev.regname == "" then
+        vim.fn.setreg("+", ev.regcontents, ev.regtype)
+      end
+    end,
+  })
+end
