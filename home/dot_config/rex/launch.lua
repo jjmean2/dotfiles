@@ -864,20 +864,21 @@ end
 -- 다른 호스트의 세션은 session.select 가 찾지 못한다(show_method). 대신 이미 보고 있는 세션이므로 번호로 간다:
 -- 앱의 종류를 가리지 않고 AppleScript 도 필요 없다.
 -- fresh: 방금 만든 탭. 앱이 아직 모르는 번호로 가라고 하면 조용히 무시된다 (2026-12-19 Mac mini 세션에서 실측: 탭은
--- 생기고 화면은 그대로). 앱이 탭을 받았는지 물어볼 길이 없어 잠깐 기다린다 (Rex 1.0.1).
+-- 생기고 화면은 그대로). 앱과 서버가 한 컴퓨터에 있을 때의 session.select 도 열려 있던 탭으로는 가고 새 탭으로는
+-- 가지 않아 (2026-12-30) 같은 까닭으로 본다. 앱이 탭을 받았는지 물어볼 길이 없어 잠깐 기다린다 (Rex 1.0.1).
 local NEW_TAB_DELAY = "0.8" -- 0.4 로는 가끔 이동하지 않았다
 
 local function show_tab(env, window_id, fresh)
 	if not env.client then
 		return
 	end
+	if fresh then
+		rex.exec({ "/bin/sleep", NEW_TAB_DELAY }, { timeout = 2 })
+	end
 	local view = assert(rex.session.view({}))
 	if not env.current then
 		rex.client.queue("session.select", { session_id = view.session_id, window_id = window_id })
 		return
-	end
-	if fresh then
-		rex.exec({ "/bin/sleep", NEW_TAB_DELAY }, { timeout = 2 })
 	end
 	for i, w in ipairs(view.windows or {}) do
 		if w.window_id == window_id then
