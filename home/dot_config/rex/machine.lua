@@ -303,5 +303,5 @@ return function(prefix)
 	})
 
 	rex.bind(prefix .. ">shift+a", "toggle_caffeinate") -- A
-	rex.bind(prefix .. ">y>a", "caffeinate") -- 도구 메뉴(launch.lua)의 글자와 겹치지 않게 a(wake)
+	rex.bind(prefix .. ">y>a", "caffeinate") -- 도구 메뉴(launch.lua)의 글자와 겹치지 않게 a(wake). 거기 RESERVED 에도 적혀 있다
 end

@@ -58,6 +58,7 @@ end
 --   prefix y <글자>  그 도구를 지금 창의 floating layer 로 (글자는 tmux 메뉴와 같다)
 --   prefix y space   명령 팔레트에 도구 목록 — 글자를 잊었을 때 (설명 앞에 글자를 보여 준다: "y b · 자원 모니터").
 --                    안내일 뿐이다: 목록에서 글자를 치면 검색어가 된다
+--   prefix y ,       이 머신의 명령(아래 LOCAL_FILE)을 고친다
 -- tag 가 있는 도구는 창마다 하나이고 3단계 토글: 없으면 띄우고, 다른 데 있으면 그리로(최소화면 복원),
 -- 이미 거기 있으면 최소화. tag 가 없으면(nvim·명령 실행) 매번 새로.
 -- 도구는 블록 label "tool:<tag>" 로 알아본다 (Rex 블록에는 tmux 의 @옵션 같은 메타데이터가 없다).
@@ -93,9 +94,149 @@ local TOOLS = {
 	},
 }
 
+-- 이 머신의 명령: ~/.config/rex/tools.local (chezmoi 밖). 형식과 예시는 tools.local.example.
+-- tmux 의 tools.local 과 형식·규칙은 같지만(scripts/tools-menu) 파일은 따로다: Rex 와 tmux 에서 쓰는 명령이 다를 수 있다.
+-- 목록과 실행은 부를 때마다 파일을 읽는다. 글자 키만 설정을 읽을 때 묶이므로 새 글자는 reload 가 필요하고,
+-- "Edit commands…" 로 연 편집기를 닫으면 저절로 한다 (EDIT_SH).
+local LOCAL_FILE = HOME .. "/.config/rex/tools.local"
+local RESERVED = { a = true } -- machine.lua 의 prefix y a
+for _, t in ipairs(TOOLS) do
+	RESERVED[t.key] = true
+end
+
+local function trim(text)
+	return (text:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+-- 이름과 명령으로 만든 짧은 번호. toggle 의 이름표에 붙여, 명령을 고치면 예전 것으로 가지 않고 새로 띄우게 한다
+local function short_hash(text)
+	local h = 7
+	for i = 1, #text do
+		h = (h * 131 + text:byte(i)) % 16777216
+	end
+	return string.format("%06x", h)
+end
+
+-- 파일을 읽어 도구 목록(TOOLS 와 같은 꼴)과 틀린 곳의 설명 목록을 돌려준다. 파일이 없으면 둘 다 빈 목록.
+-- 틀린 곳이 있는 항목은 도구에서 빼고 첫 번째 까닭만 알린다. 설정을 읽는 중에도 부르므로 예외를 내지 않는다.
+local function local_tools()
+	local tools, problems, used = {}, {}, {}
+	local f = io.open(LOCAL_FILE)
+	local text = f and f:read("*a") or ""
+	if f then
+		f:close()
+	end
+
+	local item -- 지금 읽는 항목. bad 면 이미 알렸다
+	local function problem(line, why)
+		if not (item and item.bad) then
+			problems[#problems + 1] = "line " .. line .. ": " .. why
+		end
+		item = item or {} -- 첫 [이름] 앞의 것
+		item.bad = true
+	end
+	local function finish()
+		if item and not item.bad and not item.kind then
+			problem(item.line, "no run or toggle")
+		end
+		if not item or item.bad then
+			return
+		end
+		local key, taken = item.key, nil
+		if key and (RESERVED[key] or used[key]) then
+			key, taken = nil, key -- 겹친 글자는 앞의 것이 갖는다 (기본 도구, 그다음은 파일 순서)
+		elseif key then
+			used[key] = true
+		end
+		local tool = {
+			id = "local#" .. #tools + 1 .. " " .. item.name, -- 목록에서만 쓴다. run 은 블록 이름표도 된다
+			key = key,
+			title = item.name,
+			subtitle = (taken and "key " .. taken .. " is taken · " or "") .. item.command,
+		}
+		if item.kind == "toggle" then
+			tool.tag = "local:" .. item.name .. "#" .. short_hash(item.name .. "\n" .. item.command)
+			tool.command = { USER_SHELL, "-ic", item.command }
+		else
+			tool.command = { HOME .. "/.config/tmux/scripts/float-run", item.command }
+		end
+		tools[#tools + 1] = tool
+	end
+
+	local n = 0
+	for raw in (text .. "\n"):gmatch("([^\n]*)\n") do
+		n = n + 1
+		local line = trim(raw)
+		local name = line:match("^%[(.*)%]$")
+		local field, value = line:match("^([^=]*)=(.*)$")
+		field, value = trim(field or ""), trim(value or "")
+		if line == "" or line:sub(1, 1) == "#" then
+			-- 빈 줄과 주석
+		elseif name then
+			finish()
+			item = { line = n, name = trim(name) }
+			if item.name == "" then
+				problem(n, "empty name")
+			end
+		elseif not item then
+			problem(n, "expected [name] first")
+		elseif not line:find("=", 1, true) then
+			problem(n, "expected 'field = value'")
+		elseif field == "key" then
+			if item.key then
+				problem(n, "key is given twice")
+			elseif not value:match("^%w$") then
+				problem(n, "key must be one letter or digit")
+			else
+				item.key = value
+			end
+		elseif field == "run" or field == "toggle" then
+			if item.kind then
+				problem(n, "use only one of run and toggle")
+			elseif value == "" then
+				problem(n, "empty command")
+			else
+				item.kind, item.command = field, value
+			end
+		else
+			problem(n, "unknown field '" .. field .. "'")
+		end
+	end
+	finish()
+	return tools, problems
+end
+
+-- 명령 파일을 여는 도구. 처음이면 예시를 베껴 시작한다 (모두 주석이라 아무것도 늘지 않는다).
+-- 닫으면 새 글자 키가 듣게 설정을 다시 읽는다. rex 는 login 셸의 PATH 에 없어 Rex 가 블록에 주는 REX_BIN_DIR 로 부른다.
+local EDIT_SH = [[
+[ -e "$1" ] || [ ! -r "$1.example" ] || cat "$1.example" >"$1"
+nvim "$1"
+out=$("$REX_BIN_DIR/rex" config reload 2>&1) && exit
+printf '%s\n\nrex config reload failed. Press Enter to close.' "$out"
+read -r _
+]]
+local EDIT_TOOL = {
+	id = "edit",
+	key = ",",
+	title = "Edit commands…",
+	tag = "tools.local",
+	command = { "/bin/sh", "-c", EDIT_SH, "sh", LOCAL_FILE },
+}
+
+-- 이름(id)으로 찾는다. "local:<글자>" 는 지금 파일에서 그 글자를 가진 명령이다: 키를 묶은 뒤 파일이 바뀌었어도
+-- 목록에 보이는 것과 같은 것이 돈다.
 local function find_tool(id)
 	for _, t in ipairs(TOOLS) do
 		if t.id == id then
+			return t
+		end
+	end
+	if id == EDIT_TOOL.id then
+		return EDIT_TOOL
+	end
+	local key = tostring(id):match("^local:(%w)$")
+	for _, t in ipairs(key and local_tools() or {}) do
+		if t.key == key then
 			return t
 		end
 	end
@@ -1801,24 +1942,45 @@ return function(prefix)
 	rex.action({
 		name = "tools",
 		title = "Tools",
-		description = "도구 메뉴: btop·htop·portview·lazygit·nvim·명령 실행을 floating layer 로 띄운다",
+		description = "도구 메뉴: btop·htop·portview·lazygit·nvim·명령 실행과 이 머신의 명령(tools.local)을 floating layer 로 띄운다",
 		run = function(ctx)
-			local items = {}
+			local items, by_id = {}, {}
 			for _, t in ipairs(TOOLS) do
+				by_id[t.id] = t
 				if not t.needs or has_command(t.needs) then
 					local hint = "y " .. t.key .. (t.subtitle and " · " .. t.subtitle or "")
 					items[#items + 1] = { id = t.id, title = t.title, subtitle = hint, icon = "terminal" }
 				end
 			end
+			local mine, problems = local_tools()
+			for _, t in ipairs(mine) do
+				by_id[t.id] = t
+				local hint = (t.key and "y " .. t.key .. " · " or "") .. t.subtitle
+				items[#items + 1] = { id = t.id, title = t.title, subtitle = hint, icon = "terminal" }
+			end
+			-- 다른 호스트의 세션을 보고 있으면 블록이 그 호스트에서 떠 거기 파일을 열게 된다. 그래서 고치는 행은 뺀다.
+			-- 틀린 곳을 알리는 행은 고르면 파일을 연다
+			for i, why in ipairs(problems) do
+				local id = "problem#" .. i
+				by_id[id] = not ctx.server and EDIT_TOOL or nil
+				items[#items + 1] = { id = id, title = "⚠ tools.local " .. why, icon = "document" }
+			end
+			if not ctx.server then
+				by_id[EDIT_TOOL.id] = EDIT_TOOL
+				items[#items + 1] = { id = EDIT_TOOL.id, title = EDIT_TOOL.title, subtitle = "y ,", icon = "document" }
+			end
 			local id, reason = rex.ui.pick({ title = "Tools", placeholder = "tool", items = items })
 			if not id then
 				return { cancelled = reason }
+			end
+			if not by_id[id] then
+				return -- 다른 호스트에서 고른 ⚠ 행
 			end
 			-- 앱은 피커를 닫으며 고른 지 약 0.2초 뒤에 포커스를 원래 블록으로 되돌린다 (Rex 1.0.1, 2026-12-20 실측).
 			-- 바로 띄우면 새 레이어가 포커스를 빼앗기므로 그 뒤에 띄운다: 0.1초는 실패, 0.2초는 경계, 0.3초는 통했다.
 			-- 띄운 뒤 다시 포커스하면 그 사이에 친 키가 원래 블록으로 간다. 설정의 action 에는 rex.sleep 이 없다.
 			rex.exec({ "sleep", "0.3" }, { timeout = 2 })
-			return open_tool(ctx, find_tool(id))
+			return open_tool(ctx, by_id[id])
 		end,
 	})
 
@@ -1836,6 +1998,9 @@ return function(prefix)
 			if t.needs and not has_command(t.needs) then
 				return nil, t.needs .. " not found"
 			end
+			if t == EDIT_TOOL and ctx.server then
+				return notify("Edit commands", "switch to a session on this Mac first: " .. LOCAL_FILE)
+			end
 			return open_tool(ctx, t)
 		end,
 	})
@@ -1843,6 +2008,13 @@ return function(prefix)
 	rex.bind(prefix .. ">y>space", "tools")
 	for _, t in ipairs(TOOLS) do
 		rex.bind(prefix .. ">y>" .. t.key, "tool", { name = t.id })
+	end
+	rex.bind(prefix .. ">y>" .. EDIT_TOOL.key, "tool", { name = EDIT_TOOL.id })
+	for _, t in ipairs((local_tools())) do
+		if t.key then
+			local key = t.key:match("%u") and "shift+" .. t.key:lower() or t.key
+			rex.bind(prefix .. ">y>" .. key, "tool", { name = "local:" .. t.key })
+		end
 	end
 
 	-- tmux 에서 prefix 바로 뒤에 둔 도구 키도 같게 (메뉴를 거치지 않는다)

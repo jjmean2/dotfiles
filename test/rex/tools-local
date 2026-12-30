@@ -1,0 +1,173 @@
+#!/bin/bash
+# test/rex/tools-local — Rex 의 prefix y 에 더하는 이 머신의 명령(~/.config/rex/tools.local)을 확인한다.
+#
+# launch.lua 를 가짜 rex 로 불러, 묶이는 키·목록의 행·띄우는 명령을 본다. 진짜 Rex 서버와 앱에는 닿지 않는다:
+# 앱의 화면과 실제 키 입력은 여기서 보지 못한다. Rex 가 Lua 5.1 이라 luajit 로 돌린다.
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+command -v luajit >/dev/null || { echo "skip: luajit 가 없다"; exit 0; }
+T=$(mktemp -d "${TMPDIR:-/tmp}/rextools.XXXXXX") || exit 1
+trap '/bin/rm -rf "$T"' EXIT
+mkdir -p "$T/.config/rex"
+/bin/cp -f "$ROOT/home/dot_config/rex/tools.local.example" "$T/.config/rex/"
+cat > "$T/t.lua" <<'LUA'
+local launch, home = arg[1], os.getenv("HOME")
+local FILE = home .. "/.config/rex/tools.local"
+local pass, fail = 0, 0
+local function ok(name, cond, got)
+	if cond then pass = pass + 1; print("ok   " .. name)
+	else fail = fail + 1; print("FAIL " .. name); print("       | got: " .. tostring(got)) end
+end
+local function eq(name, want, got) ok(name, want == got, tostring(got) .. "  (want: " .. tostring(want) .. ")") end
+local function write(text) local f = assert(io.open(FILE, "w")); f:write(text); f:close() end
+
+-- 가짜 rex. 모르는 것을 부르면 오류가 난다
+local actions, binds, opened, pick, picked, view, state
+local function load()
+	actions, binds = {}, {}
+	rex = {
+		action = function(a) actions[a.name] = a end,
+		bind = function(key, action, args)
+			assert(not binds[key], "bound twice: " .. key)
+			binds[key] = { action = action, args = args }
+		end,
+		log = function() end,
+		exec = function() return { ok = true, stdout = "", stderr = "", code = 0 } end,
+		call = function(m) assert(m == "block.method", m); return { foreground = { cwd = "/work" } } end,
+		layout = { block = function(b) return b end },
+		ui = { pick = function(p) picked = p; return pick and pick(p) end },
+		session = {
+			view = function() return view end,
+			new_layer = function(l) opened = l; return l end,
+			set_layer_state = function(s) state = s; return s end,
+		},
+	}
+	dofile(launch)("P")
+end
+local function reset()
+	opened, state, picked, pick = nil, nil, nil, nil
+	view = { active_window_id = "w", windows = { { window_id = "w", layers = {
+		{ layer_id = "tile", kind = "tiled", blocks = { { block_id = "b" } } } } } } }
+end
+local ctx = { block_id = "b", session_id = "s" }
+local function press(key, c)
+	local b = assert(binds["P>y>" .. key], "not bound: " .. key)
+	return actions[b.action].run(c or ctx, b.args)
+end
+local function rows(c) reset(); actions.tools.run(c or ctx); return picked.items end
+local function row(items, title) for _, i in ipairs(items) do if i.title == title then return i end end end
+local function choose(title)
+	reset()
+	pick = function(p) return assert(row(p.items, title), "no row " .. title).id end
+	return actions.tools.run(ctx)
+end
+local function tail(list, n) return list[#list - n] end
+
+-- 파일이 없을 때와 예시
+os.remove(FILE); load(); reset()
+ok("파일이 없어도 기본 키가 묶인다", binds["P>y>b"] and binds["P>y>,"])
+local base = #rows()
+press(",")
+eq("prefix y , 는 tools.local 을 연다", FILE, tail(opened.layout.options.command, 0))
+local ex = assert(io.open(FILE .. ".example")):read("*a")
+write(ex); load()
+eq("예시는 모두 주석이라 행이 늘지 않는다", base, #rows())
+write((ex:gsub("^.*# 예시[^\n]*\n", ""):gsub("\n# ?", "\n"):gsub("^# ?", ""))); load()
+eq("예시의 주석을 풀면 넷이 는다", base + 4, #rows())
+ok("예시의 글자가 모두 묶인다", binds["P>y>c"] and binds["P>y>l"] and binds["P>y>o"] and binds["P>y>d"])
+
+-- 명령
+local CMD = [[printf 'a|b' | cat && X=5 && echo "$X" # =;]]
+write("[파이프 a|b]\r\nkey = c\r\nrun = " .. CMD .. "\r\n[로그]\nkey=L\ntoggle = tail -F x\n[글자 없음]\nrun = last")
+load(); reset(); press("c")
+eq("run 의 명령이 그대로 간다", CMD, tail(opened.layout.options.command, 0))
+ok("run 은 float-run 으로 돈다", tail(opened.layout.options.command, 1):find("/float%-run$"))
+eq("지금 디렉토리에서 돈다", "/work", opened.layout.options.cwd)
+ok("대문자 글자는 shift 로 묶인다", binds["P>y>shift+l"])
+eq("행에 글자와 명령이 보인다", "y c · " .. CMD, row(rows(), "파이프 a|b").subtitle)
+choose("글자 없음")
+eq("글자 없는 명령을 목록에서 고른다", "last", tail(opened.layout.options.command, 0))
+
+-- toggle
+reset(); press("shift+l")
+eq("toggle 은 셸로 돈다", "-ic", tail(opened.layout.options.command, 1))
+local label = opened.layout.label
+local function floating(block) table.insert(view.windows[1].layers,
+	{ layer_id = "f", kind = "floating", blocks = { { block_id = block, label = label } } }) end
+reset(); floating("x"); press("shift+l")
+ok("떠 있으면 그리로 간다", not opened and state.state == "normal" and state.focus)
+reset(); floating("b"); view.windows[1].layers[1].blocks[1].block_id = "z"; press("shift+l")
+ok("거기서 누르면 최소화한다", not opened and state.state == "minimized")
+write("[로그]\nkey = L\ntoggle = tail -F y\n"); reset(); floating("x"); press("shift+l")
+eq("reload 전에도 지금 파일의 명령이 돈다", "tail -F y", opened and tail(opened.layout.options.command, 0))
+write("[로그]\nkey = m\nrun = z\n"); reset()
+local r, why = press("shift+l")
+ok("파일에서 없어진 글자는 아무것도 띄우지 않는다", not opened and why, why)
+
+-- 틀린 파일
+write([[run = first
+[both]
+run = a
+toggle = b
+[unknown]
+cwd = /tmp
+run = a
+[none]
+key = z
+[long]
+key = zz
+run = a
+[taken by btop]
+key = b
+run = a
+[taken by awake]
+key = a
+run = a
+[one]
+key = m
+run = a
+[two]
+key = m
+run = a
+[no equals]
+run a
+[]
+run = a
+[empty]
+run =
+[twice]
+key = 1
+key = 2
+run = a
+[good]
+key = 9
+run = a]])
+load()
+local items = rows()
+for _, w in ipairs({ "1: expected [name] first", "4: use only one of run and toggle", "6: unknown field 'cwd'",
+	"8: no run or toggle", "11: key must be one letter or digit", "26: expected 'field = value'", "27: empty name",
+	"30: empty command", "33: key is given twice" }) do
+	ok("⚠ line " .. w, row(items, "⚠ tools.local line " .. w))
+end
+eq("항목 다섯과 ⚠ 아홉만 는다", base + 5 + 9, #items)
+eq("기본 도구와 겹친 글자", "key b is taken · a", row(items, "taken by btop").subtitle)
+eq("caffeinate 와 겹친 글자", "key a is taken · a", row(items, "taken by awake").subtitle)
+ok("y a 는 machine.lua 에 남긴다", not binds["P>y>a"])
+eq("앞의 항목이 글자를 갖는다", "y m · a", row(items, "one").subtitle)
+ok("틀린 항목의 글자는 묶지 않는다", not binds["P>y>1"] and not binds["P>y>z"] and binds["P>y>9"])
+choose("⚠ tools.local line 6: unknown field 'cwd'")
+eq("⚠ 행을 고르면 파일을 연다", FILE, tail(opened.layout.options.command, 0))
+
+-- 다른 호스트의 세션
+local away = { block_id = "b", session_id = "s", server = "other" }
+ok("다른 호스트에서는 고치는 행이 없다", not row(rows(away), "Edit commands…"))
+reset(); press(",", away)
+ok("다른 호스트에서는 파일을 열지 않고 알린다", not opened and picked)
+
+-- 읽을 수 없는 파일 (디렉토리)
+os.remove(FILE); os.execute("mkdir '" .. FILE .. "'")
+ok("읽지 못해도 설정은 읽힌다", pcall(load)); eq("읽지 못하면 기본 도구만", base, #rows())
+
+print(("%d passed, %d failed"):format(pass, fail))
+os.exit(fail == 0 and 0 or 1)
+LUA
+HOME=$T SHELL=/bin/zsh luajit "$T/t.lua" "$ROOT/home/dot_config/rex/launch.lua"
