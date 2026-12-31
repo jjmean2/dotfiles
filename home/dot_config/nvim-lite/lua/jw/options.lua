@@ -1,6 +1,11 @@
 -- nvim-lite(플러그인 없음)와 nvim(LazyVim)이 함께 쓰는 옵션. 플러그인에 기대지 않는 것만 둔다.
 -- nvim-lite 는 require("jw.options") 로, LazyVim 은 lua/config/options.lua 에서 dofile 로 읽는다.
 
+-- 줄 번호는 절대 번호로 보인다. LazyVim 기본값은 상대 번호(relativenumber)를 켠다.
+-- 잠깐 상대 번호로 보려면 :set rnu (LazyVim 에서는 <leader>uL 로 켜고 끈다).
+vim.opt.number = true
+vim.opt.relativenumber = false
+
 -- 인코딩: 한글 레거시 파일(cp949 / EUC-KR)을 latin1 보다 먼저 시도한다.
 -- 'fileencodings' 는 파일을 읽을 때 앞에서부터 시도해 오류 없이 읽히는 첫 인코딩을 쓴다.
 -- 기본값은 "ucs-bom,utf-8,default,latin1" 이라 UTF-8 이 아닌 한글 파일이 latin1 로 읽혀 깨져
