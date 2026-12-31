@@ -27,6 +27,10 @@
 # tmux 의 prefix y 메뉴에 더하는 이 머신의 명령. 형식과 예시는 tools.local.example (배포한다).
 .config/tmux/tools.local
 
+# nvim 의 머신별 옵션과 키맵. 공용 options.lua·keymaps.lua 가 끝에서 읽는다.
+.config/nvim/lua/config/options.local.lua
+.config/nvim/lua/config/keymaps.local.lua
+
 # mise 의 머신 전용 전역 설정. 공유 기본값은 .config/mise/conf.d/shared.toml 에 있다.
 .config/mise/config.toml
 

@@ -17,3 +17,9 @@ dofile(vim.fs.joinpath(vim.fs.dirname(vim.fn.stdpath("config")), "nvim-lite", "l
 if vim.lsp.document_color then -- 0.11 이하에는 없는 API
   vim.lsp.document_color.enable(true, nil, { style = "virtual" })
 end
+
+-- 이 머신만의 옵션. 관리 밖 파일 options.local.lua 가 있으면 맨 끝에서 읽어 위의 값을 덮어쓴다 (docs/tool-scope.md 의 C-4).
+local local_options = vim.fn.stdpath("config") .. "/lua/config/options.local.lua"
+if vim.uv.fs_stat(local_options) then
+  dofile(local_options)
+end

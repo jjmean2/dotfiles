@@ -172,6 +172,28 @@ snacks 의 `dev` 를 이 파일에서 직접 정하지 않는 이유: lazy.nvim 
 `local-projects.lua` 가 `snacks.lua` 보다 먼저 병합되고, opts 의 리스트는 통째로 교체되므로 뒤의 `snacks.lua` 가 덮어쓴다.
 `vim.g` 값은 spec 파일을 읽을 때 정해지고 `snacks.lua` 의 opts 함수는 그 뒤에 돌아서 순서와 상관없다.
 
+### 예 C-4. 이 머신의 nvim 옵션·키맵 (또는 공용에 넣기 전에 시험)
+
+```lua
+-- ~/.config/nvim/lua/config/options.local.lua  (chezmoi 관리 밖. 이 머신에만 있다)
+vim.opt.scrolloff = 8
+vim.g.autoformat = false
+```
+
+```lua
+-- ~/.config/nvim/lua/config/keymaps.local.lua  (chezmoi 관리 밖. 이 머신에만 있다)
+vim.keymap.set("n", "<leader>xx", "<cmd>echo 'local'<cr>", { desc = "Local" })
+```
+
+공용 `options.lua`·`keymaps.lua` 가 맨 끝에서 읽으므로 같은 옵션·키는 이 파일이 이긴다. 필요한 것만 만들면 되고,
+고친 뒤에는 nvim 을 다시 켠다. 머신별 autocmd 도 `options.local.lua` 에 둔다. 모든 머신에 쓸 만하면 그 줄을
+dotfiles 의 공용 파일로 옮기고 여기서는 지운다.
+
+두 이름은 `home/.chezmoiignore` 에 있어 `chezmoi unmanaged` 에 나오지 않는다. `ls ~/.config/nvim/lua/config/*.local.lua` 로 본다.
+
+파일이 둘인 이유는 읽는 시점이 달라서다. 옵션은 플러그인보다 먼저, 키맵은 시작이 끝난 뒤(`VeryLazy`)에 정해야 한다.
+플러그인을 더하거나 플러그인의 `opts` 를 바꾸는 것은 여기가 아니라 `lua/plugins/local-*.lua` 에 쓴다 (C-2).
+
 ---
 
 ## D. 이 프로젝트만: 프로젝트 안에 둔다 (dotfiles 수정 없음)
