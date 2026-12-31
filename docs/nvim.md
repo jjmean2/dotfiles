@@ -5,6 +5,10 @@ nvim 설정은 [LazyVim starter](https://github.com/LazyVim/starter) 구조다. 
 플러그인 추가·변경·끄기는 `lua/plugins/*.lua` 의 lazy.nvim spec. 기본값은 [lazyvim.org](https://www.lazyvim.org)
 (플러그인마다 "Full Spec" 이 실려 있다). 직접 조립하던 이전 설정은 git 태그 `pre-lazyvim` 에 있다.
 
+한 머신에서만 쓰거나 시험 중인 옵션·키맵은 관리 밖 `~/.config/nvim/lua/config/options.local.lua` 와
+`keymaps.local.lua` 에 둔다. 공용 `options.lua`·`keymaps.lua` 가 끝에서 읽으므로 공용 값을 이긴다:
+[`tool-scope.md`](tool-scope.md) 의 예 C-4.
+
 상태 파일 두 개는 성격이 달라서 따로 둔다.
 
 - `lazyvim.json` (저장소에서 추적): `:LazyExtras` 로 켠 extras 목록과 읽은 NEWS 버전. 어떤 기능을 켤지 정하는

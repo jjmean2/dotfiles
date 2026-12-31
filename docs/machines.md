@@ -10,7 +10,7 @@
 |---|---|---|
 | 필수 | 터미널 작업에 늘 쓰는 것. git, tmux, nvim, fzf, ripgrep, fd, jq, zoxide, zsh 플러그인과 그 설정 | `packages.yaml` 의 `packages.<os>`, 모든 설정 파일 |
 | 기능 | 머신에 따라 켜고 끄는 묶음 (아래 표). 기능 하나 = 패키지 + 전용 설정 파일 + 후처리 | `packages.yaml` 의 `packages.features.<이름>` |
-| 머신 로컬 | 이 머신만의 덮어쓰기. dotfiles 가 관리하지 않는다 | mise `config.toml`, ghostty 테마, nvim `local-*.lua` 등 ([tool-scope.md](tool-scope.md)) |
+| 머신 로컬 | 이 머신만의 덮어쓰기. dotfiles 가 관리하지 않는다 | mise `config.toml`, ghostty 테마, nvim `local-*.lua`·`options.local.lua` 등 ([tool-scope.md](tool-scope.md)) |
 
 ## 기능이 켜지는 규칙
 

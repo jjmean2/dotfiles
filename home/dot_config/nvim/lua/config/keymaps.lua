@@ -70,3 +70,9 @@ if vim.fn.has("nvim-0.13") == 1 then
   -- 'follow' 는 버퍼별 옵션이라 Snacks.toggle.option 의 기본(local scope)과 맞는다. which-key 에 켜짐·꺼짐이 보인다.
   Snacks.toggle.option("follow", { name = "Cursor Follow Mode (q=)" }):map("<leader>mf")
 end
+
+-- 이 머신만의 키맵. 관리 밖 파일 keymaps.local.lua 가 있으면 맨 끝에서 읽어 위의 키를 덮어쓴다 (docs/tool-scope.md 의 C-4).
+local local_keymaps = vim.fn.stdpath("config") .. "/lua/config/keymaps.local.lua"
+if vim.uv.fs_stat(local_keymaps) then
+  dofile(local_keymaps)
+end
