@@ -22,7 +22,7 @@
 -- 예전 prefix ctrl+q 는 iOS 앱 때문이었지만 iOS 앱은 키 시퀀스가 듣지 않는 듯해(2026-12-11 실측) 없앴다.
 --
 -- 머신마다 바꾸기: chezmoi edit-config 로 [data.rex] 에 prefix = "ctrl+a" 처럼 적고 chezmoi apply · rex config reload.
---   적지 않으면 cmd+b. 바뀌는 것은 prefix 뒤 키 전부이고, prefix 없는 단축키(alt+cmd+r 등)는 그대로다.
+--   적지 않으면 cmd+b. 바뀌는 것은 prefix 뒤 키 전부이고, prefix 없는 단축키(ctrl+[ 등)는 그대로다.
 --   ctrl 키로 바꾸면 그 키는 Rex 가 가로채 셸·nvim·Rex 안의 tmux 에 닿지 않는다 (ctrl+a 면 셸의 줄 처음, ctrl+b 면 한 글자 뒤).
 --   그래서 그때만 tmux 의 send-prefix 처럼 prefix 를 두 번 누르면 원래 키를 지금 블록에 보낸다.
 --   cmd 는 터미널 프로그램이 받을 수 없는 키라 보낼 것이 없다.
