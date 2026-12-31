@@ -11,8 +11,6 @@ vim.g.maplocalleader = "\\"
 
 -- LazyVim 기본 옵션 중 플러그인과 상관없는 것 (lazyvim/config/options.lua)
 local opt = vim.opt
-opt.number = true
-opt.relativenumber = true
 opt.cursorline = true
 opt.signcolumn = "yes"
 opt.mouse = "a"
