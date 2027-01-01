@@ -295,6 +295,8 @@ worktree-handoff here  --brief <파일|-> [--start <시작>]   [--name <이전 �
 /jw:pr-review-write 12 -- 환불 기한은 14일
 ```
 
+저장소마다 다른 기준은 그 저장소의 `REVIEW.md`·`CLAUDE.md`·`AGENTS.md` 에 적는다. PR 이 고친 것이 아니라 고치기 전의 것을 따른다.
+
 PR 을 체크아웃하거나 실행하지 않고, 게시하지 않는다. 한 번에 PR 하나만 본다.
 
 ## pr-review-handle
