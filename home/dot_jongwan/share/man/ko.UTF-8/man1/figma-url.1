@@ -1,16 +1,16 @@
 .\" figma-url(1) 한국어판. 영어판은 ../../man1/figma-url.1 이다. 두 판은 절과 옵션이 같아야 한다 (test/figma-url/run 이 본다).
 .\" 옵션을 바꾸면 명령의 짧은 사용법(usage_en, usage_ko)과 두 판을 같이 고친다.
-.TH FIGMA-URL 1 "2026-12-17" "dotfiles" "User Commands"
+.TH FIGMA-URL 1 "2027-01-01" "dotfiles" "User Commands"
 .SH 이름
 figma-url \- Figma 의 node id 나 URL 을 열 수 있는 깨끗한 URL 로 바꾼다
 .SH 사용법
 .nf
-\fBfigma\-url\fR [\fB\-o\fR | \fB\-a\fR] [\fB\-d\fR] [\fB\-t\fR \fI종류\fR] [\fB\-f\fR \fI파일\fR] [\fI노드\fR | \fIurl\fR | \fB\-\fR]
+\fBfigma\-url\fR [\fB\-o\fR] [\fB\-s\fR \fI스킴\fR] [\fB\-d\fR] [\fB\-t\fR \fI종류\fR] [\fB\-f\fR \fI파일\fR] [\fI노드\fR | \fIurl\fR | \fB\-\fR]
 .fi
 .SH 설명
 에이전트와 Figma API 는 디자인의 한 곳을 식별자 둘로 가리킨다: file key 와 node id
 (\fBkL9xQn2VwM8pYrTb4ZcHjF\fR 와 \fB14:2\fR). 브라우저와 Figma 앱은 URL 을 받는다.
-\fBfigma\-url\fR 은 식별자로 URL 을 만들어 찍고, \fB\-o\fR 나 \fB\-a\fR 를 주면 연다.
+\fBfigma\-url\fR 은 식별자로 URL 을 만들어 찍고, \fB\-o\fR 를 주면 찍는 대신 연다.
 .PP
 인자는 열 것이고, 그것이 들어 있는 파일은 \fB\-f\fR 로, \fB\-f\fR 가 없으면 \fBFIGMA_FILE\fR 로 정한다.
 둘은 자리를 바꾸지 않는다: file key 를 인자로 줄 수는 없다.
@@ -29,24 +29,27 @@ URL 은 제 파일을 가리키므로 \fB\-f\fR 와 같이 쓸 수 없고 \fBFIG
 .PP
 아무것도 조회하지 않는다: 네트워크도 토큰도 쓰지 않는다. 찍는 URL 은 Figma 가 받는 가장 짧은 꼴
 \fBhttps://www.figma.com/\fR\fI종류\fR\fB/\fR\fIkey\fR\fB?node\-id=\fR\fI노드\fR 이고, 나머지는 열릴 때 Figma 가 채운다 (\fB참고\fR 절).
+\fB\-s figma\fR 를 주면 \fBhttps://www.figma.com/\fR 대신 \fBfigma://\fR 로 시작한다.
 .SH 옵션
 .TP
-\fB\-f\fR \fI파일\fR
+\fB\-f\fR, \fB\-\-file\fR \fI파일\fR
 파일. 다음 가운데 하나다: file key. Figma URL (file key 와 파일 종류만 쓰고 그 URL 의 node 와 Dev Mode 는 쓰지 않는다).
 \fB@\fR\fI이름\fR, 곧 이름표 파일에 적은 이름 (\fB파일\fR 절). \fB\-\fR, 곧 표준 입력의 첫 줄에 있는 file key 나 URL.
 \fB\-f\fR 가 없으면 \fBFIGMA_FILE\fR 의 값을 쓴다.
 .TP
-\fB\-o\fR
-URL 을 찍지 않고 기본 브라우저로 연다 (\fBopen\fR(1). \fBopen\fR 이 없는 곳에서는 \fBxdg\-open\fR(1)).
+\fB\-o\fR, \fB\-\-open\fR
+URL 을 찍지 않고 연다 (\fBopen\fR(1). \fBopen\fR 이 없는 곳에서는 \fBxdg\-open\fR(1)).
+찍었을 바로 그 URL 을 열고, 무엇이 여는지는 URL 의 스킴이 정한다 (\fB\-s\fR).
 .TP
-\fB\-a\fR
-URL 을 찍지 않고 Figma 데스크톱 앱으로 연다. macOS 전용이다.
-그 파일이 이미 열려 있는 탭에서 그 node 로 간다.
+\fB\-s\fR, \fB\-\-scheme\fR \fI스킴\fR
+URL 의 첫머리. \fBhttps\fR (기본)는 브라우저의 것이다. \fBfigma\fR 는 \fBfigma://\fR URL 을 만들고,
+그것은 Figma 데스크톱 앱의 것이다: 찍으면 앱으로 바로 가는 링크가 된다.
+만드는 URL 만 바꾼다: \fBfigma://\fR URL 을 \fIurl\fR 이나 \fI파일\fR 로 받지는 않는다.
 .TP
-\fB\-d\fR
+\fB\-d\fR, \fB\-\-dev\fR
 Dev Mode: \fBm=dev\fR 를 붙인다. 이미 붙어 있는 URL 은 그대로 둔다.
 .TP
-\fB\-t\fR \fI종류\fR
+\fB\-t\fR, \fB\-\-type\fR \fI종류\fR
 파일 종류, 곧 경로의 첫 칸: \fBdesign\fR (기본), \fBboard\fR (FigJam), \fBslides\fR 등.
 URL 을 주면 \fB\-t\fR 가 없는 한 그 URL 의 것을 쓴다. 줄 일은 드물다: 해 본 경우에는 틀려도 Figma 가 바로잡았다 (\fB참고\fR 절).
 .TP
@@ -70,16 +73,16 @@ component key, style key, variable id 는 파일 안의 자리가 아니어서 A
 .SH 종료 상태
 .TP
 \fB0\fR
-찍었거나, 브라우저나 앱에 넘겼다.
+찍었거나, \fBopen\fR 이나 \fBxdg\-open\fR 에 넘겼다.
 .TP
 \fB1\fR
-열 수단이 없다 (\fB\-o\fR), 또는 macOS 가 아니다 (\fB\-a\fR).
+\fBopen\fR 도 \fBxdg\-open\fR 도 없어 열 수 없다 (\fB\-o\fR).
 .TP
 \fB2\fR
 사용법 오류, 파일을 주지 않았다, 그런 \fI이름\fR 이 없다, 또는 \fI파일\fR · \fI노드\fR · \fIurl\fR 이 그 꼴이 아니다.
 표준 입력에서 읽은 값은 알림에 되찍지 않는다.
 .PP
-\fB\-o\fR 와 \fB\-a\fR 에서 \fBopen\fR 이 실패하면 그 종료 상태.
+\fB\-o\fR 에서 \fBopen\fR 이나 \fBxdg\-open\fR 이 실패하면 그 종료 상태.
 .SH 환경 변수
 .TP
 \fBFIGMA_FILE\fR
@@ -113,11 +116,14 @@ URL 로 적으면 파일 종류가 이름과 함께 남는다 (FigJam 보드나 
 \fBfigma\-url \-f kL9xQn2VwM8pYrTb4ZcHjF 14:2\fR
 \fBhttps://www.figma.com/design/kL9xQn2VwM8pYrTb4ZcHjF?node\-id=14\-2\fR 를 찍는다.
 .TP
-\fBfigma\-url \-a \-f @ds 14:2\fR
+\fBfigma\-url \-o \-s figma \-f @ds 14:2\fR
 앱에서 \fBds\fR 라는 파일의 그 node 로 간다.
 .TP
-\fBFIGMA_FILE=@ds figma\-url \-a 14:2\fR
+\fBFIGMA_FILE=@ds figma\-url \-o \-s figma 14:2\fR
 같은 일을, 파일은 환경 변수에서.
+.TP
+\fBfigma\-url \-s figma \-f kL9xQn2VwM8pYrTb4ZcHjF 14:2\fR
+앱에서 열리는 링크 \fBfigma://design/kL9xQn2VwM8pYrTb4ZcHjF?node\-id=14\-2\fR 를 찍는다.
 .TP
 \fBfigma\-url 'https://www.figma.com/design/kL9xQn2VwM8pYrTb4ZcHjF/Name?node\-id=14\-2&t=abc123'\fR
 복사한 URL 을 정리한다: 같은 node, 이름과 \fBt=\fR 없이.
@@ -137,10 +143,10 @@ Figma 가 이 URL 들을 어떻게 다루는지는 2026-12-15 에 Design 파일 
 \fBfile\fR, \fBboard\fR, \fBslides\fR 로 부르면 \fBdesign\fR 으로 돌려보낸다. \fBnode\-id=14:2\fR 와 \fBnode\-id=14%3A2\fR 는 \fB14\-2\fR 가 된다.
 \fBm=dev\fR 는 남는다. \fBnode\-id\fR 가 없으면 첫 페이지가 열린다.
 .PP
-앱: \fBhttps\fR URL 을 \fBopen \-a Figma\fR 로 넘기면 새 탭 없이 그 node 로 간다.
-\fBfigma://\fR URL 도 그렇지만 \fBnode\-id\fR 에 콜론이 있으면 다른 node 로 갔다. 그래서 \fBfigma\-url\fR 은 그 스킴을 쓰지 않는다.
+앱: \fBfigma://\fR URL 은 새 탭 없이 그 node 로 간다. \fBnode\-id\fR 에 콜론이 있으면 다른 node 로 갔다.
+\fBfigma\-url\fR 은 늘 하이픈으로 쓴다. 앱에 열려 있지 않은 파일도 열리고 \fBm=dev\fR 도 된다 (이 둘은 2027-01-01 에 해 보았다).
 .PP
-해 보지 못한 것: 앱에 열려 있지 않은 파일. FigJam 파일을 \fBdesign\fR 으로 부르기.
+해 보지 못한 것: 파일 종류가 틀린 \fBfigma://\fR URL. FigJam 파일을 \fBdesign\fR 으로 부르기.
 branch key 로 만든 URL 이 그 branch 를 여는지. 인스턴스 id 가 \fB%3B\fR 로 열리는지.
 .PP
 \fBfigma\-url\fR 은 \fB\-\fR 로 시킬 때만 표준 입력을 읽는다. 에이전트처럼 닫히지 않는 파이프를
@@ -149,5 +155,7 @@ branch key 로 만든 URL 이 그 branch 를 여는지. 인스턴스 id 가 \fB%
 처음에는 파일이 첫 인자였다 (\fBfigma\-url\fR \fI파일\fR [\fI노드\fR]). 그 꼴은 없앴다:
 파일을 생략할 수 있게 하려면 하나뿐인 인자가 어느 쪽인지를 꼴로 가려야 하는데, \fB14\fR 는 둘 다로 읽힌다.
 이제 file key 를 인자로 주면 \fB\-f\fR 를 알려 주는 오류가 난다.
+.PP
+\fB\-a\fR 는 URL 을 앱으로 여는 옵션이었다. 이것도 없앴고, 주면 \fB\-o \-s figma\fR 를 알려 주는 오류가 난다.
 .SH 함께 보기
 \fBopen\fR(1), \fBpbpaste\fR(1)

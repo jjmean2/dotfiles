@@ -4,7 +4,7 @@
 #   test/figma-url/run        실패한 항목이 있으면 종료 코드 1
 #
 # 이름표 파일(XDG_CONFIG_HOME)과 FIGMA_FILE 은 임시 디렉터리의 것으로 바꿔서, 이 머신의 설정이 섞이지 않는다.
-# -o · -a 는 PATH 앞의 가짜 open · xdg-open · uname 으로 본다: 무엇을 넘겼는지만 적고 아무것도 열지 않는다.
+# -o 는 PATH 앞의 가짜 open · xdg-open 으로 본다: 무엇을 넘겼는지만 적고 아무것도 열지 않는다.
 # stdin 은 늘 정해 준다 (기본은 /dev/null). 이 스크립트를 부른 쪽의 stdin 이 닫히지 않는 파이프여도 멈추지 않게.
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 D=$ROOT/home/dot_jongwan/bin/executable_figma-url
@@ -68,6 +68,18 @@ is "값을 붙여 쓴 -f" "$BASE/design/$K?node-id=14-2" "-f$K" 14:2
 is "붙여 쓴 옵션 끝의 -f" "$BASE/design/$K?node-id=14-2&m=dev" -df "$K" 14:2
 is "-- 뒤는 인자" "$BASE/design/$K?node-id=14-2" -f "$K" -- 14:2
 is "-f 는 뒤의 것이 이긴다" "$BASE/design/$K?node-id=1-2" -f "$K2" -f "$K" 1:2
+
+# --- 스킴 (-s) ---------------------------------------------------------------------
+is "-s figma 는 앱의 URL, node id 는 하이픈으로 (콜론이면 앱이 다른 node 로 간다)" "figma://design/$K?node-id=14-2" -s figma -f "$K" 14:2
+is "-s figma 에 %3A 로 준 node id 도 하이픈으로" "figma://design/$K?node-id=14-2" -s figma -f "$K" 14%3A2
+is "-s figma 와 파일만" "figma://design/$K" -s figma -f "$K"
+is "-s figma 와 -d, -t" "figma://board/$K?node-id=14-2&m=dev" -s figma -d -t board -f "$K" 14:2
+is "-s figma 는 URL 을 앱의 URL 로 바꾼다" "figma://design/$K?node-id=14-2" -s figma "$U"
+is "-s https 는 기본과 같다" "$BASE/design/$K?node-id=14-2" -s https -f "$K" 14:2
+is "-s 는 뒤의 것이 이긴다" "$BASE/design/$K" -s figma -s https -f "$K"
+is "값을 붙여 쓴 -sfigma" "figma://design/$K" -sfigma -f "$K"
+is "붙여 쓴 옵션 -ds figma" "figma://design/$K?m=dev" -ds figma -f "$K"
+is "긴 옵션" "figma://board/$K?node-id=14-2&m=dev" --scheme figma --dev --type board --file "$K" 14:2
 
 # -f 에 URL: file key 와 종류만 쓴다
 is "-f 의 URL 에서 file key 를 쓴다" "$BASE/design/$K?node-id=18-2" -f "$U" 18:2
@@ -205,8 +217,13 @@ err "붙여 쓴 옵션 속의 모르는 옵션은 2" "unknown option: -x" -dx -f
 err "-t 에 값이 없으면 2" "-t needs a value" -t
 err "-t 의 값이 종류 꼴이 아니면 2" "not a file type" -t 'a/b' -f "$K"
 err "-f 에 값이 없으면 2" "-f needs a value" -f
+err "-s 에 값이 없으면 2" "-s needs a value" -s
+err "긴 옵션에 값이 없으면 그 이름으로 알린다" "--scheme needs a value" --scheme
+err "-s 의 값이 모르는 스킴이면 2" "not a scheme: app (https or figma)" -s app -f "$K"
+err "없앤 -a 는 2, 대신 쓸 것을 알린다" "-a is gone: use -o -s figma" -a -f "$K" 14:2
+err "붙여 쓴 -da 도 알린다" "-a is gone: use -o -s figma" -da -f "$K" 14:2
 
-# --- 열기 (-o, -a) -----------------------------------------------------------------
+# --- 열기 (-o) ---------------------------------------------------------------------
 mkdir -p "$T/mac" "$T/linux" "$T/none"
 for d in mac linux none; do
   for tool in bash cat readlink; do ln -s "$(command -v $tool)" "$T/$d/$tool"; done
@@ -220,10 +237,7 @@ cat > "$T/linux/xdg-open" <<'EOF'
 #!/bin/sh
 printf 'xdg-open' >> "$FAKE_LOG"; for a in "$@"; do printf ' [%s]' "$a" >> "$FAKE_LOG"; done; echo >> "$FAKE_LOG"
 EOF
-printf '#!/bin/sh\necho Darwin\n' > "$T/mac/uname"
-printf '#!/bin/sh\necho Linux\n' > "$T/linux/uname"
-printf '#!/bin/sh\necho Linux\n' > "$T/none/uname"
-chmod +x "$T"/*/open "$T"/*/xdg-open "$T"/*/uname 2>/dev/null
+chmod +x "$T/mac/open" "$T/linux/xdg-open"
 export FAKE_LOG=$T/log
 open_run() {  # <mac|linux|none> <인자...>
   local os=$1; shift
@@ -234,25 +248,27 @@ open_run() {  # <mac|linux|none> <인자...>
 open_run mac -o -f "$K" 14:2
 if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ "$LOG" = "open [$BASE/design/$K?node-id=14-2]" ]; then ok "-o 는 open 에 URL 을 넘기고 찍지 않는다"
 else no "-o (rc=$RC)" "$OUT$LOG"; fi
-open_run mac -a -f "$K" 14:2
-if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ "$LOG" = "open [-a] [Figma] [$BASE/design/$K?node-id=14-2]" ]; then ok "-a 는 open -a Figma 에 https URL 을 넘긴다"
-else no "-a (rc=$RC)" "$OUT$LOG"; fi
-open_run mac -ad "$U"
-if [ "$RC" = 0 ] && [ "$LOG" = "open [-a] [Figma] [$BASE/design/$K?node-id=14-2&m=dev]" ]; then ok "-ad 와 URL"
-else no "-ad (rc=$RC)" "$OUT$LOG"; fi
+open_run mac -o -s figma -f "$K" 14:2
+if [ "$RC" = 0 ] && [ -z "$OUT" ] && [ "$LOG" = "open [figma://design/$K?node-id=14-2]" ]; then ok "-o -s figma 는 open 에 앱의 URL 을 넘긴다"
+else no "-o -s figma (rc=$RC)" "$OUT$LOG"; fi
+open_run mac -ods figma "$U"
+if [ "$RC" = 0 ] && [ "$LOG" = "open [figma://design/$K?node-id=14-2&m=dev]" ]; then ok "-ods figma 와 URL"
+else no "-ods figma (rc=$RC)" "$OUT$LOG"; fi
+open_run mac --open -f "$K"
+if [ "$RC" = 0 ] && [ "$LOG" = "open [$BASE/design/$K]" ]; then ok "--open"; else no "--open (rc=$RC)" "$OUT$LOG"; fi
+open_run mac -s figma -f "$K" 14:2
+if [ "$RC" = 0 ] && [ -z "$LOG" ] && [ "$OUT" = "figma://design/$K?node-id=14-2" ]; then ok "-s figma 만으로는 열지 않는다"
+else no "-s figma 만 (rc=$RC)" "$OUT$LOG"; fi
 FAKE_OPEN_RC=7 open_run mac -o -f "$K"
 if [ "$RC" = 7 ]; then ok "open 이 실패하면 그 종료 상태"; else no "open 실패 (rc=$RC)" "$OUT"; fi
 open_run linux -o -f "$K" 14:2
 if [ "$RC" = 0 ] && [ "$LOG" = "xdg-open [$BASE/design/$K?node-id=14-2]" ]; then ok "open 이 없으면 xdg-open"
 else no "xdg-open (rc=$RC)" "$OUT$LOG"; fi
-open_run linux -a -f "$K" 14:2
-if [ "$RC" = 1 ] && has "macOS" && [ -z "$LOG" ]; then ok "-a 는 macOS 가 아니면 1, 아무것도 열지 않는다"
-else no "-a linux (rc=$RC)" "$OUT$LOG"; fi
 open_run none -o -f "$K"
 if [ "$RC" = 1 ] && has "no open or xdg-open"; then ok "-o 에 열 수단이 없으면 1"; else no "-o none (rc=$RC)" "$OUT"; fi
-FIGMA_FILE=@ds open_run mac -a 14:2
-if [ "$RC" = 0 ] && [ "$LOG" = "open [-a] [Figma] [$BASE/design/$K?node-id=14-2]" ]; then ok "FIGMA_FILE=@이름 과 -a"
-else no "FIGMA_FILE 과 -a (rc=$RC)" "$OUT$LOG"; fi
+FIGMA_FILE=@ds open_run mac -o -s figma 14:2
+if [ "$RC" = 0 ] && [ "$LOG" = "open [figma://design/$K?node-id=14-2]" ]; then ok "FIGMA_FILE=@이름 과 -o -s figma"
+else no "FIGMA_FILE 과 -o -s figma (rc=$RC)" "$OUT$LOG"; fi
 open_run mac -o -f 'bad key' 1:2
 if [ "$RC" = 2 ] && [ -z "$LOG" ]; then ok "값이 틀리면 열지 않는다"; else no "틀린 값에 -o (rc=$RC)" "$OUT$LOG"; fi
 
@@ -263,6 +279,14 @@ OUT=$(LANG=ko_KR.UTF-8 bash "$D" -h 2>&1)
 if has "사용법: figma-url"; then ok "-h 한국어 로캘"; else no "-h 한국어" "$OUT"; fi
 # 짧은 사용법의 예가 실제로 그 URL 을 낸다
 is "-h 의 예" "$BASE/design/$K?node-id=14-2" $(LANG=C bash "$D" -h | sed -n 's/^ *figma-url \(-f [A-Za-z0-9]\{1,\} [0-9:]\{1,\}\)$/\1/p')
+# 짧은 사용법의 FIGMA_FILE=@ds 예를 적힌 인자 그대로 돌린다 (없앤 옵션이 예에 남지 않게)
+for l in C ko_KR.UTF-8; do
+  ex=$(LANG=$l bash "$D" -h | sed -n 's/^ *FIGMA_FILE=@ds figma-url //p')
+  # shellcheck disable=SC2086  # 예의 인자를 나눈다
+  FIGMA_FILE=@ds open_run mac $ex
+  if [ -n "$ex" ] && [ "$RC" = 0 ] && [ "$LOG" = "open [figma://design/$K?node-id=14-2]" ]; then ok "-h 의 FIGMA_FILE 예 ($l)"
+  else no "-h 의 FIGMA_FILE 예 ($l, rc=$RC)" "$ex: $OUT$LOG"; fi
+done
 # case 문의 옵션이 짧은 사용법 두 벌과 man 페이지 두 벌에 모두 있는가
 opts=$(sed -n '/^main()/,/^}/p' "$D" | grep -oE '^ +-[^)]*\)' | tr '|' '\n' | sed -E 's/^ +//; s/[)=*]+$//' \
   | grep -E '^-[a-z]$|^--[a-z][a-z-]+$' | sort -u)
