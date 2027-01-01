@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# figma-url: Figma 의 식별자(file key, node id)나 URL 을, 열 수 있는 깨끗한 URL 로 바꾼다. 찍기만 하거나, 브라우저·앱으로 연다.
+# figma-url: Figma 의 식별자(file key, node id)나 URL 을, 열 수 있는 깨끗한 URL 로 바꾼다. 찍거나(기본), 그 URL 을 연다(-o).
 #
 # 사용자 문서의 원본은 man 페이지다: ../share/man/man1/figma-url.1 (영어), ../share/man/ko.UTF-8/man1/figma-url.1 (한국어).
 # `-h` 의 짧은 사용법은 아래 usage_en · usage_ko, `--help` 는 그 man 페이지를 연다.
@@ -7,15 +7,16 @@
 #
 # 네트워크도 토큰도 쓰지 않는다. 글자만 바꾼다. 그래서 내놓는 URL 은 Figma 가 알아서 바로잡아 주는 가장 짧은 꼴이다:
 #   https://www.figma.com/<종류>/<file key>?node-id=<node id>
+#   figma://<종류>/<file key>?node-id=<node id>               (-s figma)
 # 실측한 것 (2026-12-15, 로그인한 Chrome 과 Figma 데스크톱 앱 126.13.5, Design 파일 하나로):
 #   - 이름 칸이 없어도 열리고, Figma 가 이름을 채운다.
 #   - 종류 칸이 틀려도 (Design 파일을 /file/ · /board/ · /slides/ 로) 맞는 종류로 바로잡는다. 그래서 기본값은 design 하나다.
 #     반대 방향(FigJam 파일을 /design/ 으로)은 보지 못했다.
 #   - node-id 는 1:2 · 1%3A2 로 줘도 1-2 로 바로잡는다. m=dev 는 그대로 남는다 (Dev Mode). node-id 가 없으면 첫 페이지.
-#   - 앱: `open -a Figma <https URL>` 이 그 node 로 간다 (새 탭 없이). figma://design/<key>?node-id=1-2 도 되지만,
-#     figma:// 에 콜론(1:2)을 주면 엉뚱한 node 로 갔다. 여기서는 https URL 에 하이픈만 쓴다.
-#     그 파일이 앱에 이미 열려 있는 때만 보았다. 닫혀 있는 파일은 보지 못했다.
+#   - 앱: figma://design/<key>?node-id=1-2 가 그 node 로 간다 (새 탭 없이). 콜론(1:2)을 주면 엉뚱한 node 로 갔다.
+#     그래서 node-id 는 늘 하이픈으로 쓴다. 앱에 열려 있지 않은 파일과 m=dev 도 열린다 (이 둘은 2027-01-01 에 확인).
 # 실측하지 못한 것:
+#   - figma:// 에서 종류 칸이 틀렸을 때 (Design 파일을 figma://board/ 로). 바로잡는 것은 브라우저에서만 보았다.
 #   - branch URL (<종류>/<file key>/branch/<branch key>/…). 꼴과 "branch key 를 file key 자리에 쓴다"는 Figma 의 MCP 안내와
 #     REST API 문서에 있다. branch key 로 만든 URL 이 브라우저에서 그 branch 를 여는지는 보지 못했다.
 #   - 인스턴스 안쪽 node id (I1:2;3:4). ; 를 %3B 로 바꾸는 것은 URL 규칙에 따른 것이고 열어 보지는 못했다.
@@ -24,6 +25,10 @@
 # (gh 가 저장소를 -R · GH_REPO 로 받고 위치 인자로는 그 안의 대상만 받는 것과 같다.) 처음에는 `<파일> [<노드>]` 였는데,
 # 파일을 기본값으로 생략하게 하려면 인자 하나가 파일인지 node 인지를 꼴로 맞혀야 했고, 14 같은 값은 둘 다로 읽혔다.
 # 위치 인자가 URL 인지 node id 인지는 :// 로 가린다. 이것은 한 자리가 같은 것의 두 표기를 받는 것이라 역할은 그대로다.
+#
+# 찍을지 열지(-o)와 어떤 URL 인지(-s)는 따로 정하고, -o 는 찍었을 바로 그 URL 을 연다. 어느 앱이 여는지는 스킴이 정하므로
+# 앱을 고르는 옵션은 없다. 처음에는 -a 가 https URL 을 `open -a Figma` 로 넘겼는데, 앱의 URL 을 찍을 길이 없고 -o 와
+# 겹쳐서 없앴다. -a 를 주면 -o -s figma 를 알려 준다.
 #
 # 파일의 이름표(@이름)는 ~/.config/figma-url/files 에서 찾는다. 그 파일은 머신마다 손으로 쓰고 이 저장소에 넣지 않는다
 # (저장소는 공개이고 file key 는 아는 사람이 파일을 찾아갈 수 있는 값이다).
@@ -51,7 +56,7 @@ usage() {
 }
 usage_en() {
   cat <<'EOF'
-usage: figma-url [-o | -a] [-d] [-t <type>] [-f <file>] [<node> | <url> | -]
+usage: figma-url [-o] [-s <scheme>] [-d] [-t <type>] [-f <file>] [<node> | <url> | -]
 
 Turn a Figma node id or URL into a clean URL that opens.
 
@@ -60,24 +65,25 @@ Turn a Figma node id or URL into a clean URL that opens.
     -            the first line of stdin: a URL or a node id
                  With none of them, the file itself
 
-    -f <file>    the file: a file key, a Figma URL, or @<name> from
-                 ~/.config/figma-url/files. - reads it from stdin
-                 Default: $FIGMA_FILE
-    -o           open it in the default browser instead of printing
-    -a           open it in the Figma desktop app (macOS)
-    -d           Dev Mode (adds m=dev)
-    -t <type>    the kind of file in the path: design (default), board, slides ...
-                 A URL keeps its own
-    -h           this usage. --help opens the manual
+    -f, --file <file>      the file: a file key, a Figma URL, or @<name> from
+                           ~/.config/figma-url/files. - reads it from stdin
+                           Default: $FIGMA_FILE
+    -o, --open             open the URL instead of printing it
+    -s, --scheme <scheme>  https (default), for a browser, or figma,
+                           for the Figma desktop app
+    -d, --dev              Dev Mode (adds m=dev)
+    -t, --type <type>      the kind of file in the path: design (default),
+                           board, slides ... A URL keeps its own
+    -h                     this usage. --help opens the manual
 
     figma-url -f kL9xQn2VwM8pYrTb4ZcHjF 14:2
-    FIGMA_FILE=@ds figma-url -a 14:2
+    FIGMA_FILE=@ds figma-url -o -s figma 14:2
     pbpaste | figma-url -
 EOF
 }
 usage_ko() {
   cat <<'EOF'
-사용법: figma-url [-o | -a] [-d] [-t <종류>] [-f <파일>] [<노드> | <url> | -]
+사용법: figma-url [-o] [-s <스킴>] [-d] [-t <종류>] [-f <파일>] [<노드> | <url> | -]
 
 Figma 의 node id 나 URL 을 열 수 있는 깨끗한 URL 로 바꾼다.
 
@@ -86,18 +92,18 @@ Figma 의 node id 나 URL 을 열 수 있는 깨끗한 URL 로 바꾼다.
     -            stdin 의 첫 줄: URL 이나 node id
                  셋 다 없으면 파일 자체
 
-    -f <파일>    파일: file key, Figma URL, 또는 ~/.config/figma-url/files 의
-                 @<이름>. - 는 stdin 에서 읽는다
-                 기본값: $FIGMA_FILE
-    -o           찍지 않고 기본 브라우저로 연다
-    -a           Figma 데스크톱 앱으로 연다 (macOS)
-    -d           Dev Mode (m=dev 를 붙인다)
-    -t <종류>    경로의 파일 종류: design (기본), board, slides ...
-                 URL 을 주면 그 URL 의 것을 쓴다
-    -h           이 사용법. --help 는 설명서를 연다
+    -f, --file <파일>      파일: file key, Figma URL, 또는
+                           ~/.config/figma-url/files 의 @<이름>.
+                           - 는 stdin 에서 읽는다. 기본값: $FIGMA_FILE
+    -o, --open             URL 을 찍지 않고 연다
+    -s, --scheme <스킴>    https (기본, 브라우저) 나 figma (Figma 데스크톱 앱)
+    -d, --dev              Dev Mode (m=dev 를 붙인다)
+    -t, --type <종류>      경로의 파일 종류: design (기본), board, slides ...
+                           URL 을 주면 그 URL 의 것을 쓴다
+    -h                     이 사용법. --help 는 설명서를 연다
 
     figma-url -f kL9xQn2VwM8pYrTb4ZcHjF 14:2
-    FIGMA_FILE=@ds figma-url -a 14:2
+    FIGMA_FILE=@ds figma-url -o -s figma 14:2
     pbpaste | figma-url -
 EOF
 }
@@ -226,24 +232,28 @@ resolve_file() {  # <값> <출처: opt | env | stdin>
 }
 
 main() {
-  local how=print file="" file_set="" target="" target_set="" target_stdin="" have_url="" hint="" url sep rest head
+  local open="" scheme=https file="" file_set="" target="" target_set="" target_stdin="" have_url="" hint="" url sep rest head
   while [ $# -gt 0 ]; do
     case $1 in
-      -o) how=browser ;;
-      -a) how=app ;;
-      -d) DEV=1 ;;
-      -t) [ $# -ge 2 ] || die "-t needs a value"
+      -o|--open) open=1 ;;
+      -s|--scheme) [ $# -ge 2 ] || die "$1 needs a value"
+          scheme=$2; shift
+          case $scheme in https | figma) ;; *) die "not a scheme: $scheme (https or figma)" ;; esac ;;
+      -d|--dev) DEV=1 ;;
+      -t|--type) [ $# -ge 2 ] || die "$1 needs a value"
           TYPE=$2; shift
           case $TYPE in '' | *[!a-z]*) die "not a file type: $TYPE" ;; esac ;;
-      -f) [ $# -ge 2 ] || die "-f needs a value"
+      -f|--file) [ $# -ge 2 ] || die "$1 needs a value"
           file=$2 file_set=1; shift ;;
       -h) usage; exit 0 ;;
       --help) manual; exit 0 ;;
       --) shift; break ;;
       -) break ;;
-      # 붙여 쓴 것을 편다: -tboard → -t board, -ad → -a -d
-      -[tf]?*) rest=${1#-?}; head=${1%"$rest"}; shift; set -- "$head" "$rest" "$@"; continue ;;
-      -[oadh]?*) rest=${1#-?}; head=${1%"$rest"}; shift; set -- "$head" "-$rest" "$@"; continue ;;
+      # 붙여 쓴 것을 편다: -tboard → -t board, -od → -o -d
+      -[tfs]?*) rest=${1#-?}; head=${1%"$rest"}; shift; set -- "$head" "$rest" "$@"; continue ;;
+      # 없앤 옵션. [a] 로 적어 테스트가 모으는 옵션 목록에 들지 않게 한다
+      -[a]*) die "-a is gone: use -o -s figma" ;;
+      -[odh]?*) rest=${1#-?}; head=${1%"$rest"}; shift; set -- "$head" "-$rest" "$@"; continue ;;
       -*) die "unknown option: $1 (see -h)" ;;
       *) break ;;
     esac
@@ -303,22 +313,20 @@ main() {
     die "no file: give -f <file> or set FIGMA_FILE"
   fi
 
-  url="https://www.figma.com/${TYPE:-design}/$KEY"
+  case $scheme in
+    figma) url=figma:// ;;
+    *) url=https://www.figma.com/ ;;
+  esac
+  url="$url${TYPE:-design}/$KEY"
   sep='?'
   if [ -n "$NODE" ]; then url="$url${sep}node-id=$NODE"; sep='&'; fi
   if [ -n "$DEV" ]; then url="$url${sep}m=dev"; fi
 
-  case $how in
-    print) printf '%s\n' "$url" ;;
-    browser)
-      if command -v open >/dev/null 2>&1; then open "$url"
-      elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url"
-      else die "no open or xdg-open to open a URL with" 1
-      fi ;;
-    app)
-      [ "$(uname -s)" = Darwin ] || die "-a needs the Figma desktop app (macOS)" 1
-      open -a Figma "$url" ;;
-  esac
+  if [ -z "$open" ]; then printf '%s\n' "$url"
+  elif command -v open >/dev/null 2>&1; then open "$url"
+  elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$url"
+  else die "no open or xdg-open to open a URL with" 1
+  fi
 }
 
 main "$@"
