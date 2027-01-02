@@ -506,7 +506,7 @@ tmux-dev 가 남긴 `-2` 꼴의 보관은 그 이름의 브랜치로 보이고 `
 | 파일 | 바뀌는 것 |
 |---|---|
 | `wtp` | 없어진다. `wtr path` 와 `wtr init` 이 대신한다 |
-| `branch-worktree` (jw) | 없어진다. `find` → `wtr find`, `ensure` → `wtr add`. 스택 테스트가 `test/wtr/run` 으로 온다. `pr-review-fetch` 도 `wtr find` 를 쓴다 |
+| `branch-worktree` (jw) | 없어진다. `find` → `wtr find`, `ensure` → `wtr add`. 스택 테스트가 `test/wtr/run` 으로 온다. `pr-review-fetch` 도 `wtr find` 를 쓴다 (jw 0.19.0 부터는 쓰지 않는다) |
 | `worktree-handoff` (jw) | `wtr` 를 이름으로 부른다. `create=git\|tmux-dev` 설정과 git 으로 물러나는 길을 없앤다. `plan` 이 `wtr` 가 없으면 알린다 |
 | `tmux-dev-worktree` | 위치 규칙, 목록 파싱, 만들기, dirty·서브모듈 검사, 휴지통, 보관, 상태 계산과 캐시를 잃는다. 피커와 tmux 쪽이 남는다. `--path` · `--archived` · `--empty-trash` 와 `tmux-dev.worktree.*` 설정도 없어진다 |
 | `tmux-dev worktree --hook-create/remove` | 없어진다. Claude 가 만드는 워크트리는 `wtr` 를 거치지 않아도 된다 (읽기가 위치와 무관하다). 필요해지면 jw 플러그인의 얇은 연결로 둔다 (JSON 을 읽어 `wtr add`·`wtr rm` 을 부른다) |

@@ -16,7 +16,8 @@
 
 - 기본: 같은 세션·같은 워크트리에서 브랜치만 바꿔 이어 간다 (`gh stack` 이 있으면 `gh stack add <브랜치>`,
   없으면 `git switch -c <브랜치>`).
-- 아래 브랜치를 고칠 때는 체크아웃을 바꾸지 않고 fixup 커밋 + `git -c sequence.editor=: rebase -i --autosquash --update-refs --keep-base <스택의 base>`.
+- 아래 브랜치를 고칠 때는 그 브랜치로 `git switch` 해서 새 커밋으로 고치고, `gh stack rebase --upstack --no-trunk` 로 위 브랜치들에 반영한다
+  (`gh stack` 이 안 되면 `git rebase --update-refs --onto <고친 브랜치> <예전 끝> <맨 위 브랜치>`). 여럿을 고치면 아래부터 하고, 충돌하면 중단하고 알린다.
 - 아래 브랜치로 따로 워크트리를 만들지 않는다. 그 브랜치를 체크아웃할 수 없게 되고 `--update-refs` 도 그 브랜치를 옮기지 않는다.
 
 ## 정한 작업을 넘기기

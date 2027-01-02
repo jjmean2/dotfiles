@@ -1,59 +1,92 @@
 #!/usr/bin/env bash
-# pr-review-reply — 리뷰 스레드 하나에 답글을 달고, 원하면 해결(resolve) 처리한다.
+# pr-review-reply — 한 PR 의 리뷰 스레드들에 답글을 달고, 고른 것은 해결(resolve) 처리한다.
 #
-#   pr-review-reply [--pr <PR 번호|URL|브랜치>] --thread <thread_id> [--body-file <파일>] [--resolve]
+#   pr-review-reply <PR 번호|URL|브랜치> <답글 파일>
 #
-# --thread     스레드의 GitHub 노드 ID (pr-review-fetch 의 thread_id, PRRT_…). 댓글 ID 가 아니다
-# --body-file  답글 본문 파일 (마크다운). 비어 있으면(공백뿐이어도) 멈춘다. 없으면 답글 없이 해결만 한다
-# --resolve    답글 뒤에 스레드를 해결 처리한다. 이미 해결돼 있으면 건너뛴다
-# --pr         호스트를 정하는 데만 쓴다 (GitHub Enterprise). 없으면 gh 의 기본 호스트
+# 답글 파일은 JSON 배열이다. 원소 하나가 스레드 하나:
+#   thread_id  스레드의 GitHub 노드 ID (pr-review-fetch 의 thread_id, PRRT_…). 댓글 ID 가 아니다
+#   seen       분석할 때 본 댓글 수 (pr-review-fetch 의 comments_total)
+#   body       답글 본문 (마크다운). 없으면 답글 없이 해결만 한다
+#   resolve    true 면 답글 뒤에 해결 처리한다
 #
-# 상태 재확인(새 댓글, 권한)은 부르는 쪽이 pr-review-fetch --threads 로 먼저 한다. 이 스크립트는 쓰기만 한다.
-# 출력 (JSON 한 줄): thread_id · reply_url (답글을 달았으면) · resolved
+# 파일에 잘못된 것이 하나라도 있으면 아무것도 쓰지 않고 멈춘다. 쓰기 직전에 스레드마다 지금 상태를 다시 보고, 이미 해결됐거나
+# 댓글 수가 seen 과 다르면 (그 사이 누가 댓글을 달았다) 건너뛴다. 그래서 같은 파일로 다시 불러도 답글이 두 번 달리지 않는다.
+#
+# 출력 (JSON 배열, 스레드마다 하나): thread_id · status (done | skipped | failed) · note (건너뛰거나 실패한 까닭) ·
+#   reply_url · resolved · new_comments (seen 뒤에 달린 댓글. 마지막 20개 안에서)
+# 실패한 스레드가 있어도 나머지는 계속하고 종료 코드 1 로 끝난다.
 set -euo pipefail
 
 die() { echo "pr-review-reply: $*" >&2; exit 1; }
 
-pr=""; thread=""; body_file=""; resolve=false
-while [ $# -gt 0 ]; do
-  case $1 in
-    --pr) [ $# -ge 2 ] || die "--pr 에 값이 없습니다"; pr=$2; shift 2 ;;
-    --thread) [ $# -ge 2 ] || die "--thread 에 값이 없습니다"; thread=$2; shift 2 ;;
-    --body-file) [ $# -ge 2 ] || die "--body-file 에 값이 없습니다"; body_file=$2; shift 2 ;;
-    --resolve) resolve=true; shift ;;
-    -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    *) die "unknown argument: $1" ;;
-  esac
-done
+case ${1:-} in -h|--help) sed -n '2,/^set -euo/{/^set -euo/d;p;}' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;; esac
+[ $# -eq 2 ] || die "쓰는 법: pr-review-reply <PR> <답글 파일>"
+pr=$1; file=$2
 command -v gh >/dev/null || die "gh 가 PATH 에 없습니다 (설치 후 gh auth login)"
 command -v jq >/dev/null || die "jq 가 PATH 에 없습니다"
-[[ $thread =~ ^PRRT_[A-Za-z0-9_=-]+$ ]] || die "--thread 는 리뷰 스레드 ID(PRRT_…)여야 합니다: ${thread:-(없음)}"
-[ -n "$body_file" ] || $resolve || die "--body-file 이나 --resolve 중 하나는 있어야 합니다"
-if [ -n "$body_file" ]; then
-  [ -f "$body_file" ] || die "본문 파일이 없습니다: $body_file"
-  grep -q '[^[:space:]]' "$body_file" || die "본문이 비어 있습니다: $body_file"
-fi
+[ -f "$file" ] || die "답글 파일이 없습니다: $file"
+items=$(jq -c . "$file") || die "답글 파일이 JSON 이 아닙니다: $file"
 
-hostopt=()
-if [ -n "$pr" ]; then
-  u=$(gh pr view "$pr" --json url -q .url) || die "PR 을 찾지 못했습니다: $pr"
-  IFS=/ read -r _ _ h _ <<<"$u"; hostopt=(--hostname "$h")
-fi
-gql() { gh api graphql ${hostopt[@]+"${hostopt[@]}"} "$@"; }
+bad=$(jq -r '
+  if type != "array" or length == 0 then "비어 있지 않은 배열이어야 합니다"
+  else (to_entries[] | "\(.key + 1)번째: " as $at | .value
+    | if type != "object" then $at + "객체가 아닙니다"
+      else
+        (if (.thread_id | type) != "string" or (.thread_id | test("^PRRT_[A-Za-z0-9_=-]+$") | not)
+         then $at + "thread_id 는 리뷰 스레드 ID(PRRT_…)여야 합니다" else empty end),
+        (if (.seen | type) != "number" then $at + "seen (분석할 때 본 댓글 수)이 없습니다" else empty end),
+        (if has("body") and ((.body | type) != "string" or (.body | test("\\S") | not)) then $at + "body 가 비어 있습니다" else empty end),
+        (if has("resolve") and (.resolve | type) != "boolean" then $at + "resolve 는 true 나 false 입니다" else empty end),
+        (if (has("body") or .resolve == true) then empty else $at + "body 나 resolve 중 하나는 있어야 합니다" end)
+      end),
+    (group_by(.thread_id?)[] | select(length > 1) | "같은 스레드가 두 번 있습니다: \(.[0].thread_id?)")
+  end' <<<"$items") || die "답글 파일의 꼴이 틀렸습니다: $file"
+[ -z "$bad" ] || die "답글 파일이 틀려 아무것도 쓰지 않았습니다"$'\n'"$bad"
 
-reply_url=null
-if [ -n "$body_file" ]; then
-  # -f 는 값을 늘 문자열로 넘긴다 (-F 는 "123"·"true" 같은 본문을 숫자·불린으로 바꿀 수 있다)
-  out=$(gql -f query='mutation($id:ID!,$body:String!){addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{url}}}' \
-    -f id="$thread" -f body="$(cat "$body_file")") || die "답글을 달지 못했습니다 ($thread)"
-  reply_url=$(jq '.data.addPullRequestReviewThreadReply.comment.url' <<<"$out")
-fi
+url=$(gh pr view "$pr" --json url -q .url) || die "PR 을 찾지 못했습니다: $pr"
+IFS=/ read -r _ _ host _ <<<"$url"
+gql() { gh api graphql --hostname "$host" "$@" </dev/null; }   # 아래 루프의 표준 입력을 읽지 않게
 
-resolved=false
-if $resolve; then
-  out=$(gql -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' -f id="$thread") \
-    || die "해결 처리하지 못했습니다 ($thread)${body_file:+. 답글은 달렸습니다: $reply_url}"
-  resolved=$(jq '.data.resolveReviewThread.thread.isResolved' <<<"$out")
-fi
+results=(); failed=false
+# add <status> <note> [<reply_url> <resolved> <new_comments>] : 지금 스레드($id)의 결과를 더한다
+add() {
+  [ "$1" != failed ] || failed=true
+  results+=("$(jq -nc --arg t "$id" --arg s "$1" --arg n "$2" --arg r "${3:-}" --argjson d "${4:-false}" --argjson c "${5:-[]}" '
+    {thread_id: $t, status: $s, note: (if $n == "" then null else $n end), reply_url: (if $r == "" then null else $r end),
+     resolved: $d, new_comments: $c}')")
+}
 
-jq -nc --arg t "$thread" --argjson r "$reply_url" --argjson s "$resolved" '{thread_id: $t, reply_url: $r, resolved: $s}'
+while IFS= read -r item; do
+  id=$(jq -r .thread_id <<<"$item"); resolve=$(jq -r '.resolve == true' <<<"$item"); has_body=$(jq -r 'has("body")' <<<"$item")
+  now=$(gql -f id="$id" -f query='query($id:ID!){node(id:$id){... on PullRequestReviewThread{
+    isResolved viewerCanReply viewerCanResolve pullRequest{url}
+    comments(last:20){totalCount nodes{author{login} createdAt url body}}}}}' 2>/dev/null |
+    jq -c '.data.node | select(.pullRequest != null)' 2>/dev/null) || now=""
+  if [ -z "$now" ]; then add failed "스레드의 지금 상태를 읽지 못했다 (지워졌거나, 접근할 수 없거나, 리뷰 스레드가 아니다)"; continue; fi
+  if [ "$(jq -r .pullRequest.url <<<"$now")" != "$url" ]; then add failed "이 PR 의 스레드가 아니다: $(jq -r .pullRequest.url <<<"$now")"; continue; fi
+  if [ "$(jq -r .isResolved <<<"$now")" = true ]; then add skipped "이미 해결됐다" "" true; continue; fi
+  seen=$(jq -r .seen <<<"$item"); total=$(jq -r .comments.totalCount <<<"$now")
+  if [ "$seen" != "$total" ]; then
+    fresh=$(jq -c --argjson n "$((total - seen))" 'if $n > 0 then .comments.nodes[-$n:] else [] end
+      | map({by: (.author.login // "ghost"), at: .createdAt, url, body})' <<<"$now")
+    add skipped "분석 뒤 댓글 수가 바뀌었다 ($seen → $total)" "" false "$fresh"; continue
+  fi
+  reply_url=""
+  if [ "$has_body" = true ]; then
+    if [ "$(jq -r .viewerCanReply <<<"$now")" != true ]; then add failed "답글을 달 권한이 없다"; continue; fi
+    # -f 는 값을 늘 문자열로 넘긴다 (-F 는 "123"·"true" 같은 본문을 숫자·불린으로 바꿀 수 있다)
+    out=$(gql -f id="$id" -f body="$(jq -r .body <<<"$item")" -f query='mutation($id:ID!,$body:String!){
+      addPullRequestReviewThreadReply(input:{pullRequestReviewThreadId:$id,body:$body}){comment{url}}}') ||
+      { add failed "답글을 달지 못했다"; continue; }
+    reply_url=$(jq -r '.data.addPullRequestReviewThreadReply.comment.url // ""' <<<"$out")
+  fi
+  if [ "$resolve" = true ]; then
+    if [ "$(jq -r .viewerCanResolve <<<"$now")" != true ]; then add failed "해결 처리할 권한이 없다" "$reply_url"; continue; fi
+    gql -f id="$id" -f query='mutation($id:ID!){resolveReviewThread(input:{threadId:$id}){thread{isResolved}}}' >/dev/null ||
+      { add failed "해결 처리하지 못했다" "$reply_url"; continue; }
+  fi
+  add done "" "$reply_url" "$resolve"
+done < <(jq -c '.[]' <<<"$items")
+
+printf '%s\n' "${results[@]}" | jq -s .
+! $failed
