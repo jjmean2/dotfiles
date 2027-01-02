@@ -5,6 +5,7 @@
 | 스킬 | 하는 일 |
 |---|---|
 | `/jw:handoff [move\|fork\|fresh\|here] [<브랜치>] [--agent claude\|cursor] [--base <ref>] [--in-stack\|--new-worktree] [--start plan\|build] [추가 지시]` | 대화로 정한 작업을 이어 갈 자리와 맥락을 정해 넘긴다: 지금 세션을 브랜치 워크트리로 **옮기기**, 대화를 **포크**하거나 작업 지시서를 쓴 **새 세션**(Claude 또는 Cursor)을 브랜치 워크트리에 열기, 지금 워크트리에서 대화만 비우고 지시서로 **다시 시작**하기. 모델도 대화를 보고 부르며, 실행 전에 확인을 받는다 |
+| `/jw:pr-review-write <PR> [--no-scan] [-- 사양·초점]` | 남의 PR 을 리뷰할 때: PR 을 이해하도록 설명하고, 근거가 확인된 지적과 질문만 코멘트 초안으로 쓴다. 게시하지 않는다 |
 | `/jw:pr-review-handle [PR…] [--all] [--stack [--range]] [--max] [-- 추가 지시]` | PR 에 달린 리뷰(Copilot·사람)를 설명하고, 코드와 대조해 판정하고, 원인을 따져 수정 계획(개별 수정, 근거가 있을 때만 공통 원인·구조 개선)과 배경 원리를 설명한다 |
 | `/jw:pr-review-apply [수정 단위\|지적…] [--no-push] [--no-reply]` | pr-review-handle 의 수정 계획을 구현·커밋·푸시하고, 스레드마다 답글을 달고 해결 처리한다. 사용자만 부른다 |
 
@@ -282,6 +283,22 @@ worktree-handoff here  --brief <파일|-> [--start <시작>]   [--name <이전 �
   `tmux new-session -t <세션> -s <세션>-2 \; select-window -t <윈도우 번호>`.
 - 포크된 세션은 handoff 지시문까지 이어받는다. 그래서 첫 메시지가 "그 지시는 원본 세션에 대한 것"이라고 먼저 밝힌다.
 
+## pr-review-write
+
+남이 올린 PR 을 내가 리뷰할 때 쓴다. 받은 리뷰를 처리하는 `pr-review-handle` 의 반대쪽이다.
+
+지적을 "기대한 동작과 실제 동작의 차이"로 본다. 양쪽의 근거를 다 보일 수 있으면 지적, 기대한 동작이 짐작이면 질문, 제품·정책을 알아야
+하면 사용자가 판단할 것으로 나눈다. 사양을 알고 있으면 `--` 뒤에 준다. 직접 리뷰한 다음 내장 `/code-review` 로 놓친 것을 찾고
+(`--no-scan` 이면 생략), 반박을 견딘 것만 초안으로 쓴다.
+
+```
+/jw:pr-review-write 12 -- 환불 기한은 14일
+```
+
+저장소마다 다른 기준은 그 저장소의 `REVIEW.md`·`CLAUDE.md`·`AGENTS.md` 에 적는다. PR 이 고친 것이 아니라 고치기 전의 것을 따른다.
+
+PR 을 체크아웃하거나 실행하지 않고, 게시하지 않는다. 한 번에 PR 하나만 본다.
+
 ## pr-review-handle
 
 PR 에 이미 달린 리뷰 댓글을 처리한다. 코드를 직접 리뷰하는 `/code-review` 와는 다르다. 읽기만 하는 스킬이라
@@ -365,7 +382,7 @@ Cursor(데스크톱·CLI)는 설치된 Claude 플러그인을 `~/.claude/plugins
 `enabledPlugins` 로 찾아 그 캐시 경로에서 그대로 불러온다. 따로 설치할 것은 없고, Claude 쪽에서 플러그인을 갱신하면 Cursor 에도
 반영된다.
 
-세 스킬(handoff·pr-review-handle·pr-review-apply)은 스크립트를 `${CLAUDE_PLUGIN_ROOT}/bin/<이름>` 으로 부른다. 플러그인
+스킬(handoff·pr-review-write·pr-review-handle·pr-review-apply)은 스크립트를 `${CLAUDE_PLUGIN_ROOT}/bin/<이름>` 으로 부른다. 플러그인
 `bin/` 을 PATH 에 넣어 주는 것은 Claude Code 뿐이라, 맨이름으로 부르면 Cursor 에서는 찾지 못한다. Claude Code 와 Cursor 모두
 플러그인 스킬 본문에서 이 변수를 설치 경로로 바꾼다. Claude Code 는 `allowed-tools` 에서도 바꾸므로 권한 프롬프트 없이 돈다.
 
@@ -391,7 +408,7 @@ Cursor 세션에서는 `move` 와 `fork` 가 안 된다. `plan` 이 `fresh` 로 
 | | 꼭 있어야 하는 것 | 있으면 쓰는 것 |
 |---|---|---|
 | handoff | git, bash, grep·sed·awk 같은 기본 도구, [`wtr`](../../docs/wtr.md) (dotfiles 가 설치한다. `here` 만 쓸 때는 없어도 된다), 여는 도구의 CLI (`claude` 또는 Cursor CLI `agent`) | tmux (새 세션을 윈도우로 연다), `claude --bg` (tmux 밖에서 백그라운드로) |
-| pr-review-handle·pr-review-apply | git, `gh` (`gh auth login` 한 번), jq, [`wtr`](../../docs/wtr.md) | |
+| pr-review-write·pr-review-handle·pr-review-apply | git, `gh` (`gh auth login` 한 번), jq, [`wtr`](../../docs/wtr.md) | |
 
 스크립트는 macOS 의 `/bin/bash` 3.2 에서도 돈다 (`test/run` 이 그것으로 돌린다). `move` 와 `here` 는 도구의 CLI 도 띄우지 않는다.
 
@@ -415,6 +432,7 @@ ln -s "$(pwd)"/claude-plugins/jw/bin/{worktree-handoff,pr-review-fetch,pr-review
 
 ## 바뀐 것
 
+- **0.19.0**: 스킬 `pr-review-write` 를 더했다. 남의 PR 을 리뷰할 때 이해를 돕고, 근거가 확인된 코멘트 초안을 쓴다 (게시하지 않는다). 스크립트는 그대로다.
 - **0.18.0**: 스킬 `chatlog` 를 없앴다. 에이전트는 rg·grep 으로 원본 기록을 직접 찾는 편이 더 뾰족하고, 스킬이 탐색을 `chatlog` 안으로 묶어 원본이 지워진 경우 같은 다른 가능성을 놓쳤다 (2026-12-21 두 방식 비교). `chatlog` 명령은 사람용으로 남는다.
 - **0.17.0**: 스킬 `chatlog` 가 구절 검색(`'a b'`)과 못 찾았을 때의 `hint:` 를 알려 주고, 에이전트에게 작은 `-n`·`-w` 를 권한다. 정규식·서브에이전트·원본 필드가 필요할 때만 Claude JSONL 을 `grep -o` 로 읽게 한다 (예전에는 원본을 직접 읽지 못하게 했다).
 - **0.16.0**: 스킬 `chatlog` 가 `search --sort rank`(잘 맞은 것부터, 이 저장소 먼저), `-r`, `--collapse`(세션마다 하나) 를 알려 준다. 옵션은 같은 변경에서 `chatlog` 에 더했다.
